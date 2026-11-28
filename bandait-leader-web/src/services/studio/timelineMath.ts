@@ -6,8 +6,15 @@
  * Modulo puro: sin DOM, sin React y sin import.meta.env (se prueba en
  * scripts/verify-studio-logic.ts). El controlador (components/studio/studioState.ts) lo reexporta.
  */
-import { STUDIO_MAX_SESSION_SECONDS, STUDIO_MIN_CLIP_SECONDS, type StudioSession } from './session.ts'
-import type { LoopRegionS } from './types.ts'
+import {
+  STUDIO_MAX_KEY,
+  STUDIO_MAX_SESSION_SECONDS,
+  STUDIO_MAX_TITLE,
+  STUDIO_MIN_CLIP_SECONDS,
+  isStudioId,
+  type StudioSession,
+} from './session.ts'
+import type { CloudSessionSummary, LoopRegionS, StoredSessionMeta } from './types.ts'
 
 export interface TakeWindowInput {
   /** Posicion de la toma en la sesion (latency.takeStartSeconds); puede ser negativa. */
@@ -138,6 +145,94 @@ export function referencedAssetFiles(states: readonly Pick<StudioSession, 'asset
  */
 export function cloudHasOtherVersion(cloudUpdatedAt: string, local: { updatedAt: string; cloudUpdatedAt?: string | null }): boolean {
   return cloudUpdatedAt !== (local.cloudUpdatedAt ?? local.updatedAt)
+}
+
+export interface SessionCatalogEntry {
+  id: string
+  title: string
+  songId: string | null
+  updatedAt: string
+  local: StoredSessionMeta | null
+  cloud: CloudSessionSummary | null
+}
+
+/**
+ * true si una sesion guardada en este equipo pertenece a la banda activa `band`, o si fue creada
+ * cuando la banda era personal (`meta.band === 'me'`) para una de las canciones actuales de la
+ * banda antes de compartirla.
+ */
+export function matchesBandSession(
+  meta: Pick<StoredSessionMeta, 'band' | 'songId'>,
+  band: string,
+  bandSongIds?: ReadonlySet<string>,
+): boolean {
+  if (meta.band === band) return true
+  if (band !== 'me' && meta.band === 'me' && meta.songId !== null && bandSongIds?.has(meta.songId)) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Une la lista de sesiones locales de este equipo con el resumen remoto de la nube. Si una sesion
+ * local no tiene cambios propios (`!dirty`) y la nube tiene otra version, actualiza el titulo y la
+ * fecha visibles con los de la nube.
+ */
+export function mergeSessionCatalog(
+  local: readonly StoredSessionMeta[],
+  remote: readonly CloudSessionSummary[],
+): SessionCatalogEntry[] {
+  const byId = new Map<string, SessionCatalogEntry>()
+  for (const meta of local) {
+    byId.set(meta.id, {
+      id: meta.id,
+      title: meta.title,
+      songId: meta.songId,
+      updatedAt: meta.updatedAt,
+      local: meta,
+      cloud: null,
+    })
+  }
+  for (const summary of remote) {
+    const entry = byId.get(summary.id)
+    if (entry) {
+      entry.cloud = summary
+      if (entry.local && !entry.local.dirty && cloudHasOtherVersion(summary.updatedAt, entry.local)) {
+        entry.title = summary.title
+        entry.songId = summary.songId
+        if (summary.updatedAt > entry.updatedAt) entry.updatedAt = summary.updatedAt
+      }
+    } else {
+      byId.set(summary.id, {
+        id: summary.id,
+        title: summary.title,
+        songId: summary.songId,
+        updatedAt: summary.updatedAt,
+        local: null,
+        cloud: summary,
+      })
+    }
+  }
+  return [...byId.values()].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
+}
+
+/**
+ * Normaliza los metadatos de entrada al crear una sesion nueva para que ningun `song.id` ajeno al
+ * patron `STUDIO_ID_RE`, titulo vacio o `updatedBy` de mas de 80 caracteres rompa `newSession`.
+ */
+export function sanitizeCreateSessionMeta(input: {
+  title: string
+  songId?: string | null
+  updatedBy?: string | null
+  key?: string | null
+}): { title: string; songId: string | null; updatedBy: string | null; key: string | null } {
+  const title = input.title.trim().slice(0, STUDIO_MAX_TITLE) || 'Maqueta sin título'
+  const songId = typeof input.songId === 'string' && isStudioId(input.songId) ? input.songId : null
+  const rawUpdatedBy = typeof input.updatedBy === 'string' ? input.updatedBy.trim().slice(0, 80) : ''
+  const updatedBy = rawUpdatedBy.length > 0 ? rawUpdatedBy : null
+  const rawKey = typeof input.key === 'string' ? input.key.trim().slice(0, STUDIO_MAX_KEY) : ''
+  const key = rawKey.length > 0 ? rawKey : null
+  return { title, songId, updatedBy, key }
 }
 
 export interface MaxTakeInput {

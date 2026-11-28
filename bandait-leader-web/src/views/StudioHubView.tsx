@@ -43,6 +43,7 @@ import { StudioVersionPanel } from '../components/studio/StudioVersionPanel'
 import {
   createSession,
   errorText,
+  listLocalSessionEntries,
   listSessionEntries,
   openSessionEntry,
   renameSessionEntry,
@@ -851,6 +852,8 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
   const [controller, setController] = useState<StudioController | null>(() => audio.adoptStudio(audioTag))
   const controllerRef = useRef<StudioController | null>(controller)
   const [entries, setEntries] = useState<SessionEntry[] | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
+  const refreshGenRef = useRef(0)
   const [cloudError, setCloudError] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -864,6 +867,9 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
   const [withStems, setWithStems] = useState(true)
   const [creating, setCreating] = useState(false)
 
+  const songIdsKey = useMemo(() => songs.map((s) => s.id).sort().join('\0'), [songs])
+  const bandSongIds = useMemo(() => new Set(songIdsKey ? songIdsKey.split('\0') : []), [songIdsKey])
+
   const songId =
     customSongChoice !== null
       ? customSongChoice
@@ -874,24 +880,43 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
   const sortedSongs = useMemo(() => [...songs].sort((a, b) => a.title.localeCompare(b.title)), [songs])
   const pickedSong = songId ? songs.find((s) => s.id === songId) : undefined
 
-  const refresh = useCallback(
-    () =>
-      listSessionEntries(band, cloud).then(
+  const refresh = useCallback(() => {
+    const gen = ++refreshGenRef.current
+    // Mostrar las sesiones de este equipo de inmediato sin esperar a que responda la nube.
+    void listLocalSessionEntries(band, bandSongIds).then(
+      (localEntries) => {
+        if (refreshGenRef.current !== gen) return
+        if (!cloud || localEntries.length > 0) {
+          setEntries((prev) => prev ?? localEntries)
+        }
+      },
+      () => undefined
+    )
+    return listSessionEntries(band, cloud, bandSongIds)
+      .then(
         (result) => {
+          if (refreshGenRef.current !== gen) return
           setEntries(result.entries)
           setCloudError(result.cloudError)
+          if (result.localError) setError(result.localError)
         },
         (err: unknown) => {
-          setEntries([])
+          if (refreshGenRef.current !== gen) return
+          setEntries((prev) => prev ?? [])
           setError(errorText(err, 'No se pudieron leer las sesiones de este equipo.'))
         }
-      ),
-    [band, cloud]
-  )
+      )
+      .finally(() => {
+        if (refreshGenRef.current === gen) setRefreshing(false)
+      })
+  }, [band, cloud, bandSongIds])
 
   useEffect(() => {
     void refresh()
-    void studioStore.storageBackend().then(setBackend)
+    void studioStore
+      .storageBackend()
+      .then(setBackend)
+      .catch(() => setBackend(typeof indexedDB !== 'undefined' ? 'indexeddb' : 'none'))
     void listStemSongs()
       .then((records) => setStemSongIds(new Set(records.filter((record) => record.tracks.length > 0).map((record) => record.songId))))
       .catch(() => undefined)
@@ -955,6 +980,9 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
       actor,
       collabClient: sb,
     })
+    if (opened.localWarning) {
+      next.notify('warn', opened.localWarning)
+    }
     controllerRef.current = next
     setController(next)
     // El audio global pasa a ser el dueno (cierra la sesion anterior si habia otra abierta).
@@ -1070,9 +1098,9 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
         <button
           type="button"
           className="stu-btn"
-          disabled={entries === null}
+          disabled={refreshing || entries === null}
           onClick={() => {
-            setEntries(null)
+            setRefreshing(true)
             void refresh()
           }}
           data-testid="studio-refresh"
@@ -1267,7 +1295,7 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
               data-testid="studio-new-title"
             />
           </label>
-          <button type="submit" className="stu-btn" data-tone="primary" disabled={creating || backend === null} data-testid="studio-create">
+          <button type="submit" className="stu-btn" data-tone="primary" disabled={creating} data-testid="studio-create">
             <Plus size={14} />
             {creating ? 'CREANDO...' : 'CREAR SESIÓN'}
           </button>

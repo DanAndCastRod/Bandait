@@ -25,6 +25,8 @@ export interface CloudTarget {
   /** access_token vigente de Supabase, o null si no hay sesion. */
   getToken: () => Promise<string | null>
   fetchFn?: FetchFn
+  /** Tope por peticion HTTP en ms; si se omite usa el tope por defecto segun el tipo de ruta. */
+  timeoutMs?: number
 }
 
 export interface CloudStem {
@@ -208,26 +210,146 @@ export function songUrl(target: CloudTarget, songId: string): string {
   return `${target.baseUrl.replace(/\/+$/, '')}/v1/bands/${encodeURIComponent(target.band)}/songs/${encodeURIComponent(songId)}`
 }
 
+export const DEFAULT_AUTH_TOKEN_TIMEOUT_MS = 3500
+export const DEFAULT_CLOUD_REQUEST_TIMEOUT_MS = 10_000
+export const DEFAULT_CLOUD_TRANSFER_TIMEOUT_MS = 120_000
+
+export interface SessionTokenSource {
+  getSession: () => Promise<{ data?: { session?: { access_token?: string | null } | null } | null; error?: unknown }>
+  storage?: Pick<Storage, 'getItem'> | null
+  supabaseUrl?: string | null
+  timeoutMs?: number
+  nowMs?: number
+}
+
+/**
+ * Lee un `access_token` aun vigente desde `sb-<ref>-auth-token` en localStorage cuando
+ * `supabase.auth.getSession()` queda bloqueado por un Web Lock o una renovacion colgada.
+ */
+export function readCachedSupabaseAccessToken(
+  storage: Pick<Storage, 'getItem'> | null | undefined,
+  supabaseUrl: string | null | undefined,
+  nowMs = Date.now(),
+): string | null {
+  if (!storage || !supabaseUrl) return null
+  try {
+    const ref = new URL(supabaseUrl).hostname.split('.')[0]
+    if (!ref) return null
+    const raw = storage.getItem(`sb-${ref}-auth-token`)
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (typeof parsed !== 'object' || parsed === null) return null
+    const root = parsed as Record<string, unknown>
+    const session =
+      typeof root.access_token === 'string'
+        ? root
+        : typeof root.currentSession === 'object' && root.currentSession !== null
+          ? (root.currentSession as Record<string, unknown>)
+          : null
+    if (!session || typeof session.access_token !== 'string' || !session.access_token.trim()) return null
+    if (typeof session.expires_at === 'number' && Number.isFinite(session.expires_at)) {
+      if (session.expires_at * 1000 <= nowMs + 15_000) return null
+    }
+    return session.access_token
+  } catch {
+    return null
+  }
+}
+
+export async function resolveAccessToken(source: SessionTokenSource): Promise<string | null> {
+  const timeoutMs = source.timeoutMs ?? DEFAULT_AUTH_TOKEN_TIMEOUT_MS
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const timedOut = Symbol('auth_timeout')
+  try {
+    const result = await Promise.race([
+      source.getSession(),
+      new Promise<typeof timedOut>((resolve) => {
+        timer = setTimeout(() => resolve(timedOut), timeoutMs)
+      }),
+    ])
+    if (result === timedOut) {
+      return readCachedSupabaseAccessToken(source.storage, source.supabaseUrl, source.nowMs)
+    }
+    if (result.error) return null
+    return result.data?.session?.access_token ?? null
+  } catch {
+    return readCachedSupabaseAccessToken(source.storage, source.supabaseUrl, source.nowMs)
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+  }
+}
+
 export async function authHeaders(target: CloudTarget): Promise<Record<string, string>> {
   let token: string | null
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const timedOut = Symbol('token_timeout')
   try {
-    token = await target.getToken()
+    const tokenTimeoutMs = target.timeoutMs ?? DEFAULT_AUTH_TOKEN_TIMEOUT_MS
+    const raced = await Promise.race([
+      target.getToken(),
+      new Promise<typeof timedOut>((resolve) => {
+        timer = setTimeout(() => resolve(timedOut), tokenTimeoutMs)
+      }),
+    ])
+    token = raced === timedOut ? null : raced
   } catch {
     token = null
+  } finally {
+    if (timer !== null) clearTimeout(timer)
   }
   if (!token) throw new StemCloudError('no_session', 401)
   return { Authorization: `Bearer ${token}` }
 }
 
+function defaultTimeoutForRequest(url: string, init: RequestInit): number {
+  const isBinaryBody =
+    init.body instanceof Blob ||
+    init.body instanceof ArrayBuffer ||
+    ArrayBuffer.isView(init.body)
+  if (isBinaryBody || /\/(assets|files|jobs|analysis)(\/|\?|$)/.test(url)) {
+    return DEFAULT_CLOUD_TRANSFER_TIMEOUT_MS
+  }
+  return DEFAULT_CLOUD_REQUEST_TIMEOUT_MS
+}
+
 export async function send(target: CloudTarget, url: string, init: RequestInit): Promise<Response> {
   const fetchFn = target.fetchFn ?? ((input: string, i?: RequestInit) => fetch(input, i))
-  let res: Response
+  const timeoutMs = target.timeoutMs ?? defaultTimeoutForRequest(url, init)
+  if (!(timeoutMs > 0) || !Number.isFinite(timeoutMs)) {
+    try {
+      return await fetchFn(url, init)
+    } catch {
+      throw new StemCloudError('network', 0)
+    }
+  }
+
+  const controller = new AbortController()
+  const externalSignal = init.signal
+  const onExternalAbort = () => controller.abort()
+  if (externalSignal) {
+    if (externalSignal.aborted) controller.abort()
+    else externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+  }
+
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      reject(new StemCloudError('network', 0))
+    }, timeoutMs)
+  })
+
   try {
-    res = await fetchFn(url, init)
+    return await Promise.race([
+      fetchFn(url, { ...init, signal: controller.signal }),
+      timeoutPromise,
+    ])
   } catch {
     throw new StemCloudError('network', 0)
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+    if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort)
   }
-  return res
 }
 
 export async function failFrom(res: Response): Promise<StemCloudError> {

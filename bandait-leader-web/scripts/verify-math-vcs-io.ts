@@ -33,9 +33,10 @@ import { applyAutoMasterToSession } from '../src/services/studio/mastering.ts'
 import { humanize } from '../src/services/studio/midiOps.ts'
 import { optimizeBarkMixUnmasking } from '../src/services/studio/mixOptimizer.ts'
 import { generateChordProgressionNotes, synthesizeClickGuideMono } from '../src/services/studio/productionTools.ts'
-import { defaultTrack, parseSession, serializeSession, type StudioClip, type StudioMidiNote } from '../src/services/studio/session.ts'
+import { defaultTrack, newSession, parseSession, serializeSession, type StudioClip, type StudioMidiNote } from '../src/services/studio/session.ts'
 import { setClipFades, setClipPhaseInvert, updateTrack } from '../src/services/studio/sessionOps.ts'
-import { sessionToNewSong, songToStudioSeed, studioToSongPatch } from '../src/services/studio/songStudioBridge.ts'
+import { applySongStructureToSession, sessionToNewSong, songToStudioSeed, studioToSongPatch } from '../src/services/studio/songStudioBridge.ts'
+import { matchesBandSession, mergeSessionCatalog, sanitizeCreateSessionMeta } from '../src/services/studio/timelineMath.ts'
 import { mergeCollaborativeSession } from '../src/services/studio/studioCollab.ts'
 import {
   commitStudioLocal,
@@ -420,6 +421,79 @@ check('mergeCollaborativeSession (3-way) y songStudioBridge (bidireccional + pro
   const promoted = sessionToNewSong({ ...modifiedSession, songId: null, title: 'Maqueta Nueva' })
   assert.equal(promoted.title, 'Maqueta Nueva')
   assert.equal(promoted.sections.length, 2)
+})
+
+check('Studio robustez: canciones de mas de 20 min, ids fuera de patron y sesiones previas a compartir banda', () => {
+  const marathonSong: Song = {
+    id: 'song con espacios y simbolos/99',
+    title: 'Popurri Extendido en Vivo',
+    artist: 'Bandait',
+    bpm: 120,
+    beatsPerBar: 4,
+    beatUnit: 4,
+    key: 'Dm',
+    sections: Array.from({ length: 20 }, (_, i) => ({
+      id: `sec_${i}`,
+      kind: 'verse' as const,
+      label: `Parte ${i + 1}`,
+      bars: 40, // 20 * 40 = 800 compases = 3200 beats = 1600 s (> 1200 s)
+      chordpro: '[Dm] [Bb] [F] [C]',
+    })),
+    updatedAt: '2026-11-27T00:00:00.000Z',
+  }
+  const seed = songToStudioSeed(marathonSong)
+  const safeMeta = sanitizeCreateSessionMeta({
+    title: '   ',
+    songId: marathonSong.id,
+    updatedBy: 'u'.repeat(120),
+    key: '  Dm7b5_extra_largo  ',
+  })
+  assert.equal(safeMeta.title, 'Maqueta sin título')
+  assert.equal(safeMeta.songId, null, 'un song.id fuera de STUDIO_ID_RE no rompe newSession')
+  assert.equal(safeMeta.updatedBy?.length, 80)
+  assert.equal(safeMeta.key?.length, 12)
+
+  const created = newSession({
+    title: safeMeta.title,
+    sampleRate: 48000,
+    bpm: seed.bpm,
+    beatsPerBar: seed.beatsPerBar,
+    key: safeMeta.key,
+    songId: safeMeta.songId,
+    updatedBy: safeMeta.updatedBy,
+  })
+  const seeded = { ...created, markers: seed.markers, chords: seed.chords }
+  // Debe serializar sin lanzar StudioSessionError('session_too_long')
+  const wire = serializeSession(seeded)
+  assert.ok(wire.markers.length > 0)
+  assert.ok((wire.chords?.length ?? 0) > 0)
+
+  const applied = applySongStructureToSession(created, marathonSong)
+  assert.equal(applied.songId, null)
+
+  // Sesiones guardadas en 'me' antes de compartir la banda siguen visibles para las canciones de la banda compartida
+  const bandUuid = '11111111-2222-4333-8444-555555555555'
+  const bandSongs = new Set(['song_a', 'song_b'])
+  const preShareMeta = {
+    id: 'ses_previa',
+    band: 'me',
+    title: 'Maqueta antes de compartir',
+    songId: 'song_a',
+    updatedAt: '2026-11-26T10:00:00.000Z',
+    savedAt: '2026-11-26T10:00:00.000Z',
+    etag: '"v1"',
+    dirty: false,
+    cloudUpdatedAt: '2026-11-26T10:00:00.000Z',
+  }
+  const unrelatedPersonalMeta = { ...preShareMeta, id: 'ses_otra_banda', songId: 'song_ajena' }
+  assert.equal(matchesBandSession(preShareMeta, bandUuid, bandSongs), true)
+  assert.equal(matchesBandSession(unrelatedPersonalMeta, bandUuid, bandSongs), false)
+
+  const merged = mergeSessionCatalog(
+    [preShareMeta],
+    [{ id: 'ses_remota', title: 'Desde Nube', songId: 'song_b', updatedAt: '2026-11-27T12:00:00.000Z' }],
+  )
+  assert.deepEqual(merged.map((e) => e.id), ['ses_remota', 'ses_previa'])
 })
 
 console.log(`\n${passed} ok, ${failures.length} fallas`)

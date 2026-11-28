@@ -816,6 +816,8 @@ function createStereoImagerUnit(ctx: BaseAudioContext, fx: StudioFx): FxUnit {
  * prepareGraphContext y bounce lo esperan antes de construir el grafo. Sin OfflineAudioContext
  * (node) queda en 0.
  */
+const SHAPER_PROBE_TIMEOUT_MS = 1500
+
 export function measureWaveShaperLatency(sampleRate: number): Promise<number> {
   const rate = Math.round(sampleRate)
   const known = shaperLatencyFrames.get(rate)
@@ -824,6 +826,7 @@ export function measureWaveShaperLatency(sampleRate: number): Promise<number> {
   if (pending) return pending
   const run = (async () => {
     let frames = 0
+    let timer: ReturnType<typeof setTimeout> | null = null
     try {
       if (typeof OfflineAudioContext !== 'undefined' && rate > 0) {
         const length = 2048
@@ -840,21 +843,30 @@ export function measureWaveShaperLatency(sampleRate: number): Promise<number> {
         source.connect(shaper)
         shaper.connect(offline.destination)
         source.start(0)
-        const rendered = await offline.startRendering()
-        const data = rendered.getChannelData(0)
-        let peak = 0
-        let peakAt = at
-        for (let i = 0; i < data.length; i++) {
-          const v = Math.abs(data[i])
-          if (v > peak) {
-            peak = v
-            peakAt = i
+        const rendered = await Promise.race([
+          offline.startRendering(),
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), SHAPER_PROBE_TIMEOUT_MS)
+          }),
+        ])
+        if (rendered) {
+          const data = rendered.getChannelData(0)
+          let peak = 0
+          let peakAt = at
+          for (let i = 0; i < data.length; i++) {
+            const v = Math.abs(data[i])
+            if (v > peak) {
+              peak = v
+              peakAt = i
+            }
           }
+          if (peak > 0.1 && peakAt >= at && peakAt - at < 512) frames = peakAt - at
         }
-        if (peak > 0.1 && peakAt >= at && peakAt - at < 512) frames = peakAt - at
       }
     } catch {
       frames = 0
+    } finally {
+      if (timer !== null) clearTimeout(timer)
     }
     shaperLatencyFrames.set(rate, frames)
     shaperLatencyPending.delete(rate)

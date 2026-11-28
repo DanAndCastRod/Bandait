@@ -62,7 +62,18 @@ import { applyGrooveTemplate, describeGroove, grooveFromAudio, type GrooveGrid, 
 import { computePeaks, peaksHaveRms, PEAKS_BASE_BUCKET } from '../../services/studio/peaks'
 import { StudioRecorder } from '../../services/studio/recorder'
 import { midiClipExportNotes, parseSmf, SMF_DRUM_CHANNEL, writeSmf } from '../../services/studio/smf'
-import { adjacentMarkerBeat, cloudHasOtherVersion, referencedAssetFiles, takeClipWindows, tapTempo as computeTapTempo, TAP_TEMPO_RESET_MS, type ClipWindow } from '../../services/studio/timelineMath'
+import {
+  adjacentMarkerBeat,
+  cloudHasOtherVersion,
+  matchesBandSession,
+  mergeSessionCatalog,
+  referencedAssetFiles,
+  sanitizeCreateSessionMeta,
+  takeClipWindows,
+  tapTempo as computeTapTempo,
+  TAP_TEMPO_RESET_MS,
+  type ClipWindow,
+} from '../../services/studio/timelineMath'
 import {
   assetFileName,
   beatsToSeconds,
@@ -80,6 +91,7 @@ import {
   newStudioId,
   roundBeat,
   secondsToBeats,
+  validateSession,
   STUDIO_ASSET_EXTENSIONS,
   STUDIO_BPM_MAX,
   STUDIO_BPM_MIN,
@@ -602,36 +614,57 @@ export interface SessionListResult {
   entries: SessionEntry[]
   /** Mensaje si la nube no respondio; la lista local sale igual. */
   cloudError: string | null
+  /** Mensaje si el almacenamiento local fallo; las sesiones de la nube salen igual. */
+  localError?: string | null
 }
 
-export async function listSessionEntries(band: string, cloud: CloudTarget | null): Promise<SessionListResult> {
-  const local = await studioStore.listSessions(band)
-  let remote: CloudSessionSummary[] = []
-  let cloudError: string | null = null
-  if (cloud) {
-    try {
-      remote = await studioCloud.listSessions(cloud)
-    } catch (err) {
-      cloudError = errorText(err, 'No se pudo consultar la nube del Estudio.')
-    }
+const CREATE_CLOUD_SYNC_TIMEOUT_MS = 2500
+const OPEN_CLOUD_SYNC_TIMEOUT_MS = 3500
+
+async function readLocalSessionsForBand(band: string, bandSongIds?: ReadonlySet<string>): Promise<StoredSessionMeta[]> {
+  if (band !== 'me' && bandSongIds && bandSongIds.size > 0) {
+    const all = await studioStore.listSessions()
+    return all.filter((meta) => matchesBandSession(meta, band, bandSongIds))
   }
-  const byId = new Map<string, SessionEntry>()
-  for (const meta of local) {
-    byId.set(meta.id, { id: meta.id, title: meta.title, songId: meta.songId, updatedAt: meta.updatedAt, local: meta, cloud: null })
+  return studioStore.listSessions(band)
+}
+
+/** Sesiones guardadas en este equipo para la banda activa (incluye sesiones previas a compartir la banda). */
+export async function listLocalSessionEntries(band: string, bandSongIds?: ReadonlySet<string>): Promise<SessionEntry[]> {
+  const local = await readLocalSessionsForBand(band, bandSongIds)
+  return mergeSessionCatalog(local, [])
+}
+
+export async function listSessionEntries(
+  band: string,
+  cloud: CloudTarget | null,
+  bandSongIds?: ReadonlySet<string>,
+): Promise<SessionListResult> {
+  const localTask = readLocalSessionsForBand(band, bandSongIds).then(
+    (items) => ({ items, error: null as unknown }),
+    (error: unknown) => ({ items: [] as StoredSessionMeta[], error }),
+  )
+  const cloudTask = cloud
+    ? studioCloud.listSessions(cloud).then(
+        (items) => ({ items, error: null as string | null }),
+        (err: unknown) => ({ items: [] as CloudSessionSummary[], error: errorText(err, 'No se pudo consultar la nube del Estudio.') }),
+      )
+    : Promise.resolve({ items: [] as CloudSessionSummary[], error: null as string | null })
+
+  const [localRes, cloudRes] = await Promise.all([localTask, cloudTask])
+  if (localRes.error && !cloud) {
+    throw localRes.error
   }
-  for (const summary of remote) {
-    const entry = byId.get(summary.id)
-    if (entry) entry.cloud = summary
-    else byId.set(summary.id, { id: summary.id, title: summary.title, songId: summary.songId, updatedAt: summary.updatedAt, local: null, cloud: summary })
-  }
-  const entries = [...byId.values()].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : a.updatedAt > b.updatedAt ? -1 : 0))
-  return { entries, cloudError }
+  const localError = localRes.error ? errorText(localRes.error, 'No se pudieron leer las sesiones guardadas en este equipo.') : null
+  const entries = mergeSessionCatalog(localRes.items, cloudRes.items)
+  return { entries, cloudError: cloudRes.error, localError }
 }
 
 export interface OpenedSession {
   session: StudioSession
   etag: string | null
   dirty: boolean
+  localWarning?: string | null
 }
 
 /**
@@ -640,21 +673,54 @@ export interface OpenedSession {
  * (el documento; los audios se bajan al cargarla).
  */
 export async function openSessionEntry(entry: SessionEntry, band: string, cloud: CloudTarget | null): Promise<OpenedSession> {
-  const stored = entry.local ? await studioStore.loadSession(entry.id) : null
-  const cloudIsOther = entry.cloud !== null && (!stored || (!stored.meta.dirty && cloudHasOtherVersion(entry.cloud.updatedAt, stored.meta)))
-  if (cloud && cloudIsOther) {
+  let stored: Awaited<ReturnType<typeof studioStore.loadSession>> = null
+  let localReadError: unknown = null
+  if (entry.local) {
     try {
-      const remote = await studioCloud.getSession(cloud, entry.id)
+      stored = await studioStore.loadSession(entry.id)
+    } catch (err) {
+      localReadError = err
+      if (!cloud || !entry.cloud) throw err
+    }
+  }
+  const migratedFromPersonal = stored !== null && stored.meta.band !== band
+  const cloudIsOther =
+    entry.cloud !== null &&
+    (!stored || migratedFromPersonal || (!stored.meta.dirty && cloudHasOtherVersion(entry.cloud.updatedAt, stored.meta)))
+  if (cloud && cloudIsOther) {
+    const fetchTarget = stored
+      ? { ...cloud, timeoutMs: Math.min(cloud.timeoutMs ?? OPEN_CLOUD_SYNC_TIMEOUT_MS, OPEN_CLOUD_SYNC_TIMEOUT_MS) }
+      : cloud
+    try {
+      const remote = await studioCloud.getSession(fetchTarget, entry.id)
       if (remote) {
-        await studioStore.saveSession(remote.session, { band, etag: remote.etag, dirty: false, cloudUpdatedAt: remote.session.updatedAt })
-        return { session: remote.session, etag: remote.etag, dirty: false }
+        let localWarning: string | null = null
+        try {
+          await studioStore.saveSession(remote.session, {
+            band,
+            etag: remote.etag,
+            dirty: false,
+            cloudUpdatedAt: remote.session.updatedAt,
+          })
+        } catch (saveErr) {
+          localWarning = errorText(saveErr, 'No se pudo guardar una copia local de la sesión; trabajas en memoria.')
+        }
+        return { session: remote.session, etag: remote.etag, dirty: false, localWarning }
       }
     } catch (err) {
       if (!stored) throw err
       // Sin nube se abre la copia de este equipo.
     }
   }
-  if (!stored) throw new Error('Esta sesión no está en este equipo y no se pudo bajar de la nube.')
+  if (!stored) {
+    if (localReadError) throw localReadError
+    throw new Error('Esta sesión no está en este equipo y no se pudo bajar de la nube.')
+  }
+  if (migratedFromPersonal) {
+    // Una sesion creada cuando la banda era personal aun no existe en el espacio R2 de la banda compartida.
+    await studioStore.saveSession(stored.session, { band, etag: null, dirty: true, cloudUpdatedAt: null }).catch(() => undefined)
+    return { session: stored.session, etag: null, dirty: true }
+  }
   return { session: stored.session, etag: stored.meta.etag, dirty: stored.meta.dirty }
 }
 
@@ -684,42 +750,72 @@ export interface CreateSessionInput {
 }
 
 export async function createSession(input: CreateSessionInput): Promise<OpenedSession> {
-  const key = input.song?.key.trim().slice(0, 12) || null
-  let session = newSession({
+  const safeMeta = sanitizeCreateSessionMeta({
     title: input.title,
-    sampleRate: preferredSampleRate(),
-    bpm: input.song ? Math.min(260, Math.max(40, input.song.bpm)) : undefined,
-    beatsPerBar: input.song ? Math.min(12, Math.max(1, Math.round(input.song.beatsPerBar))) : undefined,
-    key,
     songId: input.song?.id ?? null,
     updatedBy: input.updatedBy,
+    key: input.song?.key ?? null,
+  })
+  const bpm =
+    input.song && Number.isFinite(input.song.bpm)
+      ? Math.min(STUDIO_BPM_MAX, Math.max(STUDIO_BPM_MIN, input.song.bpm))
+      : undefined
+  const beatsPerBar =
+    input.song && Number.isFinite(input.song.beatsPerBar)
+      ? Math.min(12, Math.max(1, Math.round(input.song.beatsPerBar)))
+      : undefined
+  let session = newSession({
+    title: safeMeta.title,
+    sampleRate: preferredSampleRate(),
+    bpm,
+    beatsPerBar,
+    key: safeMeta.key,
+    songId: safeMeta.songId,
+    updatedBy: safeMeta.updatedBy,
   })
   // Si viene la cancion completa de la libreria, poblar marcadores de seccion y acordes ChordPro de una vez.
   if (input.fullSong) {
-    const seed = songToStudioSeed(input.fullSong)
-    session = {
-      ...session,
-      markers: seed.markers,
-      chords: seed.chords,
-    }
-  }
-  const stored = await studioStore.saveSession(session, { band: input.band, etag: null, dirty: true })
-  // Subida colaborativa inmediata a R2 en bandas compartidas para que el resto de la banda vea la sesion al instante.
-  if (input.cloud && input.canEditCloud && input.band !== 'me') {
     try {
-      const remote = await studioCloud.putSession(input.cloud, stored.session, { ifMatch: null })
-      await studioStore.saveSession(remote.session, {
-        band: input.band,
-        etag: remote.etag,
-        dirty: false,
-        cloudUpdatedAt: remote.session.updatedAt,
+      const seed = songToStudioSeed(input.fullSong)
+      session = validateSession({
+        ...session,
+        markers: seed.markers,
+        chords: seed.chords,
       })
-      return { session: remote.session, etag: remote.etag, dirty: false }
     } catch {
-      // Sin conexion o fallo transitorio: queda guardada localmente con dirty=true para subir luego.
+      // Si la ficha tiene datos fuera de rango inesperados, se conserva la sesion base valida.
     }
   }
-  return { session: stored.session, etag: null, dirty: true }
+  let currentSession = session
+  let localWarning: string | null = null
+  try {
+    const stored = await studioStore.saveSession(session, { band: input.band, etag: null, dirty: true })
+    currentSession = stored.session
+  } catch (err) {
+    localWarning = errorText(err, 'No se pudo guardar en el almacenamiento local; la sesión se abrió en memoria.')
+  }
+  // Subida colaborativa rapida a R2 en bandas compartidas (acotada a 2.5 s para no dejar "CREANDO..." colgado).
+  if (input.cloud && input.canEditCloud && input.band !== 'me') {
+    const fastCloud: CloudTarget = {
+      ...input.cloud,
+      timeoutMs: Math.min(input.cloud.timeoutMs ?? CREATE_CLOUD_SYNC_TIMEOUT_MS, CREATE_CLOUD_SYNC_TIMEOUT_MS),
+    }
+    try {
+      const remote = await studioCloud.putSession(fastCloud, currentSession, { ifMatch: null })
+      await studioStore
+        .saveSession(remote.session, {
+          band: input.band,
+          etag: remote.etag,
+          dirty: false,
+          cloudUpdatedAt: remote.session.updatedAt,
+        })
+        .catch(() => undefined)
+      return { session: remote.session, etag: remote.etag, dirty: false, localWarning }
+    } catch {
+      // Sin conexion o nube lenta: queda guardada localmente con dirty=true y el controlador la sube en segundo plano.
+    }
+  }
+  return { session: currentSession, etag: null, dirty: true, localWarning }
 }
 
 /** Cambia el titulo de una sesion que no esta abierta (la baja antes si solo esta en la nube). */
@@ -1002,6 +1098,15 @@ export class StudioController {
     void this.ensurePeaks()
     void this.refreshOrphans()
     void this.restoreMidiAccess()
+    if (!this.disposed && this.cloud && this.band !== 'me' && this.snap.canEditCloud && this.snap.save.dirty && this.snap.save.etag === null) {
+      if (this.cloudAutoSaveTimer) clearTimeout(this.cloudAutoSaveTimer)
+      this.cloudAutoSaveTimer = setTimeout(() => {
+        this.cloudAutoSaveTimer = null
+        if (!this.disposed && this.snap.save.dirty && !this.snap.recording && this.snap.save.cloud !== 'saving') {
+          void this.saveToCloud(false)
+        }
+      }, CLOUD_AUTOSAVE_DEBOUNCE_MS)
+    }
   }
 
   async dispose(): Promise<void> {

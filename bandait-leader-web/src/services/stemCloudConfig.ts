@@ -3,8 +3,8 @@
  * publica, ver docs/DEPLOY.md seccion 3.6) y token de la sesion vigente de supabase-js.
  * Sin la variable o sin sesion de nube, el estudio de stems queda solo local.
  */
-import { getSupabaseClient } from './supabaseClient'
-import type { CloudTarget } from './stemCloud'
+import { getSupabaseClient, getSupabaseConfig } from './supabaseClient'
+import { resolveAccessToken, type CloudTarget } from './stemCloud'
 
 function parseStemsUrl(raw: string | undefined): string | null {
   const value = (raw ?? '').trim()
@@ -22,13 +22,27 @@ function parseStemsUrl(raw: string | undefined): string | null {
 /** URL base del Worker, o null si la compilacion no la trae (o no es https). */
 export const STEMS_CLOUD_URL: string | null = parseStemsUrl(import.meta.env.VITE_BANDAIT_STEMS_URL)
 
-/** access_token de la sesion vigente; supabase-js lo renueva si esta por vencer. */
+function safeStorage(): Storage | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * access_token de la sesion vigente; acotado con timeout y respaldo del JWT en localStorage para
+ * que un Web Lock retenido por otra pestana congelada o una renovacion colgada no bloquee el Hub.
+ */
 async function currentAccessToken(): Promise<string | null> {
   const client = getSupabaseClient()
   if (!client) return null
-  const { data, error } = await client.auth.getSession()
-  if (error) return null
-  return data.session?.access_token ?? null
+  const config = getSupabaseConfig()
+  return resolveAccessToken({
+    getSession: () => client.auth.getSession(),
+    storage: safeStorage(),
+    supabaseUrl: config.url || null,
+  })
 }
 
 export function stemCloudTarget(band: string): CloudTarget | null {
