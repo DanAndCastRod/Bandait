@@ -458,6 +458,65 @@ test('workspace personal "me": la sesion queda bajo el id de quien llama', async
   assert.ok(bucket.objects.has(`users/${USER}/studio/ses_a/session.json`));
 });
 
+test('import: trae una sesion de "me" a la banda con audios y VCS; session.json de ultimo; move borra el origen', async () => {
+  const { bucket, call, post } = setup();
+  const mine = `users/${USER}/studio/ses_m/`;
+  bucket.write(`${mine}session.json`, JSON.stringify(emptySession('ses_m', { title: 'De antes de compartir' })));
+  bucket.objects.set(`${mine}assets/ast_1.wav`, { bytes: audio, type: 'audio/wav', version: ++bucket.versions });
+  bucket.write(`${mine}vcs.json`, '{"branches":{"main":"c1"}}');
+  bucket.write(`${mine}commits/c1.json`, '{}');
+  bucket.puts.length = 0;
+
+  // Antes del traslado la banda no la ve.
+  assert.deepEqual((await (await call('GET', '', { token: MUSICIAN })).json()).sessions, []);
+
+  const res = await post('/ses_m/import', { from: 'me', move: true }, MUSICIAN);
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { session: 'ses_m', copied: 4, removed: 4 });
+  assert.equal(bucket.puts[bucket.puts.length - 1], `${prefix}ses_m/session.json`, 'el documento se copia de ultimo');
+  assert.deepEqual([...bucket.objects.get(`${prefix}ses_m/assets/ast_1.wav`)!.bytes], [...audio]);
+  assert.equal(bucket.objects.get(`${prefix}ses_m/assets/ast_1.wav`)!.type, 'audio/wav');
+  assert.ok(bucket.objects.has(`${prefix}ses_m/vcs.json`));
+  assert.ok(bucket.objects.has(`${prefix}ses_m/commits/c1.json`));
+  assert.ok(![...bucket.objects.keys()].some((k) => k.startsWith(mine)), 'move borra el origen');
+  const list = await (await call('GET', '', { token: SUBSTITUTE })).json();
+  assert.deepEqual(list.sessions.map((s: { id: string }) => s.id), ['ses_m']);
+
+  // Repetir: ya esta en la banda (409) y ya no esta en 'me' (el 409 gana).
+  assert.equal((await post('/ses_m/import', { from: 'me' })).status, 409);
+});
+
+test('import: sin move conserva el origen; errores de cuerpo, permisos y origen', async () => {
+  const { bucket, call, post } = setup();
+  const mine = `users/${USER}/studio/ses_k/`;
+  bucket.write(`${mine}session.json`, JSON.stringify(emptySession('ses_k')));
+  const ok = await post('/ses_k/import', { from: 'me' });
+  assert.deepEqual(await ok.json(), { session: 'ses_k', copied: 1, removed: 0 });
+  assert.ok(bucket.objects.has(`${mine}session.json`));
+
+  const code = async (res: Response) => [res.status, (await res.json()).error];
+  assert.deepEqual(await code(await post('/ses_x/import', { from: 'me' })), [404, 'no_session']);
+  assert.deepEqual(await code(await post('/ses_x/import', { from: 'otra' })), [400, 'bad_import']);
+  assert.deepEqual(await code(await post('/ses_x/import', { from: 'me', move: 'si' })), [400, 'bad_import']);
+  assert.deepEqual(await code(await call('POST', '/ses_x/import', { token: OWNER, body: 'no-json', type: 'application/json' })), [400, 'bad_import']);
+  assert.deepEqual(await code(await post('/ses_k/import', { from: 'me' }, SUBSTITUTE)), [403, 'not_an_editor']);
+  assert.deepEqual(await code(await post('/ses_k/import', { from: 'me' }, STRANGER)), [403, 'not_a_member']);
+  assert.deepEqual(await code(await call('GET', '/ses_k/import', { token: OWNER })), [405, 'method_not_allowed']);
+
+  // Destino 'me': no tiene sentido traer de 'me' a 'me'.
+  const env = { STEMS: bucket, SUPABASE_URL: 'https://x.supabase.co', SUPABASE_ANON_KEY: 'anon', ALLOWED_ORIGINS: '' } as Env;
+  const toMe = await handle(new Request('https://stems.test/v1/bands/me/studio/ses_k/import', {
+    method: 'POST', headers: { Authorization: `Bearer ${OWNER}`, 'Content-Type': 'application/json' }, body: '{"from":"me"}',
+  }), env, async () => Response.json({ id: USER }));
+  assert.deepEqual(await code(toMe), [400, 'bad_band']);
+
+  // Tope de objetos.
+  for (let i = 0; i < 450; i++) bucket.write(`users/${USER}/studio/ses_big/assets/ast_${i}.wav`, 'x');
+  bucket.write(`users/${USER}/studio/ses_big/session.json`, JSON.stringify(emptySession('ses_big')));
+  assert.deepEqual(await code(await post('/ses_big/import', { from: 'me' })), [413, 'too_many_objects']);
+  assert.ok(![...bucket.objects.keys()].some((k) => k.startsWith(`${prefix}ses_big/`)), 'sin copia parcial');
+});
+
 // --------------------------------------------------------------------------- audios
 
 test('audios inmutables: reintentar con el mismo tamano es 200 sin reescribir; otro tamano, 409', async () => {

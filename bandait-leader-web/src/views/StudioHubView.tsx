@@ -33,6 +33,7 @@ import { StudioExportDialog } from '../components/studio/StudioExportDialog'
 import { StudioShortcuts } from '../components/studio/StudioShortcuts'
 import { StudioAssistant } from '../components/studio/StudioAssistant'
 import { StudioCloudCleanup } from '../components/studio/StudioCloudCleanup'
+import { StudioPersonalSessions } from '../components/studio/StudioPersonalSessions'
 import { StudioInspector } from '../components/studio/StudioInspector'
 import { StudioJobsPanel } from '../components/studio/StudioJobsPanel'
 import { StudioMixer } from '../components/studio/StudioMixer'
@@ -872,6 +873,7 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
         : ''
 
   const sortedSongs = useMemo(() => [...songs].sort((a, b) => a.title.localeCompare(b.title)), [songs])
+  const bandSessionIds = useMemo(() => new Set((entries ?? []).map((e) => e.id)), [entries])
   const pickedSong = songId ? songs.find((s) => s.id === songId) : undefined
 
   const refresh = useCallback(
@@ -1216,6 +1218,20 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
                 )
               })}
             </ul>
+          )}
+          {cloud && band !== 'me' && canCollaborateCloud && entries !== null && (
+            <StudioPersonalSessions
+              band={band}
+              bandName={bandName}
+              cloud={cloud}
+              songs={songs}
+              bandSessionIds={bandSessionIds}
+              refreshKey={entries}
+              onMoved={(moved) => {
+                homeCollabRef.current?.broadcast({ type: 'session_catalog_changed', sessionId: moved.id, senderId: actor.userId, title: moved.title })
+                void refresh()
+              }}
+            />
           )}
           {cloud && canDeleteCloud && <StudioCloudCleanup cloud={cloud} />}
         </section>

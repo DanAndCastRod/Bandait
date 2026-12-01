@@ -387,6 +387,123 @@ export function barsToSeconds(session: Pick<StudioSession, 'bpm' | 'beatsPerBar'
   return (bars * session.beatsPerBar * 60) / session.bpm
 }
 
+// ---------------------------------------------------------------------------
+// Generar sobre lo que ya existe: contexto de acompanamiento para Lyria
+// ---------------------------------------------------------------------------
+
+/** Rol de la pista en ingles, como lo entiende el modelo; '' = no se menciona (clic, guia). */
+const ROLE_FOR_PROMPT: Record<string, string> = {
+  vocals: 'lead vocals',
+  backing_vocals: 'backing vocals',
+  drums: 'drums',
+  bass: 'bass',
+  guitar: 'guitar',
+  keys: 'keys',
+  strings: 'strings',
+  wind: 'horns',
+  other: '',
+  instrumental: 'a full instrumental bed',
+  click: '',
+  guide: '',
+  unknown: '',
+}
+
+/** Compases de acordes que se escriben a lo sumo: el texto completo no pasa de STUDIO_MAX_PROMPT. */
+export const ACCOMPANIMENT_MAX_CHORD_BARS = 32
+
+export interface AccompanimentInput {
+  /** Pistas que ya suenan y sobre las que se genera. */
+  trackIds: readonly string[]
+  /** Compas donde empieza lo generado (1 = inicio de la sesion). */
+  startBar: number
+  /** Largo pedido en compases. */
+  bars: number
+}
+
+/** Nombre de pista sin caracteres de control y corto, para citarlo en el texto. */
+function promptTrackName(name: string): string {
+  // \s cubre tabuladores y saltos de linea; el resto de caracteres de control no llega a un nombre
+  // valido (session.ts lo valida al guardar).
+  return name.replace(/["\s]+/g, ' ').trim().slice(0, 24)
+}
+
+/**
+ * Texto en ingles que describe lo que ya hay en la sesion en el tramo pedido: instrumentos de las
+ * pistas elegidas (para que el modelo no los duplique), acordes por compas y secciones. Lyria no
+ * escucha el audio: esto es lo mas cercano a "generar sobre lo que existe" sin un modelo que
+ * reciba audio. '' si no hay nada que decir. Tempo y tonalidad los agrega el Worker.
+ */
+export function accompanimentContext(session: StudioSession, input: AccompanimentInput): string {
+  const beatsPerBar = session.beatsPerBar
+  const startBar = Math.max(1, Math.round(input.startBar))
+  const bars = Math.max(1, Math.round(input.bars))
+  const startBeat = (startBar - 1) * beatsPerBar
+  const endBeat = startBeat + bars * beatsPerBar
+  const lines: string[] = []
+
+  const chosen = new Set(input.trackIds)
+  const parts: string[] = []
+  for (const track of session.tracks) {
+    if (!chosen.has(track.id)) continue
+    const role = ROLE_FOR_PROMPT[track.role] ?? ''
+    if (track.role === 'click' || track.role === 'guide') continue
+    const name = promptTrackName(track.name)
+    const label = role || (name ? `"${name}"` : '')
+    if (label && !parts.includes(label)) parts.push(label)
+  }
+  if (parts.length) {
+    lines.push(`It must fit over an existing arrangement that already has: ${parts.join(', ')}. Do not duplicate those parts; leave room for them and lock to their groove.`)
+  }
+
+  const chords = [...(session.chords ?? [])].sort((a, b) => a.beat - b.beat)
+  if (chords.length) {
+    const cells: string[] = []
+    const shown = Math.min(bars, ACCOMPANIMENT_MAX_CHORD_BARS)
+    for (let i = 0; i < shown; i++) {
+      const barStart = startBeat + i * beatsPerBar
+      const barEnd = barStart + beatsPerBar
+      // Acordes que suenan en el compas, en orden y sin repetir el contiguo.
+      const inBar: string[] = []
+      for (const chord of chords) {
+        if (chord.beat < barEnd - 1e-6 && chord.beat + chord.lengthBeats > barStart + 1e-6) {
+          if (inBar[inBar.length - 1] !== chord.name) inBar.push(chord.name)
+        }
+      }
+      cells.push(inBar.length ? inBar.join(' ') : '-')
+    }
+    if (cells.some((c) => c !== '-')) {
+      const more = bars > shown ? ' ...' : ''
+      lines.push(`Chord progression, one cell per bar: | ${cells.join(' | ')} |${more}`)
+    }
+  }
+
+  const sections = [...session.markers]
+    .filter((m) => m.beat >= startBeat - 1e-6 && m.beat < endBeat - 1e-6 && m.label.trim())
+    .sort((a, b) => a.beat - b.beat)
+    .map((m) => `${promptTrackName(m.label)} at bar ${Math.floor((m.beat - startBeat) / beatsPerBar) + 1}`)
+  if (sections.length) lines.push(`Sections: ${sections.join(', ')}.`)
+
+  return lines.join(' ')
+}
+
+/**
+ * Texto que viaja a Lyria: lo que escribio el usuario y, detras, el contexto de acompanamiento.
+ * Si no cabe en STUDIO_MAX_PROMPT, se recorta el contexto (por frases), nunca el texto del usuario.
+ */
+export function promptWithAccompaniment(userPrompt: string, context: string): string {
+  const text = userPrompt.trim()
+  const extra = context.trim()
+  if (!extra) return text.slice(0, STUDIO_MAX_PROMPT)
+  const room = STUDIO_MAX_PROMPT - text.length - 1
+  if (room <= 0) return text.slice(0, STUDIO_MAX_PROMPT)
+  if (extra.length <= room) return `${text}\n${extra}`
+  // Corta en el ultimo punto o barra que quepa, para no dejar un acorde a medias.
+  const cut = extra.slice(0, room)
+  const at = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf(' |'))
+  const kept = at > 0 ? cut.slice(0, at + 1).trimEnd() : ''
+  return kept ? `${text}\n${kept}` : text
+}
+
 export interface GenerateInput {
   provider: GenerateJobRequest['provider']
   prompt: string

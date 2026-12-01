@@ -540,6 +540,31 @@ Objetos internos nuevos (ningún cliente los lee): `studio/_cleanup/cursor.json`
 (`STARTED`, `SUCCEEDED` o `FAILED`), para que la limpieza no tenga que leer los terminados. Un
 registro anterior a 1.4.0, sin esa metadata, se lee.
 
+### 3.2 Traer una sesión del workspace personal a la banda (Worker 1.6.0)
+
+Al compartir una banda el Hub le da un id nuevo (`shareActiveBand`). Lo que el Estudio guardó
+mientras la banda era personal quedó en `users/<uid>/studio/`, el workspace `me` de quien la
+creó, y los demás integrantes no lo ven. Esta ruta lo trae:
+
+`POST /v1/bands/{band}/studio/{session}/import`, cuerpo JSON (máximo 1 KiB):
+
+```json
+{ "from": "me", "move": true }
+```
+
+- `{band}` es el uuid de una banda compartida; `me` como destino es 400 `bad_band`.
+- `from` solo admite `"me"`. `move` es opcional (falso por defecto). Otro cuerpo: 400 `bad_import`.
+- Autoriza dos veces: en la banda destino con el permiso de edición colaborativa
+  (`STUDIO_COLLABORATORS`, 7.1) y en `me` con la cuenta del token. Solo se puede traer lo propio.
+- Copia, dentro de R2, todos los objetos de `users/<uid>/studio/{session}/` (documento, audios,
+  `vcs.json`, `commits/`, `jobs/`) a `bands/{band}/studio/{session}/`, conservando su
+  `httpMetadata` y `customMetadata`. `session.json` se copia de último: una copia interrumpida no
+  aparece en `GET .../studio`.
+- Errores: 409 `session_exists` si la banda ya tiene una sesión con ese id; 404 `no_session` si el
+  workspace personal no la tiene; 413 `too_many_objects` con más de 450 objetos.
+- Con `move: true`, después de copiar todo borra el origen.
+- Respuesta 200: `{ "session": "<id>", "copied": <objetos copiados>, "removed": <objetos borrados> }`.
+
 ## 4. Trabajos nuevos
 
 Mismas reglas de v1 para todo trabajo (v1 6): solo Owner y MusicDirector y, si la variable tiene

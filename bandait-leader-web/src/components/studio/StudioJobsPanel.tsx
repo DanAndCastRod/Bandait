@@ -24,7 +24,9 @@ import {
   estimateV2,
   estimateText,
   formatUsd,
+  accompanimentContext,
   generateRequestForSession,
+  promptWithAccompaniment,
   JOB_DEFAULT_TARGET_LUFS,
   JOB_GENERATE_SECONDS_MAX,
   JOB_GENERATE_SECONDS_MIN,
@@ -61,7 +63,7 @@ import {
   type StudioMidiNote,
   type StudioSession,
 } from '../../services/studio/session'
-import { addInstrumentTrack, addMidiClip, applyMixSuggestion, setChords, setMarkers, trimClip, updateSessionMeta, updateTrack } from '../../services/studio/sessionOps'
+import { addInstrumentTrack, addMidiClip, applyMixSuggestion, moveClip, setChords, setMarkers, trimClip, updateSessionMeta, updateTrack } from '../../services/studio/sessionOps'
 import * as studioCloud from '../../services/studio/studioCloud'
 import type {
   ComposeRole,
@@ -981,34 +983,61 @@ const LYRIA_CLIP_SECONDS = 30
 interface GenerateContext {
   prompt: string
   lengthS: number
+  /** Donde entra el clip generado (segundos); 0 = compas 1. */
+  startS: number
 }
 
 const GENERATE_CODEC: ContextCodec<GenerateContext> = {
   save: (context) => context,
   restore: (saved) => {
-    const s = saved as { prompt?: unknown; lengthS?: unknown } | null
-    return s && typeof s.prompt === 'string' && typeof s.lengthS === 'number' && Number.isFinite(s.lengthS) ? { context: { prompt: s.prompt, lengthS: s.lengthS } } : null
+    const s = saved as { prompt?: unknown; lengthS?: unknown; startS?: unknown } | null
+    if (!s || typeof s.prompt !== 'string' || typeof s.lengthS !== 'number' || !Number.isFinite(s.lengthS)) return null
+    // Un trabajo pendiente de antes de "Empieza en el compas" no trae startS: entra en el compas 1.
+    const startS = typeof s.startS === 'number' && Number.isFinite(s.startS) && s.startS >= 0 ? s.startS : 0
+    return { context: { prompt: s.prompt, lengthS: s.lengthS, startS } }
   },
+}
+
+/** Pistas que se pueden ofrecer como base: las que tienen material y no son clic ni guia. */
+function accompanimentTracks(session: StudioSession) {
+  return session.tracks.filter((t) => t.role !== 'click' && t.role !== 'guide' && (t.clips.length > 0 || t.midiClips.length > 0))
 }
 
 const GenerateSection: React.FC<{ controller: StudioController; session: StudioSession; canRun: boolean }> = ({ controller, session, canRun }) => {
   const [prompt, setPrompt] = useState('')
   const [bars, setBars] = useState(8)
+  const [startBar, setStartBar] = useState(1)
   const [instrumental, setInstrumental] = useState(true)
+  const [withTracks, setWithTracks] = useState(true)
+  /** Pistas desmarcadas a mano; las nuevas entran marcadas. */
+  const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set())
   const [accepting, setAccepting] = useState(false)
   const { flow, quote, confirm, reset, resume, forget } = useJobFlow<GenerateContext>(controller, 'generate', GENERATE_CODEC)
   const idle = flow.kind === 'idle' || flow.kind === 'failed'
   const safeBars = Number.isFinite(bars) && bars >= 1 ? Math.round(bars) : 1
+  const safeStart = Number.isFinite(startBar) && startBar >= 1 ? Math.round(startBar) : 1
   const wantedS = barsToSeconds(session, safeBars)
   const outOfRange = wantedS < JOB_GENERATE_SECONDS_MIN || wantedS > JOB_GENERATE_SECONDS_MAX
+  const baseTracks = accompanimentTracks(session)
+  const chosenIds = baseTracks.filter((t) => !excluded.has(t.id)).map((t) => t.id)
+  const context = withTracks ? accompanimentContext(session, { trackIds: chosenIds, startBar: safeStart, bars: safeBars }) : ''
+
+  const toggleTrack = (id: string) =>
+    setExcluded((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
 
   const start = () => {
     const text = prompt.trim()
     if (!text) return
     void quote(async () => {
       const current = controller.snapshot().session
-      const request = generateRequestForSession(current, { provider: 'lyria', prompt: text, bars: safeBars, instrumental })
-      return { request, context: { prompt: text, lengthS: barsToSeconds(current, safeBars) } }
+      const extra = withTracks ? accompanimentContext(current, { trackIds: chosenIds, startBar: safeStart, bars: safeBars }) : ''
+      const request = generateRequestForSession(current, { provider: 'lyria', prompt: promptWithAccompaniment(text, extra), bars: safeBars, instrumental })
+      return { request, context: { prompt: text, lengthS: barsToSeconds(current, safeBars), startS: barsToSeconds(current, safeStart - 1) } }
     })
   }
 
@@ -1023,6 +1052,8 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
       const clip = next.tracks[next.tracks.length - 1]?.clips[0]
       // El proveedor puede devolver mas de lo pedido: el clip se recorta a los compases pedidos.
       if (clip && clip.lengthS > context.lengthS + 0.01) next = trimClip(next, { clipId: clip.id, edge: 'end', toS: clip.startS + context.lengthS })
+      // Generado sobre un tramo: el clip entra en el compas que se eligio.
+      if (clip && context.startS > 0) next = moveClip(next, { clipId: clip.id, startS: context.startS })
       controller.apply(next, 'Agregar audio generado por IA')
       reset()
     } catch (err) {
@@ -1078,6 +1109,40 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
           <span className="stu-label">Duración en compases</span>
           <input type="number" className="stu-field" min={1} max={128} step={1} value={bars} disabled={!idle} onChange={(event) => setBars(Number(event.target.value))} data-testid="studio-generate-bars" />
         </label>
+        <label className="stu-form-row">
+          <span className="stu-label">Empieza en el compás</span>
+          <input type="number" className="stu-field" min={1} max={999} step={1} value={startBar} disabled={!idle} onChange={(event) => setStartBar(Number(event.target.value))} data-testid="studio-generate-start-bar" />
+        </label>
+        {baseTracks.length > 0 && (
+          <fieldset className="stu-form-row" style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }} data-testid="studio-generate-base">
+            <label className="stu-check">
+              <input type="checkbox" checked={withTracks} disabled={!idle} onChange={(event) => setWithTracks(event.target.checked)} data-testid="studio-generate-with-tracks" />
+              <span>Generar sobre las pistas de la sesión</span>
+            </label>
+            {withTracks && (
+              <>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px', paddingLeft: '4px' }}>
+                  {baseTracks.map((t) => (
+                    <label key={t.id} className="stu-check">
+                      <input type="checkbox" checked={!excluded.has(t.id)} disabled={!idle} onChange={() => toggleTrack(t.id)} data-testid={`studio-generate-track-${t.id}`} />
+                      <span>{t.name}</span>
+                    </label>
+                  ))}
+                </div>
+                <p className="stu-help">
+                  Lyria no escucha el audio: se le describe lo que ya suena en ese tramo (instrumentos de las pistas marcadas, acordes por compás y secciones) para que no duplique partes y siga la armonía. Los acordes salen de ANALIZAR o de la canción de la librería.
+                </p>
+                {context ? (
+                  <p className="stu-help" style={{ fontFamily: 'var(--font-mono)', whiteSpace: 'pre-wrap' }} data-testid="studio-generate-context">
+                    {context}
+                  </p>
+                ) : (
+                  <p className="stu-help" data-tone="warn">Las pistas marcadas no dan información útil para el texto (sin rol, sin acordes ni secciones en este tramo).</p>
+                )}
+              </>
+            )}
+          </fieldset>
+        )}
         <dl className="stu-kv">
           <dt>Tempo de la sesión</dt>
           <dd>
@@ -1117,7 +1182,9 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
             <strong>{generated ? `AUDIO GENERADO: ${generated.label}` : 'El trabajo terminó sin devolver audio.'}</strong>
             <p className="stu-ai-note">
               <Sparkles size={13} aria-hidden="true" />
-              <span>Entra como pista nueva en el compás 1, marcada como generada por IA en la sesión. Revisa los términos de Lyria antes de publicar música con este audio.</span>
+              <span>
+                Entra como pista nueva en el compás {flow.prepared.context.startS > 0 ? Math.round((flow.prepared.context.startS * session.bpm) / 60 / session.beatsPerBar) + 1 : 1}, marcada como generada por IA en la sesión. Revisa los términos de Lyria antes de publicar música con este audio.
+              </span>
             </p>
             <div className="stu-actions" data-align="end">
               <button type="button" className="stu-btn" data-tone="ghost" disabled={accepting} onClick={reset}>

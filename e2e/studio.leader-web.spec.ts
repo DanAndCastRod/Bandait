@@ -164,7 +164,7 @@ class FakeStudioWorker {
     const json = (status: number, payload: unknown, extra: Record<string, string> = {}) =>
       route.fulfill({ status, headers: { ...cors, 'content-type': 'application/json', ...extra }, body: JSON.stringify(payload) });
     if (!/^Bearer \S{20,}$/.test(headers['authorization'] ?? '')) return json(401, { error: 'missing_token' });
-    const m = /^\/v1\/bands\/([^/]+)\/studio(?:\/([^/]+)(?:\/(session|assets\/([^/]+)))?)?$/.exec(url.pathname);
+    const m = /^\/v1\/bands\/([^/]+)\/studio(?:\/([^/]+)(?:\/(session|import|assets\/([^/]+)))?)?$/.exec(url.pathname);
     // Lo que no es del Estudio (manifiestos de stems de otras vistas) responde "no hay".
     if (!m) return json(404, { error: 'no_stems' });
     const band = m[1];
@@ -176,6 +176,24 @@ class FakeStudioWorker {
       return json(200, { sessions });
     }
     const key = `${band}/${m[2]}`;
+    // STUDIO_V2.md 3.2: trae la sesion (y sus audios) del workspace personal a la banda.
+    if (m[3] === 'import') {
+      if (method !== 'POST') return json(405, { error: 'method_not_allowed' });
+      const body = req.postDataJSON();
+      if (band === 'me' || body?.from !== 'me') return json(400, { error: 'bad_import' });
+      const from = `me/${m[2]}`;
+      if (this.sessions.has(key)) return json(409, { error: 'session_exists' });
+      const source = this.sessions.get(from);
+      if (!source) return json(404, { error: 'no_session' });
+      const assets = [...this.assets.entries()].filter(([k]) => k.startsWith(`${from}/`));
+      for (const [k, size] of assets) this.assets.set(`${key}/${k.slice(from.length + 1)}`, size);
+      this.sessions.set(key, { doc: source.doc, etag: `"v${++this.versions}"` });
+      if (body.move === true) {
+        this.sessions.delete(from);
+        for (const [k] of assets) this.assets.delete(k);
+      }
+      return json(200, { session: m[2], copied: assets.length + 1, removed: body.move === true ? assets.length + 1 : 0 });
+    }
     if (m[3] === 'session') {
       const current = this.sessions.get(key);
       if (method === 'GET') return current ? json(200, current.doc, { etag: current.etag }) : json(404, { error: 'no_session' });
@@ -405,6 +423,47 @@ test.describe('Web Admin Hub - Estudio Bandait', () => {
     await page.getByTestId('settings-section-studio').click();
     await expect(page.getByTestId('studio-settings-on-leave-stop')).toHaveAttribute('aria-checked', 'true');
     expect(pageErrors).toEqual([]);
+  });
+
+  test('banda compartida: una sesión que quedó en el espacio personal se pasa a la banda y la ve el resto', async ({ page }) => {
+    const SHARED = '7c1d2e3f-4a5b-4c6d-8e9f-0a1b2c3d4e5f';
+    const worker = new FakeStudioWorker();
+    const fake = new FakeSupabase();
+    fake.workspaces.push({ user_id: USER.id, workspace: workspaceWith('band_daniel_01', 'Espacio personal', []), updated_at: fake.now() });
+    const shared = workspaceWith(SHARED, 'Banda compartida', ['Tema A']);
+    const songId = shared.songsMap[SHARED][0].id as string;
+    fake.bands.push({ id: SHARED, owner_id: USER.id, updated_at: fake.now(), content: shared });
+    fake.members.push({ band_id: SHARED, email: USER.email, role: 'Owner', name: 'Daniel Castaneda', instrument: 'Guitarra', created_at: fake.now() });
+    // Guardada cuando la banda todavia era personal: vive en 'me', con la cancion de la banda.
+    worker.sessions.set('me/ses_vieja', {
+      etag: '"v0"',
+      doc: {
+        version: 1, id: 'ses_vieja', title: 'Maqueta de antes', song_id: songId, bpm: 100, beats_per_bar: 4, key: null, sample_rate: 48000,
+        latency_offset_ms: 0, updated_at: '2026-11-01T10:00:00.000Z', updated_by: USER.id, assets: [], tracks: [],
+        master: { volume_db: 0, fx: [], reverb: { decay_s: 1.8, return_db: 0 } },
+      },
+    });
+    await worker.install(page);
+    await enableStudio(page);
+    await signInWithFakeCloud(page, fake);
+    await page.getByTestId('band-switcher').click();
+    await page.getByRole('button', { name: /Banda compartida/ }).click();
+    await expect(page.getByTestId('band-switcher')).toContainText('Banda compartida');
+
+    await openStudioHome(page);
+    await expect(page.getByTestId('studio-list-empty')).toBeVisible();
+    const personal = page.getByTestId('studio-personal-ses_vieja');
+    await expect(personal).toContainText('Maqueta de antes');
+    await expect(personal).toContainText('DE ESTA BANDA');
+    await personal.getByTestId('studio-personal-move').click();
+
+    await expect(page.getByTestId('studio-personal-notice')).toContainText('ya la ven los demás integrantes');
+    await expect(page.getByTestId('studio-session-ses_vieja')).toContainText('Maqueta de antes');
+    await expect(page.getByTestId('studio-personal-ses_vieja')).toHaveCount(0);
+    const post = worker.calls.find((c) => c.method === 'POST');
+    expect(post?.path).toBe(`/v1/bands/${SHARED}/studio/ses_vieja/import`);
+    expect(worker.sessions.has(`${SHARED}/ses_vieja`)).toBe(true);
+    expect(worker.sessions.has('me/ses_vieja')).toBe(false);
   });
 
   test('con sesión de nube: GUARDAR sube el audio y después el documento al Worker simulado', async ({ page }) => {
