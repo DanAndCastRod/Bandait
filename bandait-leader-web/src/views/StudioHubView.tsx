@@ -849,7 +849,7 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
   // El controlador es del audio global: salir de la pestana no cierra la sesion ni corta el audio.
   // Al volver se retoma la sesion abierta de esta banda (misma clave que el `key` de StudioHome).
   const audio = useGlobalAudioEngine()
-  const { activeBand, activeSongId, setActiveSongId } = useHub()
+  const { activeBand, activeSongId, setActiveSongId, bands: allBands, sharing: hubSharing } = useHub()
   const audioTag = `${activeBand?.id ?? 'none'}:${band}`
   const [controller, setController] = useState<StudioController | null>(() => audio.adoptStudio(audioTag))
   const controllerRef = useRef<StudioController | null>(controller)
@@ -857,6 +857,12 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
   const [refreshing, setRefreshing] = useState(false)
   const refreshGenRef = useRef(0)
   const [cloudError, setCloudError] = useState<string | null>(null)
+  const [cloudChecked, setCloudChecked] = useState(false)
+  // En una banda personal, las bandas compartidas a las que se puede cambiar (las ve el resto).
+  const sharedNames = useMemo(
+    () => (band === 'me' ? allBands.filter((b) => hubSharing.sharedBandIds.includes(b.id)).map((b) => b.name) : []),
+    [band, allBands, hubSharing.sharedBandIds]
+  )
   const [error, setError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [renamingId, setRenamingId] = useState<string | null>(null)
@@ -902,6 +908,8 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
           if (refreshGenRef.current !== gen) return
           setEntries(result.entries)
           setCloudError(result.cloudError)
+          // Solo con la respuesta de la nube se sabe que una sesion no esta en ella.
+          setCloudChecked(cloud !== null && result.cloudError === null)
           if (result.localError) setError(result.localError)
         },
         (err: unknown) => {
@@ -1121,7 +1129,18 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
       <header className="stu-home-head">
         <div>
           <span className="stu-label">Estudio Colaborativo · {bandName}</span>
-          <h2>Sesiones</h2>
+          <h2 style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            Sesiones
+            {band === 'me' ? (
+              <span className="stu-badge" data-tone="warn" data-testid="studio-space" data-space="personal" title="Estas sesiones viven en tu espacio personal: nadie más las ve.">
+                BANDA PERSONAL · SOLO TÚ
+              </span>
+            ) : (
+              <span className="stu-badge" data-tone="sel" data-testid="studio-space" data-space="shared" title="Estas sesiones las ve y edita toda la banda.">
+                BANDA COMPARTIDA
+              </span>
+            )}
+          </h2>
         </div>
         <button
           type="button"
@@ -1149,6 +1168,13 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
       {cloudError && (
         <div className="stu-notice" data-tone="warn" role="status">
           <span>{cloudError} Se muestran solo las sesiones de este equipo.</span>
+        </div>
+      )}
+      {sharedNames.length > 0 && (
+        <div className="stu-notice" data-tone="warn" role="status" data-testid="studio-personal-hint">
+          <span>
+            Estás en una banda personal: lo que guardes aquí solo lo ves tú. Para trabajar con tus compañeros, cambia en el selector de banda a {sharedNames.length === 1 ? 'la banda compartida' : 'una banda compartida'}: {sharedNames.join(', ')}.
+          </span>
         </div>
       )}
       {!cloud && (
@@ -1243,7 +1269,7 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
                                   SIN SUBIR
                                 </span>
                               )}
-                              {band !== 'me' && !entry.cloud && (
+                              {cloudChecked && band !== 'me' && !entry.cloud && (
                                 <span className="stu-badge" data-tone="warn" data-testid="studio-session-private">
                                   SOLO TÚ LA VES
                                 </span>
@@ -1251,7 +1277,7 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
                             </span>
                           </button>
                         )}
-                        {renamingId !== entry.id && band !== 'me' && !entry.cloud && cloud && canCollaborateCloud && (
+                        {renamingId !== entry.id && cloudChecked && band !== 'me' && !entry.cloud && cloud && canCollaborateCloud && (
                           <button
                             type="button"
                             className="stu-btn"
