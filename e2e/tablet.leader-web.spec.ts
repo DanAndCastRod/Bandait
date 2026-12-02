@@ -135,6 +135,17 @@ test.describe('Web Admin Hub - Estudio en tablet', () => {
     await expect(lyrics).toContainText('la ciudad no');
     await expect(lyrics).toContainText('Solo de guitarra');
 
+    // Diagramas: el acorde del compas 5 (Am) en guitarra y el siguiente (F, con cejilla); con
+    // TECLADO, las notas en el piano; la eleccion se recuerda.
+    const now = page.getByTestId('studio-chord-now');
+    await expect(now).toContainText('Am');
+    await expect(now.getByTestId('chord-guitar')).toBeVisible();
+    await expect(page.getByTestId('studio-chord-next')).toContainText('F');
+    await page.getByTestId('studio-chord-keys').click();
+    await expect(now.getByTestId('chord-keyboard')).toBeVisible();
+    expect(await page.evaluate(() => localStorage.getItem('bandait_studio_chord_instrument'))).toBe('keys');
+    await page.getByTestId('studio-chord-guitar').click();
+
     // MEZCLA: la consola a todo el ancho; plegarla vuelve al arreglo.
     await page.getByTestId('studio-view-mix').click();
     await expect(page.getByTestId('studio-timeline')).toBeHidden();

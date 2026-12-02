@@ -3387,6 +3387,90 @@
   font-size: 16px;
 }
 
+/* Diagramas del acorde actual y el siguiente (ChordDiagram.tsx), a la derecha de la letra */
+.stu-lyrics-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 216px;
+  gap: 20px;
+  align-items: start;
+}
+.stu-chord-panel {
+  order: 2;
+  position: sticky;
+  top: 52px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 8px;
+}
+.stu-chord-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 12px 12px;
+  border-radius: var(--stu-r-inner);
+  background: var(--stu-raised);
+}
+.stu-chord-card[data-now='true'] {
+  background: var(--stu-text);
+  color: var(--b-bg);
+}
+.stu-chord-card-label {
+  align-self: flex-start;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.7;
+}
+.stu-chord-card-name {
+  align-self: flex-start;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+.stu-chord-line {
+  stroke: currentColor;
+  stroke-width: 1.2;
+  opacity: 0.55;
+}
+.stu-chord-nut,
+.stu-chord-dot {
+  fill: currentColor;
+}
+.stu-chord-mark,
+.stu-chord-base {
+  fill: currentColor;
+  font-family: var(--font-ui);
+  font-size: 9px;
+  font-weight: 600;
+}
+.stu-chord-none {
+  font-size: 13px;
+  opacity: 0.7;
+  padding: 12px 0;
+}
+/* Teclas con la tinta de la tarjeta (currentColor): sirven en ambos temas y en la tarjeta invertida. */
+.stu-key-white {
+  fill: transparent;
+  stroke: currentColor;
+  stroke-opacity: 0.55;
+  stroke-width: 1;
+}
+.stu-key-black {
+  fill: currentColor;
+}
+.stu-key-on {
+  fill: var(--stu-sel);
+}
+.stu-key-root {
+  fill: var(--stu-play);
+}
+@media (max-width: 900px) {
+  .stu-lyrics-wrap {
+    grid-template-columns: minmax(0, 1fr) 176px;
+  }
+}
+
 /* Letra: la linea actual grande en tinta plena; las demas atenuadas; acordes encima de su silaba */
 .stu-lyrics {
   list-style: none;

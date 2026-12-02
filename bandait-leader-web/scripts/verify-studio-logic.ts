@@ -54,7 +54,8 @@ import {
 } from '../src/services/studio/midiOps.ts'
 import { SMF_TICKS_PER_BEAT, midiClipExportNotes, parseSmf, writeSmf } from '../src/services/studio/smf.ts'
 import { parseStudioPrefs, touchUiActive } from '../src/services/studio/studioPrefs.ts'
-import { chordAtBeat, lineAt, practiceBarCount, practiceBars, practiceLines } from '../src/services/studio/practice.ts'
+import { chordAtBeat, chordsForDiagram, lineAt, nextChordAfter, practiceBarCount, practiceBars, practiceLines } from '../src/services/studio/practice.ts'
+import { chordPitchClasses, guitarShape, parseChordDefines, parseChordName } from '../src/services/chordShapes.ts'
 import { parseStudioView } from '../src/services/studio/workspaceView.ts'
 import type { Song } from '../src/types/hub.ts'
 import { StemCloudError, type CloudTarget } from '../src/services/stemCloud.ts'
@@ -1944,6 +1945,60 @@ async function main() {
     assert.deepStrictEqual(bars[4].beats, ['Am', '', '', ''], 'cada compas repite su acorde en el primer beat')
     assert.equal(bars[0].sectionLabel, 'Intro')
     assert.equal(bars[5].lyric, '')
+  })
+
+  await check('diagramas de acordes: nombre, formas abiertas, moviles con cejilla para cualquier raiz, define de la cancion y notas de teclado', () => {
+    assert.deepStrictEqual(parseChordName('F#m7/C#'), { root: 'F#', rootPc: 6, quality: 'm7', bass: 'C#' })
+    assert.equal(parseChordName('Bbmaj7')?.quality, 'maj7')
+    assert.equal(parseChordName('Am')?.quality, 'm')
+    assert.equal(parseChordName('Dsus')?.quality, 'sus4')
+    assert.equal(parseChordName('C°')?.quality, 'dim')
+    assert.equal(parseChordName('E7(b9)')?.quality, '7')
+    assert.equal(parseChordName('N.C.'), null)
+
+    // Abiertas de primera posicion, sin cejilla.
+    assert.deepStrictEqual(guitarShape('Am'), { frets: [-1, 0, 2, 2, 1, 0], baseFret: 1, barre: null, source: 'open' })
+    assert.deepStrictEqual(guitarShape('G')?.frets, [3, 2, 0, 0, 0, 3])
+    assert.deepStrictEqual(guitarShape('C/G')?.frets, [-1, 3, 2, 0, 1, 0], 'el bajo no cambia la forma')
+
+    // F: forma de E en el traste 1 con cejilla de la 6a a la 1a.
+    assert.deepStrictEqual(guitarShape('F'), { frets: [1, 3, 3, 2, 1, 1], baseFret: 1, barre: { fret: 1, from: 0, to: 5 }, source: 'movable' })
+    // Bm: la forma de A (traste 2) queda mas abajo que la de E (traste 7).
+    assert.deepStrictEqual(guitarShape('Bm')?.frets, [-1, 2, 4, 4, 3, 2])
+    assert.deepStrictEqual(guitarShape('Bm')?.barre, { fret: 2, from: 1, to: 5 })
+    // F#m7 forma de E en el 2; C#m en el 4 (forma de A); Bb7 en el 1 (forma de A).
+    assert.deepStrictEqual(guitarShape('F#m7')?.frets, [2, 4, 2, 2, 2, 2])
+    assert.deepStrictEqual(guitarShape('C#m')?.frets, [-1, 4, 6, 6, 5, 4])
+    assert.deepStrictEqual(guitarShape('Bb7')?.frets, [-1, 1, 3, 1, 3, 1])
+    // Trastes altos: el diagrama empieza en el traste base.
+    const high = guitarShape('Eb')
+    assert.ok(high && high.baseFret === 6 && high.frets[1] === 6, JSON.stringify(high))
+    assert.equal(guitarShape('Hm'), null)
+
+    // {define} de la cancion manda sobre la calculada.
+    const defines = parseChordDefines('Letra\n{define: Am base-fret 5 frets 1 3 3 1 1 1}\n{define: Malo frets 1 2}\n{define: Dadd11 frets x x 0 2 3 3}')
+    assert.equal(defines.size, 2)
+    assert.deepStrictEqual(guitarShape('Am', defines), { frets: [5, 7, 7, 5, 5, 5], baseFret: 5, barre: { fret: 5, from: 0, to: 5 }, source: 'define' })
+    assert.deepStrictEqual(guitarShape('Dadd11', defines)?.frets, [-1, -1, 0, 2, 3, 3])
+
+    // Teclado: clases de altura desde la raiz.
+    assert.deepStrictEqual(chordPitchClasses(parseChordName('Am')!), [9, 0, 4])
+    assert.deepStrictEqual(chordPitchClasses(parseChordName('G7')!), [7, 11, 2, 5])
+    assert.deepStrictEqual(chordPitchClasses(parseChordName('Bdim')!), [11, 2, 5])
+  })
+
+  await check('diagramas: acorde actual y siguiente por beat, o desde la letra si la sesion no tiene acordes', () => {
+    const chords = [
+      { beat: 0, lengthBeats: 4, name: 'Am' },
+      { beat: 4, lengthBeats: 4, name: 'Am' },
+      { beat: 8, lengthBeats: 4, name: 'F' },
+    ]
+    assert.deepStrictEqual(chordsForDiagram({ chords, beat: 5, lines: [], lineIndex: -1 }), { now: 'Am', next: 'F' })
+    assert.deepStrictEqual(chordsForDiagram({ chords, beat: 9, lines: [], lineIndex: -1 }), { now: 'F', next: null })
+    assert.equal(nextChordAfter(chords, 0, 'Am'), 'F')
+    const lines = practiceLines({ sections: [{ id: 's', kind: 'verse', label: 'E', bars: 4, chordpro: '[C]Uno [G]dos\n[Am]tres' }] } as unknown as Song, { bpm: 120, beatsPerBar: 4 })
+    assert.deepStrictEqual(chordsForDiagram({ chords: [], beat: 0, lines, lineIndex: 0 }), { now: 'C', next: 'G' })
+    assert.deepStrictEqual(chordsForDiagram({ chords: [], beat: 0, lines, lineIndex: 1 }), { now: 'Am', next: null })
   })
 
   await check('el audio de un trabajo entra a la sesion con los datos del decodificador', () => {

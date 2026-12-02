@@ -113,6 +113,33 @@ export function chordAtBeat(chords: readonly StudioChord[], beat: number): strin
   return name
 }
 
+/** Primer acorde distinto de `current` que empieza despues del beat `beat`, o null. */
+export function nextChordAfter(chords: readonly StudioChord[], beat: number, current: string | null): string | null {
+  const ordered = [...chords].sort((a, b) => a.beat - b.beat)
+  for (const chord of ordered) {
+    if (chord.beat > beat + 1e-6 && chord.name !== current) return chord.name
+  }
+  return null
+}
+
+/**
+ * Acorde actual y siguiente para los diagramas. Con acordes por beat en la sesion manda el beat;
+ * sin ellos, los de la letra: el primero de la linea actual y el siguiente distinto que aparece.
+ */
+export function chordsForDiagram(input: { chords: readonly StudioChord[]; beat: number; lines: readonly PracticeLine[]; lineIndex: number }): { now: string | null; next: string | null } {
+  if (input.chords.length > 0) {
+    const now = chordAtBeat(input.chords, input.beat)
+    return { now, next: nextChordAfter(input.chords, input.beat, now) }
+  }
+  const fromLines: string[] = []
+  for (let i = Math.max(0, input.lineIndex); i < input.lines.length; i++) {
+    for (const seg of input.lines[i].words.flat()) if (seg.chord) fromLines.push(seg.chord)
+    if (fromLines.length > 8) break
+  }
+  const now = fromLines[0] ?? null
+  return { now, next: fromLines.find((name) => name !== now) ?? null }
+}
+
 /** Cuantos compases mostrar: lo que cubra la letra, los acordes y el audio, entre 8 y 400. */
 export function practiceBarCount(input: { lines: readonly PracticeLine[]; chords: readonly StudioChord[]; sessionEndS: number; tempo: PracticeTempo }): number {
   if (!validTempo(input.tempo)) return 0
