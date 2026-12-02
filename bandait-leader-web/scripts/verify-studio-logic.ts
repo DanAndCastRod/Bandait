@@ -81,7 +81,10 @@ import {
   marqueeSelection,
 } from '../src/services/studio/timelineMath.ts'
 import {
+  ACCOMPANIMENT_MAX_CHORD_BARS,
   JOB_DEFAULT_TARGET_LUFS,
+  accompanimentContext,
+  promptWithAccompaniment,
   barsToSeconds,
   buildMixMetrics,
   estimate,
@@ -118,6 +121,7 @@ import { bandEnergiesDb, createLoudnessMeter, gainToTargetLufs, integratedLufs, 
 import { PEAKS_BASE_BUCKET, computePeaks, peaksForRange } from '../src/services/studio/peaks.ts'
 import {
   STUDIO_MAX_ASSET_BYTES,
+  STUDIO_MAX_PROMPT,
   STUDIO_MAX_SESSION_SECONDS,
   STUDIO_MAX_TRACKS,
   STUDIO_MAX_NOTES_PER_CLIP,
@@ -201,6 +205,7 @@ import {
   getAsset,
   getJob,
   getSession,
+  importSessionFromPersonal,
   inspectOrphans,
   jobRequestToWire,
   listSessions,
@@ -1302,6 +1307,30 @@ async function main() {
     })
   })
 
+  await check('traslado desde el workspace personal: POST .../import con from me; 409 session_exists; destino me no sale a la red', async () => {
+    const seen: { method: string; url: string; body: unknown }[] = []
+    let answer: () => Response = () => Response.json({ session: 'ses_m', copied: 4, removed: 4 })
+    const target: CloudTarget = {
+      baseUrl: 'https://stems.example.test',
+      band,
+      getToken: async () => 'tok-ok',
+      fetchFn: async (input, init) => {
+        seen.push({ method: init?.method ?? 'GET', url: String(input), body: init?.body ? JSON.parse(String(init.body)) : null })
+        return answer()
+      },
+    }
+    assert.deepStrictEqual(await importSessionFromPersonal(target, 'ses_m', true), { copied: 4, removed: 4 })
+    assert.deepStrictEqual(seen[0], { method: 'POST', url: `https://stems.example.test/v1/bands/${band}/studio/ses_m/import`, body: { from: 'me', move: true } })
+    answer = () => Response.json({ error: 'session_exists' }, { status: 409 })
+    const err = await cloudError(importSessionFromPersonal(target, 'ses_m', false), 'session_exists', 409)
+    assert.match(err.message, /ya tiene en la nube una sesión con ese id/)
+    answer = () => Response.json({ session: 'otra', copied: 1, removed: 0 })
+    await cloudError(importSessionFromPersonal(target, 'ses_m', false), 'bad_response')
+    const before = seen.length
+    await cloudError(importSessionFromPersonal({ ...target, band: 'me' }, 'ses_m', true), 'bad_band', 400)
+    assert.equal(seen.length, before, 'destino me: no sale a la red')
+  })
+
   await check('sin token no sale a la red: no_session 401 con mensaje de sesion de nube', async () => {
     const { worker, target } = newCloud()
     const err = await cloudError(getSession({ ...target, getToken: async () => null }, 'ses_nube'), 'no_session', 401)
@@ -1421,7 +1450,7 @@ async function main() {
     const { worker, target } = newCloud()
     worker.failWith = { status: 403, error: 'not_an_editor' }
     const err = await cloudError(putAsset(target, 'ses_nube', 'ast_c1.wav', new Blob([new Uint8Array(8)])), 'not_an_editor', 403)
-    assert.match(err.message, /Owner o el Director musical/)
+    assert.match(err.message, /Tu rol no permite esto en el Estudio: guardar sesiones y audios es de Owner, Director musical, Músico e Ingeniero de sonido/)
     worker.failWith = { status: 428, error: 'precondition_required' }
     await cloudError(listSessions(target), 'precondition_required', 428)
     worker.failWith = null
@@ -1799,6 +1828,55 @@ async function main() {
     assert.equal(jobRequestProblem(req), null)
     assert.equal(generateRequestForSession(s, { provider: 'lyria', prompt: 'x', bars: 1, instrumental: true }).durationS, 5)
     assert.equal(generateRequestForSession(s, { provider: 'lyria', prompt: 'x', durationS: 999, instrumental: false }).durationS, 240)
+  })
+
+  await check('generar sobre lo que existe: roles de las pistas, acordes por compas del tramo y secciones; el texto del usuario nunca se recorta', () => {
+    const s: StudioSession = {
+      ...base(),
+      beatsPerBar: 4,
+      tracks: [
+        defaultTrack({ id: 'trk_d', name: 'Bateria toma 2', role: 'drums' }),
+        defaultTrack({ id: 'trk_b', name: 'Bajo', role: 'bass' }),
+        defaultTrack({ id: 'trk_x', name: 'Riff "raro"', role: 'other' }),
+        defaultTrack({ id: 'trk_c', name: 'Clic', role: 'click' }),
+        defaultTrack({ id: 'trk_v', name: 'Voz', role: 'vocals' }),
+      ],
+      chords: [
+        { beat: 0, lengthBeats: 8, name: 'Am' },
+        { beat: 8, lengthBeats: 2, name: 'F' },
+        { beat: 10, lengthBeats: 2, name: 'G' },
+        { beat: 16, lengthBeats: 4, name: 'C' },
+      ],
+      markers: [
+        { id: 'mrk_1', beat: 0, label: 'Intro', kind: 'section' },
+        { id: 'mrk_2', beat: 8, label: 'Estrofa', kind: 'section' },
+        { id: 'mrk_3', beat: 64, label: 'Coro', kind: 'section' },
+      ],
+    } as StudioSession
+    const text = accompanimentContext(s, { trackIds: ['trk_d', 'trk_b', 'trk_x', 'trk_c'], startBar: 1, bars: 4 })
+    assert.equal(
+      text,
+      'It must fit over an existing arrangement that already has: drums, bass, "Riff raro". Do not duplicate those parts; leave room for them and lock to their groove. ' +
+        'Chord progression, one cell per bar: | Am | Am | F G | - | ' +
+        'Sections: Intro at bar 1, Estrofa at bar 3.'
+    )
+    // Desde el compas 3: los acordes y secciones se cuentan desde el inicio del tramo.
+    const fromThree = accompanimentContext(s, { trackIds: [], startBar: 3, bars: 3 })
+    assert.equal(fromThree, 'Chord progression, one cell per bar: | F G | - | C | Sections: Estrofa at bar 1.')
+    // Sin pistas, acordes ni secciones en el tramo: nada que decir.
+    assert.equal(accompanimentContext({ ...s, chords: [], markers: [] }, { trackIds: ['trk_c'], startBar: 1, bars: 4 }), '')
+    // Tope de compases de acordes.
+    const long = accompanimentContext({ ...s, markers: [] }, { trackIds: [], startBar: 1, bars: 40 })
+    assert.equal(long.split('|').length - 1, ACCOMPANIMENT_MAX_CHORD_BARS + 1)
+    assert.ok(long.endsWith('...'))
+
+    assert.equal(promptWithAccompaniment(' Pad ', ''), 'Pad')
+    assert.equal(promptWithAccompaniment('Pad', 'Sections: Intro at bar 1.'), 'Pad\nSections: Intro at bar 1.')
+    const userText = 'x'.repeat(STUDIO_MAX_PROMPT - 30)
+    const joined = promptWithAccompaniment(userText, 'First sentence here. Second sentence is far too long to fit.')
+    assert.equal(joined, `${userText}\nFirst sentence here.`)
+    assert.ok(joined.length <= STUDIO_MAX_PROMPT)
+    assert.equal(promptWithAccompaniment('y'.repeat(STUDIO_MAX_PROMPT), 'Sections: Intro.'), 'y'.repeat(STUDIO_MAX_PROMPT))
   })
 
   await check('el audio de un trabajo entra a la sesion con los datos del decodificador', () => {

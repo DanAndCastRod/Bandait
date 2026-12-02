@@ -826,6 +826,44 @@ export async function renameSessionEntry(entry: SessionEntry, title: string, ban
   await studioStore.saveSession(next, { band, etag: opened.etag, dirty: true })
 }
 
+export interface MovedSession {
+  /** true si la copia de la nube personal ya quedo en la nube de la banda. */
+  cloudMoved: boolean
+  /** true si solo existia en este equipo: queda en la banda pendiente de subir al abrirla. */
+  pendingUpload: boolean
+}
+
+/**
+ * Pasa una sesion del workspace personal ('me') a una banda compartida (STUDIO_V2.md 3.2).
+ * Al compartir una banda el Hub le da un id nuevo y lo que el Estudio guardo antes queda en 'me',
+ * invisible para los demas integrantes. La copia de la nube la traslada el Worker (con audios y
+ * VCS) y borra la personal; la de este equipo cambia de banda. Si solo existia aqui, queda
+ * marcada sin subir: el autoguardado del Estudio la sube a la banda al abrirla.
+ */
+export async function movePersonalSessionToBand(entry: SessionEntry, band: string, bandCloud: CloudTarget): Promise<MovedSession> {
+  if (band === 'me' || bandCloud.band !== band) throw new Error('El destino del traslado debe ser una banda compartida.')
+  let remote: { session: StudioSession; etag: string } | null = null
+  if (entry.cloud) {
+    await studioCloud.importSessionFromPersonal(bandCloud, entry.id, true)
+    remote = await studioCloud.getSession(bandCloud, entry.id)
+  }
+  const stored = entry.local ? await studioStore.loadSession(entry.id) : null
+  if (stored) {
+    if (remote && !stored.meta.dirty) {
+      await studioStore.saveSession(remote.session, { band, etag: remote.etag, dirty: false, cloudUpdatedAt: remote.session.updatedAt })
+    } else {
+      // Con cambios sin subir se conservan; quedan sobre la version que ahora tiene la banda.
+      await studioStore.saveSession(stored.session, {
+        band,
+        etag: remote?.etag ?? null,
+        dirty: remote ? stored.meta.dirty : true,
+        cloudUpdatedAt: remote?.session.updatedAt ?? null,
+      })
+    }
+  }
+  return { cloudMoved: remote !== null, pendingUpload: !entry.cloud }
+}
+
 // ---------------------------------------------------------------------------
 // Soporte de grabacion (Escritorio OPFS multipista + Movil 1-pista hasta 3 min)
 // ---------------------------------------------------------------------------

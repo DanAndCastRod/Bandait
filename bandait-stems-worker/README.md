@@ -118,6 +118,7 @@ IA, `Owner` y `MusicDirector`. El escenario (leader, follower) no usa estas ruta
 | `POST /v1/bands/{band}/studio/{session}/jobs` | Owner, MusicDirector | 202 `{"job_id","status":"STARTED","kind"}` |
 | `POST /v1/bands/{band}/studio/{session}/jobs?estimate=1` | Owner, MusicDirector | `{"kind","estimated_cost_usd","spent_usd","budget_usd","allowed"}`, sin lanzar nada |
 | `GET /v1/bands/{band}/studio/{session}/jobs/{job}` | integrante | estado del trabajo; 404 `no_job` |
+| `POST /v1/bands/{band}/studio/{session}/import` | colaborador | `{"from":"me","move":bool}`: trae la sesión del workspace personal de quien llama a la banda (documento, audios, VCS, trabajos; `session.json` de último). 200 `{"session","copied","removed"}`; 409 `session_exists`; 404 `no_session`; 413 `too_many_objects` (más de 450). Worker 1.6.0, STUDIO_V2.md 3.2 |
 | `GET /v1/bands/{band}/studio/_cleanup` | integrante | audios huérfanos: `{"orphans","bytes","sample","sessions","protected_sessions","complete","blocked","deleted":0,"deleted_bytes":0}`, sin borrar |
 | `POST /v1/bands/{band}/studio/_cleanup` | Owner, MusicDirector | lo mismo, y los borra (`deleted`, `deleted_bytes`) |
 

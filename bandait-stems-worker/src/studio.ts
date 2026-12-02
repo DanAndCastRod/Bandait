@@ -191,6 +191,15 @@ export async function studioRoute(
   if (!ID_RE.test(session) || session.startsWith('_')) throw new ApiError(400, 'bad_session_id');
   const what = rest[1];
   const leaf = rest[2];
+
+  // POST .../{session}/import: trae una sesion del workspace personal de quien llama a la banda
+  // (STUDIO_V2.md 3.2). Autoriza dos veces (la banda destino y 'me'), por eso va antes del resto.
+  if (what === 'import' && rest.length === 2) {
+    if (method !== 'POST') throw new ApiError(405, 'method_not_allowed');
+    if (band === 'me') throw new ApiError(400, 'bad_band');
+    return importSession(req, env, fetchFn, band, session);
+  }
+
   let access: AccessLevel;
   if (rest.length === 1) {
     if (method !== 'DELETE') throw new ApiError(405, 'method_not_allowed');
@@ -241,6 +250,61 @@ export async function studioRoute(
   if (what === 'commits') return getCommit(ctx, leaf);
   if (rest.length === 2) return startJob(req, ctx, url.searchParams.get('estimate') === '1', url.searchParams.get('job_id'));
   return jobStatus(ctx, leaf);
+}
+
+// --------------------------------------------------------------------------- traslado desde 'me'
+
+/**
+ * Tope de objetos por traslado: los audios de una sesion (MAX_SESSION_ASSET_FILES) mas su VCS y
+ * sus trabajos. Cada objeto cuesta una lectura y una escritura de R2; con el tope el traslado
+ * queda por debajo de las 1000 operaciones por invocacion.
+ */
+export const IMPORT_MAX_OBJECTS = 450;
+
+/**
+ * Copia `users/<uid>/studio/<session>/` a `bands/<band>/studio/<session>/`. Al compartir una banda
+ * el Hub le da un id nuevo, y lo que el Estudio guardo mientras era personal queda en el workspace
+ * personal de quien la creo, invisible para los demas integrantes. `session.json` se copia de
+ * ultimo: una copia cortada a medias no aparece en la lista. Con `move` borra el origen solo
+ * despues de copiar todo.
+ */
+async function importSession(req: Request, env: Env, fetchFn: FetchLike, band: string, session: string): Promise<Response> {
+  const text = await readLimited(req, 1024);
+  if (text === null) throw new ApiError(413, 'bad_import');
+  let parsed: unknown;
+  try {
+    parsed = text ? JSON.parse(text) : null;
+  } catch {
+    throw new ApiError(400, 'bad_import');
+  }
+  const body = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null;
+  if (!body || body.from !== 'me' || (body.move !== undefined && typeof body.move !== 'boolean')) throw new ApiError(400, 'bad_import');
+  // Destino: quien puede crear sesiones en la banda. Origen: solo el propio workspace personal.
+  const target = await authorize(req, env, band, 'collab', fetchFn);
+  const source = await authorize(req, env, 'me', false, fetchFn);
+  const from = `${source}studio/${session}/`;
+  const to = `${target}studio/${session}/`;
+  if (await env.STEMS.head(`${to}session.json`)) throw new ApiError(409, 'session_exists');
+  if (!(await env.STEMS.head(`${from}session.json`))) throw new ApiError(404, 'no_session');
+  const keys = await listAll(env.STEMS, from);
+  if (keys.length > IMPORT_MAX_OBJECTS) throw new ApiError(413, 'too_many_objects');
+  const doc = `${from}session.json`;
+  const ordered = [...keys.filter((k) => k !== doc), doc];
+  let copied = 0;
+  for (const key of ordered) {
+    const obj = await env.STEMS.get(key);
+    if (!obj) continue; // borrado mientras se copiaba: no hay nada que llevar
+    await env.STEMS.put(`${to}${key.slice(from.length)}`, obj.body, {
+      httpMetadata: obj.httpMetadata, customMetadata: obj.customMetadata,
+    });
+    copied++;
+  }
+  let removed = 0;
+  if (body.move === true) {
+    for (let i = 0; i < keys.length; i += 1000) await env.STEMS.delete(keys.slice(i, i + 1000));
+    removed = keys.length;
+  }
+  return json(200, { session, copied, removed });
 }
 
 // --------------------------------------------------------------------------- sesiones

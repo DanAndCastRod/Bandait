@@ -154,10 +154,10 @@ class FakeStudioV2Worker {
       const estimate = url.searchParams.get('estimate') === '1';
       const jobId = url.searchParams.get('job_id');
       this.posts.push({ kind: body.kind, body, estimate, jobId });
-      if (body.kind !== 'compose' && body.kind !== 'chat') return json(400, { error: 'bad_job' });
+      if (body.kind !== 'compose' && body.kind !== 'chat' && body.kind !== 'generate') return json(400, { error: 'bad_job' });
       if (estimate) return json(200, { kind: body.kind, estimated_cost_usd: body.kind === 'chat' ? 0.03 : 0.05, spent_usd: 0, budget_usd: 20, allowed: true });
       const id = jobId ?? `job_e2e${this.posts.length}`;
-      this.results.set(id, body.kind === 'compose' ? this.composeReply(id) : this.chatReply(id, body));
+      this.results.set(id, body.kind === 'compose' ? this.composeReply(id) : body.kind === 'generate' ? { job_id: id, kind: 'generate', status: 'SUCCEEDED', cost_usd: 0.04, assets: [] } : this.chatReply(id, body));
       return json(202, { job_id: id, status: 'STARTED', kind: body.kind });
     }
     if (method === 'GET' && m[3] !== undefined) {
@@ -483,6 +483,44 @@ test.describe('Web Admin Hub - Estudio Bandait v2', () => {
     await page.getByTestId('studio-compose-accept').click();
     await expect(tracks(page)).toHaveCount(1);
     await expect(page.getByTestId('studio-undo')).toHaveAttribute('title', /Agregar clip compuesto por IA/);
+  });
+
+  test('GENERAR sobre las pistas de la sesión: el texto a Lyria describe lo que ya suena y sale desde el compás elegido', async ({ page }) => {
+    const worker = new FakeStudioV2Worker();
+    await enterCloudStudio(page, worker, 'Generar e2e');
+    // Material de base: un clip compuesto (pista de instrumento con notas).
+    await page.getByTestId('studio-job-compose').locator('summary').click();
+    await page.getByTestId('studio-compose-prompt').fill('Acordes de balada');
+    await page.getByTestId('studio-compose-start').click();
+    await page.getByTestId('studio-compose-launch').click();
+    await page.getByTestId('studio-compose-accept').click({ timeout: 15_000 });
+    await expect(tracks(page)).toHaveCount(1);
+
+    await page.getByTestId('studio-job-generate').locator('summary').click();
+    const base = page.getByTestId('studio-generate-base');
+    await expect(base).toBeVisible();
+    await expect(page.getByTestId('studio-generate-with-tracks')).toBeChecked();
+    const context = page.getByTestId('studio-generate-context');
+    await expect(context).toContainText('It must fit over an existing arrangement that already has:');
+    await page.getByTestId('studio-generate-start-bar').fill('3');
+    await page.getByTestId('studio-generate-prompt').fill('Pad cálido');
+    await page.getByTestId('studio-generate-start').click();
+    await expect(page.getByTestId('studio-generate-confirm')).toBeVisible();
+    await page.getByTestId('studio-generate-launch').click();
+    await expect(page.getByTestId('studio-generate-result')).toBeVisible({ timeout: 15_000 });
+    const launched = worker.posts.find((p) => p.kind === 'generate' && !p.estimate)!;
+    expect(launched.body.prompt.startsWith('Pad cálido\nIt must fit over an existing arrangement')).toBe(true);
+    expect(launched.body.prompt).toBe(`Pad cálido\n${await context.textContent()}`);
+    await expect(page.getByTestId('studio-generate-result')).toContainText('compás 3');
+
+    // Sin la casilla, el texto viaja tal cual lo escribió el usuario.
+    await page.getByTestId('studio-generate-result').getByRole('button', { name: 'DESCARTAR' }).click();
+    await page.getByTestId('studio-generate-with-tracks').uncheck();
+    await expect(context).toHaveCount(0);
+    await page.getByTestId('studio-generate-start').click();
+    await page.getByTestId('studio-generate-launch').click();
+    await expect(page.getByTestId('studio-generate-result')).toBeVisible({ timeout: 15_000 });
+    expect(worker.posts.filter((p) => p.kind === 'generate' && !p.estimate).at(-1)!.body.prompt).toBe('Pad cálido');
   });
 
   test('chat: el comando propuesto queda pendiente y solo se aplica al aceptarlo', async ({ page }) => {

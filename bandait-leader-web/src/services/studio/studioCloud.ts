@@ -120,7 +120,7 @@ const MESSAGES: Record<string, string> = {
   missing_token: 'Tu sesión de nube no está activa. Vuelve a entrar con Google.',
   invalid_token: 'Tu sesión de nube venció o no es válida. Vuelve a entrar con Google.',
   not_a_member: 'No eres integrante de esta banda en la nube.',
-  not_an_editor: 'Solo el Owner o el Director musical de la banda pueden guardar sesiones o lanzar trabajos del Estudio.',
+  not_an_editor: 'Tu rol no permite esto en el Estudio: guardar sesiones y audios es de Owner, Director musical, Músico e Ingeniero de sonido; borrar sesiones y lanzar trabajos de IA, solo de Owner y Director musical.',
   bad_band: 'La banda no es válida para la nube del Estudio.',
   bad_session_id: 'El id de la sesión no es válido para la nube.',
   bad_session: 'La nube rechazó la sesión: el documento no cumple el formato del Estudio.',
@@ -161,6 +161,9 @@ const MESSAGES: Record<string, string> = {
   too_many_branches: 'La sesión ya tiene 16 ramas en la nube. Borra una rama que no uses antes de crear otra.',
   no_branch: 'Esa rama ya no existe en la nube.',
   branch_protected: 'La rama main no se puede borrar.',
+  session_exists: 'La banda ya tiene en la nube una sesión con ese id. No se trasladó para no pisarla.',
+  bad_import: 'La nube rechazó el traslado de la sesión.',
+  too_many_objects: 'La sesión tiene demasiados archivos para trasladarla de una vez (máximo 450).',
 }
 
 export function studioCloudErrorMessage(code: string, status = 0): string {
@@ -346,6 +349,26 @@ export async function deleteSession(target: CloudTarget, sessionId: string): Pro
   } catch {
     return 0
   }
+}
+
+/**
+ * Trae una sesion del workspace personal (`me`) de quien llama a la banda de `target`
+ * (STUDIO_V2.md 3.2). El Worker copia documento, audios y VCS dentro de R2; con `move` borra la
+ * copia personal al terminar. `target.band` debe ser el uuid de una banda compartida.
+ */
+export async function importSessionFromPersonal(target: CloudTarget, sessionId: string, move: boolean): Promise<{ copied: number; removed: number }> {
+  if (target.band === 'me') throw studioError('bad_band', 400)
+  const url = `${sessionUrl(target, sessionId)}/import`
+  const headers = await auth(target)
+  const res = await request(target, url, {
+    method: 'POST',
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from: 'me', move }),
+  })
+  if (!res.ok) throw await failure(res)
+  const body = await jsonBody(res)
+  if (!isObject(body) || body.session !== sessionId) throw studioError('bad_response', res.status)
+  return { copied: count(body.copied), removed: count(body.removed) }
 }
 
 // ---------------------------------------------------------------------------

@@ -68,6 +68,7 @@ import {
 import { checkRoleChange, resolveActorRole, roleEditBlockReason as roleBlockReason } from '../services/roles'
 import { legacyEmailProfileId, localProfileId } from '../services/identity'
 import { uuidv4 } from '../services/uuid'
+import { moveSongSessionsToBand } from '../services/studio/shareMigration'
 import { downloadJson, slugify } from '../services/download'
 import { createDemoWorkspace, createPersonalWorkspace } from './seedData'
 import { carryUiPreferences, defaultUiPreferences, normalizeUiPreferences, resolveUiPreferences, withUiPreferences, type UiPreferences } from '../services/appearance'
@@ -1082,12 +1083,19 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const placeholderNote = createdPlaceholder
       ? ' Era tu única banda personal: se creó "Espacio personal", vacía, para tus bandas privadas.'
       : ''
+    // Sesiones del Estudio de sus canciones: estaban en el workspace personal ('me') y la banda
+    // compartida tiene otro id. Sin trasladarlas, los demas integrantes no las verian.
+    const songIds = new Set((content.songsMap?.[newId] ?? []).map((s) => s.id))
+    const studio = await moveSongSessionsToBand(newId, songIds).catch(() => ({ moved: 0, failed: 0 }))
+    const studioNote =
+      (studio.moved ? ` Se pasaron ${studio.moved} sesión(es) del Estudio a la banda.` : '') +
+      (studio.failed ? ` ${studio.failed} sesión(es) del Estudio no se pudieron pasar: hazlo desde ESTUDIO, "En tu espacio personal".` : '')
     return {
       ok: true,
       message:
         (invited.ok
           ? `${activeBand.name} quedó compartida${others ? ` con ${others} integrante(s) invitado(s)` : ''}. Invita a más desde BANDA y mándales el enlace.`
-          : `${activeBand.name} quedó compartida, pero no se pudieron crear las invitaciones: ${invited.error.message}`) + placeholderNote,
+          : `${activeBand.name} quedó compartida, pero no se pudieron crear las invitaciones: ${invited.error.message}`) + placeholderNote + studioNote,
       link: inviteLink(getAuthRedirectUrl(), newId),
       bandId: newId,
     }
