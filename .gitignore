@@ -47,3 +47,6 @@ recordings/
 
 # Python
 *.spec
+
+# Carpeta de trabajo de la skill de diseno (direccion y capturas del inspector)
+.taste-skill/
