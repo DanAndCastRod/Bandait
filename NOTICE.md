@@ -102,6 +102,7 @@ propia licencia.
 | backports.tarfile | MIT | <https://github.com/jaraco/backports.tarfile> |
 | more-itertools | MIT | <https://github.com/more-itertools/more-itertools> |
 | importlib_metadata | Apache-2.0 | <https://github.com/python/importlib_metadata> |
+| lazy-importer (dependencia transitiva desde 2026-12) | Apache-2.0 | <https://pypi.org/project/lazy-importer/> |
 | zipp | MIT | <https://github.com/jaraco/zipp> |
 | pywin32-ctypes | BSD-3-Clause | <https://github.com/enthought/pywin32-ctypes> |
 | qrcode | BSD-3-Clause | <https://github.com/lincolnloop/python-qrcode> |
