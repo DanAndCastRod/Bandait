@@ -189,8 +189,11 @@ html, body {
   font-family: var(--font-ui);
   font-size: 14px;
   line-height: 1.5;
+  /* clip, no hidden (que queda para navegadores viejos): hidden con overflow-y: auto hacia del
+     body un contenedor de scroll que nunca se desplaza, y todo `position: sticky` (el transporte
+     del Estudio en tablet, la cabecera del movil) quedaba pegado a el y no a la ventana. */
   overflow-x: hidden;
-  overflow-y: auto;
+  overflow-x: clip;
 }
 
 #root {
@@ -329,6 +332,46 @@ html:has(.hub-shell[data-layout='mobile']) {
 }
 html:has(.hub-shell[data-layout='mobile'][data-mini='true']) {
   scroll-padding-bottom: calc(184px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Pantalla completa (HubShell, focusModeContext.ts): la vista activa ocupa todo; el marco del Hub
+   (riel, cabecera y barra del movil) se esconde y queda solo el boton de salir. */
+.hub-shell[data-focus='true'] .hub-rail,
+.hub-shell[data-focus='true'] .hub-topbar,
+.hub-shell[data-focus='true'] .hub-mobile-nav {
+  display: none;
+}
+.hub-shell[data-focus='true'] .hub-main {
+  padding-bottom: 16px;
+}
+html:has(.hub-shell[data-focus='true']) {
+  scroll-padding-bottom: 16px;
+}
+.hub-focus-exit {
+  position: fixed;
+  bottom: calc(14px + env(safe-area-inset-bottom, 0px));
+  left: calc(14px + env(safe-area-inset-left, 0px));
+  z-index: 1200;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: var(--b-radius-control);
+  background: color-mix(in srgb, var(--b-surface) 88%, transparent);
+  color: var(--b-text);
+  box-shadow: var(--b-shadow);
+  opacity: 0.55;
+  cursor: pointer;
+  transition: opacity 160ms ease-out, transform 160ms ease-out;
+}
+.hub-focus-exit:hover,
+.hub-focus-exit:focus-visible {
+  opacity: 1;
+}
+.hub-focus-exit:active {
+  transform: scale(0.95);
 }
 
 /* Rail */

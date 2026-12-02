@@ -144,6 +144,22 @@ interface FaderProps {
   onReset: () => void
 }
 
+/** Ultimo toque levantado de cada control: dos seguidos en poco tiempo son un doble toque. */
+const lastTouchUp = new WeakMap<Element, number>()
+
+/**
+ * Doble toque con el dedo. En tablet `dblclick` no llega de forma fiable sobre un `<input type="range">`,
+ * asi que el doble toque se detecta con los `pointerup` de tipo touch (diseno "Estudio DAW en tablet").
+ */
+function isTouchDoubleTap(event: React.PointerEvent<Element>): boolean {
+  if (event.pointerType !== 'touch') return false
+  const el = event.currentTarget
+  const now = event.timeStamp
+  const prev = lastTouchUp.get(el)
+  lastTouchUp.set(el, now)
+  return prev !== undefined && now - prev < 320
+}
+
 /** Fader vertical con su escala en dB y el medidor al lado, los tres sobre la misma escala. */
 const FaderColumn: React.FC<FaderProps> = ({ label, valueDb, meterId, registerMeter, onLive, onCommit, onReset }) => (
   <div className="stu-strip-fader">
@@ -162,13 +178,16 @@ const FaderColumn: React.FC<FaderProps> = ({ label, valueDb, meterId, registerMe
       step={FADER_STEP}
       value={faderValue(valueDb)}
       onChange={(event) => onLive(faderToDb(Number(event.target.value) / FADER_STEPS))}
-      onPointerUp={onCommit}
+      onPointerUp={(event) => {
+        onCommit()
+        if (isTouchDoubleTap(event)) onReset()
+      }}
       onKeyUp={onCommit}
       onBlur={onCommit}
       onDoubleClick={onReset}
       aria-label={label}
       aria-valuetext={`${formatDb(valueDb)} dB`}
-      title="Doble clic: 0 dB"
+      title="Doble clic o doble toque: 0 dB"
     />
     <canvas className="stu-strip-meter" aria-hidden="true" ref={(canvas) => registerMeter(meterId, canvas)} />
   </div>
@@ -202,7 +221,10 @@ const MiniSlider: React.FC<MiniProps> = ({ label, short, value, min, max, step, 
       step={step}
       value={value}
       onChange={(event) => onLive(Number(event.target.value))}
-      onPointerUp={onCommit}
+      onPointerUp={(event) => {
+        if (isTouchDoubleTap(event)) onLive(resetTo)
+        onCommit()
+      }}
       onKeyUp={onCommit}
       onBlur={onCommit}
       onDoubleClick={() => {

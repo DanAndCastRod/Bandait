@@ -1,6 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react'
-import { BookOpen, Download, Ellipsis, LogOut, PanelLeftClose, PanelLeftOpen, Plus, X } from 'lucide-react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { BookOpen, Download, Ellipsis, LogOut, Maximize2, Minimize2, PanelLeftClose, PanelLeftOpen, Plus, X } from 'lucide-react'
 import { useHub } from '../../context/hubContextCore'
+import { browserFullscreenElement, exitBrowserFullscreen, FocusModeContext, requestBrowserFullscreen, type FocusModeApi } from '../../context/focusModeContext'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { GoogleIcon } from '../GoogleIcon'
 import { SupabaseConfigModal } from '../SupabaseConfigModal'
@@ -70,6 +71,60 @@ export const HubShell: React.FC<Props> = ({ view, onSelectView, onUploadAudio, h
     else setHubCollapsed(next)
   }
 
+  // ---- Pantalla completa (todas las vistas) ----
+  const [focus, setFocus] = useState(false)
+  /** true si la entrada pidio la pantalla completa del navegador y este la concedio. */
+  const browserFsRef = useRef(false)
+  const exitFocus = useCallback(() => {
+    setFocus(false)
+    if (browserFsRef.current) {
+      browserFsRef.current = false
+      void exitBrowserFullscreen()
+    }
+  }, [])
+  const toggleFocus = useCallback(() => {
+    if (focus) {
+      exitFocus()
+      return
+    }
+    setFocus(true)
+    // Debe ir dentro del gesto (el clic): el navegador lo exige para conceder la pantalla completa.
+    void requestBrowserFullscreen().then((granted) => {
+      browserFsRef.current = granted
+    })
+  }, [focus, exitFocus])
+  useEffect(() => {
+    if (!focus) return
+    // Salir con Esc del navegador (o F11) tambien sale del modo del Hub.
+    const onFsChange = () => {
+      if (browserFsRef.current && !browserFullscreenElement()) {
+        browserFsRef.current = false
+        setFocus(false)
+      }
+    }
+    // Sin la del navegador (iPhone), Esc sale; no si hay un dialogo abierto, que lo usa para cerrarse.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || browserFsRef.current) return
+      if (document.querySelector('[aria-modal="true"]')) return
+      setFocus(false)
+    }
+    document.addEventListener('fullscreenchange', onFsChange)
+    document.addEventListener('webkitfullscreenchange', onFsChange)
+    document.addEventListener('keydown', onKey)
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange)
+      document.removeEventListener('webkitfullscreenchange', onFsChange)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [focus])
+  const focusApi = useMemo<FocusModeApi>(() => ({ focus, toggle: toggleFocus, exit: exitFocus }), [focus, toggleFocus, exitFocus])
+  // En el Estudio el boton vive en su cabecera (StudioHubView); en las demas vistas, flotante.
+  const focusExit = focus && view !== 'studio' ? (
+    <button type="button" className="hub-focus-exit hub-press" onClick={exitFocus} data-testid="focus-exit" aria-label="Salir de pantalla completa" title="Salir de pantalla completa (Esc)">
+      <Minimize2 size={16} aria-hidden />
+    </button>
+  ) : null
+
   const modals = (
     <>
       {showProfile && <ProfileModal onClose={() => setShowProfile(false)} />}
@@ -84,7 +139,8 @@ export const HubShell: React.FC<Props> = ({ view, onSelectView, onUploadAudio, h
 
   if (desktop) {
     return (
-      <div className="hub-shell" data-layout="desktop" data-rail={collapsed ? 'collapsed' : 'expanded'} data-mini={hasMiniPlayer ? 'true' : undefined}>
+      <FocusModeContext.Provider value={focusApi}>
+      <div className="hub-shell" data-layout="desktop" data-rail={collapsed ? 'collapsed' : 'expanded'} data-mini={hasMiniPlayer ? 'true' : undefined} data-focus={focus ? 'true' : undefined}>
         <aside id="hub-rail" className="hub-rail" aria-label="Barra lateral">
           <div className="hub-rail-head">
             <BrandMark showWord={!collapsed} />
@@ -146,6 +202,18 @@ export const HubShell: React.FC<Props> = ({ view, onSelectView, onUploadAudio, h
             <button
               type="button"
               className="hub-nav-item hub-nav-item-quiet hub-press"
+              data-testid="focus-toggle"
+              onClick={toggleFocus}
+              aria-pressed={focus}
+              aria-label={collapsed ? 'Pantalla completa' : undefined}
+              title="Ver esta vista en pantalla completa (Esc para salir)"
+            >
+              <Maximize2 size={17} strokeWidth={1.8} aria-hidden />
+              {!collapsed && <span>Pantalla completa</span>}
+            </button>
+            <button
+              type="button"
+              className="hub-nav-item hub-nav-item-quiet hub-press"
               data-testid="open-manual"
               onClick={() => setShowManual(true)}
               aria-label={collapsed ? 'Manual' : undefined}
@@ -199,21 +267,27 @@ export const HubShell: React.FC<Props> = ({ view, onSelectView, onUploadAudio, h
           <main className="hub-main">{children}</main>
         </div>
         {overlay}
+        {focusExit}
         {modals}
       </div>
+      </FocusModeContext.Provider>
     )
   }
 
   const inSheet = !MOBILE_BAR_VIEWS.includes(view)
 
   return (
-    <div className="hub-shell" data-layout="mobile" data-mini={hasMiniPlayer ? 'true' : undefined}>
+    <FocusModeContext.Provider value={focusApi}>
+    <div className="hub-shell" data-layout="mobile" data-mini={hasMiniPlayer ? 'true' : undefined} data-focus={focus ? 'true' : undefined}>
       <header className="hub-topbar">
         <BrandMark showWord={false} />
         <BandSwitcher onNewBand={() => setShowNewBand(true)} />
         <span style={{ flex: 1 }} />
         <SplitQueueIndicator variant="compact" align="end" />
         <SyncButton compact onOpen={() => setShowCloud(true)} />
+        <button type="button" className="hub-icon-btn hub-press" onClick={toggleFocus} data-testid="focus-toggle" aria-pressed={focus} aria-label="Pantalla completa" title="Ver esta vista en pantalla completa">
+          <Maximize2 size={17} aria-hidden />
+        </button>
         {user && (
           <button type="button" className="hub-avatar-btn hub-press" onClick={() => setShowProfile(true)} title={profileTitle} aria-label="Perfil y sesión">
             <Avatar name={user.name} url={user.avatarUrl} size={32} />
@@ -280,8 +354,10 @@ export const HubShell: React.FC<Props> = ({ view, onSelectView, onUploadAudio, h
           }}
         />
       )}
+      {focusExit}
       {modals}
     </div>
+    </FocusModeContext.Provider>
   )
 }
 

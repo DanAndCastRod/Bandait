@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { AudioWaveform, Copy, Download, FileMusic, Layers, Music, PanelLeftClose, Piano, Plus, Redo2, Scissors, Trash2, Undo2, Upload, ZoomIn, ZoomOut } from 'lucide-react'
+import { AudioWaveform, Copy, Download, FileMusic, Layers, Music, PanelLeftClose, Piano, Plus, Redo2, Scissors, Trash2, Undo2, Upload, X, ZoomIn, ZoomOut } from 'lucide-react'
 import { isStemAudioPath } from '../../services/stemNames'
 import { dbToGain, type SectionSpan } from '../../services/stemTiming'
 import { clipFadeFactor } from '../../services/studio/graph'
@@ -57,6 +57,18 @@ interface Props {
   /** Acceso rapido a la forma de onda abierto (lo abre tambien el comando de la paleta). */
   waveformOpen: boolean
   onWaveformOpenChange: (open: boolean) => void
+  /**
+   * Modo tactil de tablet (hooks/useStudioTouchUi.ts): asas de recorte anchas, dos dedos
+   * desplazan y pellizcan, mantener presionado un clip abre sus acciones.
+   */
+  touch?: boolean
+}
+
+/** Acciones de un clip abiertas con mantener presionado: donde aparecen y en que tiempo se toco. */
+interface ClipMenuState {
+  clientX: number
+  clientY: number
+  timeS: number
 }
 
 const MIN_ZOOM = 2
@@ -64,7 +76,11 @@ const MAX_ZOOM = 480
 const DEFAULT_ZOOM = 36
 const SECTION_BAND_H = 18
 const EDGE_PX = 7
+/** Con el dedo los bordes de recorte son asas de 22 px (diseno "Estudio DAW en tablet"). */
+const TOUCH_EDGE_PX = 22
 const HANDLE_PX = 9
+/** Mantener presionado un clip con el dedo este tiempo abre sus acciones. */
+const LONG_PRESS_MS = 480
 const FOOTER_H = 52
 const DRAG_THRESHOLD_PX = 3
 const MIN_LOOP_S = 0.1
@@ -640,6 +656,28 @@ function paintTimeline(ctx: CanvasRenderingContext2D, scene: Scene, view: View, 
     ctx.fillStyle = pal.rulerText
     ctx.fillText(String(bar + 1), x + 4, ry + SECTION_BAND_H + 9)
   }
+  // Acordes de la sesion (ANALIZAR o la cancion ligada): el nombre donde empieza cada uno, en la
+  // fila de los numeros de compas y despues del numero si el acorde cae en el inicio de un compas
+  // rotulado (la parte baja de la regla es de las marcas). Solo si caben: con zoom lejano se
+  // omiten los que se pisarian.
+  const chords = session.chords ?? []
+  if (chords.length > 0) {
+    ctx.fillStyle = pal.accent
+    let lastRight = -Infinity
+    for (const chord of chords) {
+      const cs = beatsToSeconds(chord.beat, session.bpm)
+      if (cs > t1 || beatsToSeconds(chord.beat + chord.lengthBeats, session.bpm) < t0) continue
+      let cx = Math.round(cs * zoom - scrollX) + 4
+      const barIndex = chord.beat / session.beatsPerBar
+      if (Math.abs(barIndex - Math.round(barIndex)) < 1e-6 && Math.round(barIndex) % barStep === 0) {
+        cx += ctx.measureText(String(Math.round(barIndex) + 1)).width + 6
+      }
+      const w = ctx.measureText(chord.name).width
+      if (cx < lastRight + 6) continue
+      ctx.fillText(chord.name, cx, ry + SECTION_BAND_H + 9)
+      lastRight = cx + w
+    }
+  }
   ctx.fillStyle = pal.rowLine
   ctx.fillRect(0, ry + RULER_H - 1, width, 1)
   ctx.fillRect(0, ry + SECTION_BAND_H, width, 1)
@@ -688,7 +726,7 @@ function rowAt(rows: readonly TrackRowLayout[], y: number): TrackRowLayout | nul
   return null
 }
 
-function hitTest(scene: Scene, view: View, px: number, py: number): Hit {
+function hitTest(scene: Scene, view: View, px: number, py: number, edgePx = EDGE_PX): Hit {
   const ry = py - view.scrollTop
   if (ry >= 0 && ry < RULER_H) {
     if (ry < SECTION_BAND_H) {
@@ -699,7 +737,7 @@ function hitTest(scene: Scene, view: View, px: number, py: number): Hit {
       // Banda de compases con repeticion: bordes para estirarla, centro para moverla.
       const lx0 = scene.loop.startS * view.zoom - view.scrollX
       const lx1 = scene.loop.endS * view.zoom - view.scrollX
-      const edge = Math.min(EDGE_PX, Math.max(2, (lx1 - lx0) / 4))
+      const edge = Math.min(edgePx, Math.max(2, (lx1 - lx0) / 4))
       if (Math.abs(px - lx0) <= edge) return { kind: 'loop', part: 'start' }
       if (Math.abs(px - lx1) <= edge) return { kind: 'loop', part: 'end' }
       if (px > lx0 && px < lx1) return { kind: 'loop', part: 'body' }
@@ -715,7 +753,7 @@ function hitTest(scene: Scene, view: View, px: number, py: number): Hit {
       for (const clip of ordered) {
         const box = midiClipBox(clip, scene.session.bpm, row, view)
         if (px < box.x || px > box.x + box.w || py < box.y || py > box.y + box.h) continue
-        const edge = Math.min(EDGE_PX, box.w / 4)
+        const edge = Math.min(edgePx, box.w / 4)
         if (px - box.x <= edge) return { kind: 'midi', clipId: clip.id, part: 'start' }
         if (box.x + box.w - px <= edge) return { kind: 'midi', clipId: clip.id, part: 'end' }
         return { kind: 'midi', clipId: clip.id, part: 'body' }
@@ -735,7 +773,7 @@ function hitTest(scene: Scene, view: View, px: number, py: number): Hit {
         if (Math.abs(px - inX) <= HANDLE_PX) return { kind: 'clip', clipId: clip.id, part: 'fadeIn' }
         if (Math.abs(px - outX) <= HANDLE_PX) return { kind: 'clip', clipId: clip.id, part: 'fadeOut' }
       }
-      const edge = Math.min(EDGE_PX, box.w / 4)
+      const edge = Math.min(edgePx, box.w / 4)
       if (px - box.x <= edge) return { kind: 'clip', clipId: clip.id, part: 'start' }
       if (box.x + box.w - px <= edge) return { kind: 'clip', clipId: clip.id, part: 'end' }
       return { kind: 'clip', clipId: clip.id, part: 'body' }
@@ -814,12 +852,49 @@ function clampZoom(zoom: number): number {
  * ancho visible (el scroll horizontal es nativo, sobre un espaciador) y se repinta solo cuando
  * algo cambia; el cabezal es un div que se mueve con transform desde requestAnimationFrame.
  */
-export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, waveformOpen, onWaveformOpenChange }) => {
+export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, waveformOpen, onWaveformOpenChange, touch = false }) => {
   const snap = useStudio(controller)
   const { session, recording, ready } = snap
   const [zoom, setZoom] = useState(DEFAULT_ZOOM)
   const [dropping, setDropping] = useState(false)
   const [compactHeads, setCompactHeads] = useState(false)
+  // ---- tacto ----
+  const touchRef = useRef(touch)
+  const edgePxRef = useRef(touch ? TOUCH_EDGE_PX : EDGE_PX)
+  useEffect(() => {
+    touchRef.current = touch
+    edgePxRef.current = touch ? TOUCH_EDGE_PX : EDGE_PX
+  }, [touch])
+  const longPressRef = useRef<number | null>(null)
+  const [clipMenu, setClipMenu] = useState<ClipMenuState | null>(null)
+  const clearLongPress = () => {
+    if (longPressRef.current !== null) {
+      window.clearTimeout(longPressRef.current)
+      longPressRef.current = null
+    }
+  }
+  // Tocar fuera de las acciones del clip las cierra; Esc tambien.
+  useEffect(() => {
+    if (!clipMenu) return
+    const onDown = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null
+      if (!target?.closest('[data-testid="studio-clip-menu"]')) setClipMenu(null)
+    }
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setClipMenu(null)
+    }
+    // En el siguiente ciclo: el mismo toque que la abrio no debe cerrarla.
+    const id = window.setTimeout(() => {
+      document.addEventListener('pointerdown', onDown)
+      document.addEventListener('keydown', onKey)
+    }, 0)
+    return () => {
+      window.clearTimeout(id)
+      document.removeEventListener('pointerdown', onDown)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [clipMenu])
+  useEffect(() => () => clearLongPress(), [])
 
   const bodyRef = useRef<HTMLDivElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -1026,6 +1101,8 @@ export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, wav
     if (!scroller) return
     let pinchStartDist = 0
     let pinchStartZoom = DEFAULT_ZOOM
+    /** Punto medio de los dos dedos en el ultimo movimiento: lo que se corrio es el desplazamiento. */
+    let lastMid: { x: number; y: number } | null = null
     const onWheel = (event: WheelEvent) => {
       if (!event.ctrlKey && !event.metaKey) return
       event.preventDefault()
@@ -1038,6 +1115,7 @@ export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, wav
         const dy = event.touches[0].clientY - event.touches[1].clientY
         pinchStartDist = Math.hypot(dx, dy)
         pinchStartZoom = zoomRef.current
+        lastMid = { x: (event.touches[0].clientX + event.touches[1].clientX) / 2, y: (event.touches[0].clientY + event.touches[1].clientY) / 2 }
       }
     }
     const onTouchMove = (event: TouchEvent) => {
@@ -1046,18 +1124,35 @@ export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, wav
         const dx = event.touches[0].clientX - event.touches[1].clientX
         const dy = event.touches[0].clientY - event.touches[1].clientY
         const dist = Math.hypot(dx, dy)
+        const mid = { x: (event.touches[0].clientX + event.touches[1].clientX) / 2, y: (event.touches[0].clientY + event.touches[1].clientY) / 2 }
+        // Tablet: el lienzo no deja desplazar al navegador (touch-action: none), asi que dos dedos
+        // desplazan aqui. En escritorio el navegador ya lo hace con su scroll nativo.
+        if (touchRef.current && lastMid) {
+          scroller.scrollLeft -= mid.x - lastMid.x
+          scroller.scrollTop -= mid.y - lastMid.y
+        }
+        lastMid = mid
         const rect = (canvasRef.current ?? scroller).getBoundingClientRect()
-        const midX = Math.max(0, (event.touches[0].clientX + event.touches[1].clientX) / 2 - rect.left)
-        changeZoom(pinchStartZoom * (dist / pinchStartDist), midX)
+        const midX = Math.max(0, mid.x - rect.left)
+        // Un pellizco minimo no cambia el zoom: los dos dedos solo desplazan.
+        const ratio = dist / pinchStartDist
+        if (Math.abs(ratio - 1) > 0.04) changeZoom(pinchStartZoom * ratio, midX)
       }
+    }
+    const onTouchEnd = (event: TouchEvent) => {
+      if (event.touches.length < 2) lastMid = null
     }
     scroller.addEventListener('wheel', onWheel, { passive: false })
     scroller.addEventListener('touchstart', onTouchStart, { passive: true })
     scroller.addEventListener('touchmove', onTouchMove, { passive: false })
+    scroller.addEventListener('touchend', onTouchEnd, { passive: true })
+    scroller.addEventListener('touchcancel', onTouchEnd, { passive: true })
     return () => {
       scroller.removeEventListener('wheel', onWheel)
       scroller.removeEventListener('touchstart', onTouchStart)
       scroller.removeEventListener('touchmove', onTouchMove)
+      scroller.removeEventListener('touchend', onTouchEnd)
+      scroller.removeEventListener('touchcancel', onTouchEnd)
     }
   }, [changeZoom])
 
@@ -1101,14 +1196,47 @@ export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, wav
     return { px: event.clientX - rect.left, py: event.clientY - rect.top, view }
   }
 
+  /** Un segundo dedo: el gesto pasa a ser de dos dedos (desplazar o pellizcar) y lo de uno se descarta. */
+  const cancelOneFingerGesture = () => {
+    clearLongPress()
+    dragRef.current = null
+    draftRef.current = null
+    marqueeRef.current = null
+    loopDraftRef.current = null
+    pointerRef.current = null
+    dirtyRef.current = true
+  }
+
   const onPointerDown = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (event.pointerType === 'touch' && !event.isPrimary) {
+      cancelOneFingerGesture()
+      return
+    }
     if (event.button !== 0) return
+    if (clipMenu) setClipMenu(null)
     const at = pointerAt(event)
     if (!at) return
     const scene = sceneOf()
-    const hit = hitTest(scene, at.view, at.px, at.py)
+    const hit = hitTest(scene, at.view, at.px, at.py, edgePxRef.current)
     const timeS = Math.max(0, (at.view.scrollX + at.px) / at.view.zoom)
     event.currentTarget.focus({ preventScroll: true })
+    // Dedo quieto sobre un clip: sus acciones (Dividir aqui, Duplicar, Silenciar, Borrar).
+    clearLongPress()
+    if (event.pointerType === 'touch' && (hit.kind === 'clip' || hit.kind === 'midi') && !recording) {
+      const point = { clientX: event.clientX, clientY: event.clientY, timeS }
+      longPressRef.current = window.setTimeout(() => {
+        longPressRef.current = null
+        const drag = dragRef.current
+        if (drag && 'moved' in drag && drag.moved) return
+        cancelOneFingerGesture()
+        setClipMenu(point)
+        try {
+          navigator.vibrate?.(12)
+        } catch {
+          // Sin vibracion: no pasa nada.
+        }
+      }, LONG_PRESS_MS)
+    }
     if (hit.kind === 'section') {
       const same = scene.loop !== null && Math.abs(scene.loop.startS - hit.section.startSec) < 0.001 && Math.abs(scene.loop.endS - hit.section.endSec) < 0.001
       controller.setLoop(same ? null : { startS: hit.section.startSec, endS: hit.section.endSec })
@@ -1170,7 +1298,7 @@ export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, wav
     const drag = dragRef.current
     const timeS = Math.max(0, Math.min(STUDIO_MAX_SESSION_SECONDS, (at.view.scrollX + at.px) / at.view.zoom))
     if (!drag) {
-      const hit = hitTest(sceneOf(), at.view, at.px, at.py)
+      const hit = hitTest(sceneOf(), at.view, at.px, at.py, edgePxRef.current)
       const hoverId = hit.kind === 'clip' ? hit.clipId : null
       if (hoverId !== hoverRef.current) {
         hoverRef.current = hoverId
@@ -1226,8 +1354,9 @@ export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, wav
       dirtyRef.current = true
       return
     }
-    if (!drag.moved && Math.hypot(at.px - drag.startPx, at.py - drag.startPy) < DRAG_THRESHOLD_PX) return
+    if (!drag.moved && Math.hypot(at.px - drag.startPx, at.py - drag.startPy) < (event.pointerType === 'touch' ? 8 : DRAG_THRESHOLD_PX)) return
     drag.moved = true
+    clearLongPress()
     if (drag.group && drag.part === 'body') {
       // Varios clips: el que se agarro cae en la rejilla y los demas lo siguen la misma distancia.
       const span = drag.kind === 'clip' ? findClip(drag.base, drag.clipId)?.clip : null
@@ -1288,6 +1417,7 @@ export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, wav
   }
 
   const endDrag = (event: React.PointerEvent<HTMLCanvasElement>, commit: boolean) => {
+    clearLongPress()
     const drag = dragRef.current
     if (!drag) return
     dragRef.current = null
@@ -1336,7 +1466,7 @@ export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, wav
     const at = pointerAt(event)
     if (!at) return
     const scene = sceneOf()
-    const hit = hitTest(scene, at.view, at.px, at.py)
+    const hit = hitTest(scene, at.view, at.px, at.py, edgePxRef.current)
     if (hit.kind === 'ruler') controller.setLoop(null)
     if (hit.kind === 'clip') {
       const loc = findClip(scene.session, hit.clipId)
@@ -1710,6 +1840,69 @@ export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, wav
           </div>
         )}
         {!pianoOpen && <StudioClipActionBar controller={controller} />}
+        {clipMenu && !pianoOpen && (
+          <div
+            className="stu-clip-actions"
+            role="toolbar"
+            aria-label="Acciones del clip"
+            data-testid="studio-clip-menu"
+            style={{
+              position: 'fixed',
+              left: `${Math.max(8, Math.min(clipMenu.clientX - 150, (typeof window === 'undefined' ? 1024 : window.innerWidth) - 340))}px`,
+              top: `${Math.max(8, clipMenu.clientY - 72)}px`,
+            }}
+          >
+            <button
+              type="button"
+              className="stu-btn"
+              onClick={() => {
+                controller.seek(clipMenu.timeS)
+                controller.splitSelection()
+                setClipMenu(null)
+              }}
+              data-testid="studio-clip-menu-split"
+            >
+              Dividir aquí
+            </button>
+            <button
+              type="button"
+              className="stu-btn"
+              onClick={() => {
+                controller.duplicateSelection()
+                setClipMenu(null)
+              }}
+              data-testid="studio-clip-menu-duplicate"
+            >
+              Duplicar
+            </button>
+            <button
+              type="button"
+              className="stu-btn"
+              onClick={() => {
+                controller.toggleSelectedClipsMute()
+                setClipMenu(null)
+              }}
+              data-testid="studio-clip-menu-mute"
+            >
+              Silenciar
+            </button>
+            <button
+              type="button"
+              className="stu-btn"
+              data-tone="danger"
+              onClick={() => {
+                controller.deleteSelection()
+                setClipMenu(null)
+              }}
+              data-testid="studio-clip-menu-delete"
+            >
+              Borrar
+            </button>
+            <button type="button" className="stu-btn" data-size="icon" data-tone="ghost" aria-label="Cerrar" onClick={() => setClipMenu(null)}>
+              <X size={14} />
+            </button>
+          </div>
+        )}
         {dropping && <div className="stu-drop">SUELTA EL AUDIO: SOBRE UNA PISTA ENTRA AHÍ; FUERA, CREA PISTAS NUEVAS. UN .MID CREA PISTAS DE INSTRUMENTO</div>}
       </div>
     </section>

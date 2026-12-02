@@ -3125,3 +3125,435 @@
     scroll-snap-align: start;
   }
 }
+
+/* ==== Modo tactil de tablet (hooks/useStudioTouchUi.ts; diseno "Estudio DAW en tablet") ======
+   Se activa con data-touch en .stu: 768 a 1366 px con dedo o lapiz, o forzado en AJUSTES. Todo lo
+   que se toca mide 44 px o mas; el transporte baja al pie, al alcance de los pulgares; los
+   paneles se abren como cajon sobre la linea de tiempo (horizontal) o como hoja inferior
+   (vertical), sin quitarle un tercio fijo; las cabeceras de pista no cortan el nombre. */
+.stu[data-touch='true'] {
+  /* R, entrada, M y S de 44 px caben con el nombre: 232 px cortaba el selector de entrada. */
+  --stu-head-w: 272px;
+  --stu-gap: 12px;
+}
+.stu[data-touch='true'] .stu-btn {
+  min-height: 44px;
+  padding: 0 14px;
+  font-size: 12px;
+}
+.stu[data-touch='true'] .stu-btn[data-size='icon'],
+.stu[data-touch='true'] .stu-btn[data-size='small'] {
+  min-width: 44px;
+}
+.stu[data-touch='true'] .stu-btn[data-size='icon'] {
+  width: 44px;
+  padding: 0;
+}
+.stu[data-touch='true'] .stu-btn[data-size='mini'] {
+  min-height: 36px;
+  width: 36px;
+}
+.stu[data-touch='true'] .stu-field,
+.stu[data-touch='true'] select.stu-field {
+  min-height: 44px;
+  font-size: 14px;
+}
+.stu[data-touch='true'] .stu-range {
+  height: 32px;
+}
+
+/* Transporte al pie, siempre a la vista mientras se desplaza la pagina */
+.stu[data-touch='true'] .stu-transport {
+  order: 50;
+  position: sticky;
+  bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+  z-index: 40;
+  padding: 10px 14px;
+  gap: 10px 14px;
+  box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.35);
+}
+.stu[data-touch='true'] .stu-key {
+  width: 56px;
+  height: 56px;
+  min-height: 56px;
+}
+.stu[data-touch='true'] .stu-key[data-kind='play'] {
+  width: 68px;
+  height: 68px;
+  min-height: 68px;
+}
+.stu[data-touch='true'] .stu-readout {
+  min-width: 180px;
+}
+.stu[data-touch='true'] .stu-readout-main {
+  font-size: 24px;
+}
+.stu[data-touch='true'] .stu-mixer-wrap {
+  order: 40;
+}
+/* La pildora del asistente sube por encima del transporte (que ocupa el pie). */
+.stu[data-touch='true'] .stu-assist-pill {
+  bottom: calc(176px + env(safe-area-inset-bottom, 0px));
+}
+
+/* Paneles: cajon que se desliza sobre la linea de tiempo; el riel queda fijo a la derecha */
+.stu[data-touch='true'] .stu-main {
+  position: relative;
+}
+.stu[data-touch='true'] .stu-side {
+  max-height: none;
+}
+.stu[data-touch='true'] .stu-dock {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  right: calc(64px + var(--stu-gap));
+  z-index: 35;
+  width: min(400px, 46vw);
+  box-shadow: -14px 0 32px rgba(0, 0, 0, 0.45);
+}
+.stu[data-touch='true'] .stu-rail {
+  width: 64px;
+}
+.stu[data-touch='true'] .stu-rail-btn {
+  width: 48px;
+  height: 48px;
+}
+
+/* Linea de tiempo: el dedo mueve clips y dibuja selecciones (sin desplazar la pagina); dos dedos
+   desplazan y pellizcan (StudioTimeline). Sin menu de mantener presionado del sistema. */
+.stu[data-touch='true'] .stu-canvas {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.stu-clip-actions {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  gap: 4px;
+  padding: 6px;
+  border-radius: var(--stu-r-inner);
+  background: var(--stu-raised);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+  animation: stu-pop 160ms var(--stu-ease);
+}
+.stu-clip-actions .stu-btn {
+  min-height: 44px;
+  padding: 0 14px;
+}
+@keyframes stu-pop {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Consola: faders anchos para el dedo; varios a la vez (cada dedo mueve el suyo) */
+.stu[data-touch='true'] .stu-fader {
+  width: 40px;
+  cursor: default;
+}
+.stu[data-touch='true'] .stu-strip-fader {
+  grid-template-columns: 22px 40px 10px;
+}
+.stu[data-touch='true'] .stu-strip-keys .stu-btn {
+  width: 44px;
+}
+.stu[data-touch='true'] .stu-strip {
+  flex-basis: 132px;
+}
+
+/* Vertical: cabeceras mas angostas, el riel en fila bajo la linea de tiempo y los paneles como
+   hoja inferior que se arrastra desde el asa. */
+@media (orientation: portrait) {
+  .stu[data-touch='true'] {
+    /* 150 px escondia el nombre de la pista detras del rol y los botones de 44 px. */
+    --stu-head-w: 212px;
+  }
+  .stu[data-touch='true'] .stu-main {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .stu[data-touch='true'] .stu-side {
+    flex-direction: column-reverse;
+  }
+  .stu[data-touch='true'] .stu-rail {
+    flex-direction: row;
+    width: auto;
+    padding: 8px 12px;
+  }
+  .stu[data-touch='true'] .stu-rail-tabs {
+    flex-direction: row;
+  }
+  .stu[data-touch='true'] .stu-dock {
+    position: fixed;
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 60;
+    width: auto;
+    height: min(58dvh, 560px);
+    border-radius: 20px 20px 0 0;
+    box-shadow: 0 -14px 32px rgba(0, 0, 0, 0.45);
+    animation: stu-sheet-up 240ms var(--stu-ease);
+  }
+  .stu[data-touch='true'] .stu-dock-head {
+    padding-top: 16px;
+    position: relative;
+  }
+  .stu[data-touch='true'] .stu-dock-head::before {
+    content: '';
+    position: absolute;
+    top: 6px;
+    left: 50%;
+    width: 44px;
+    height: 5px;
+    margin-left: -22px;
+    border-radius: 3px;
+    background: var(--stu-line);
+  }
+}
+@keyframes stu-sheet-up {
+  from {
+    transform: translateY(40px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stu-clip-actions,
+  .stu[data-touch='true'] .stu-dock {
+    animation: none;
+  }
+}
+
+/* ==== Vista MEZCLA: la consola en el lugar del editor, con faders altos ===================== */
+.stu-mix-full .stu-strip-fader {
+  height: clamp(220px, calc(100dvh - 520px), 440px);
+}
+.stu-mix-full .stu-master-col[data-fader='true'] .stu-strip-fader {
+  height: auto;
+}
+
+/* ==== Vistas de practica: LETRA y COMPASES (StudioPracticeView.tsx) ======================== */
+.stu-view-seg .stu-btn {
+  min-width: 0;
+}
+.stu-practice {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: clamp(380px, calc(100dvh - 300px), 900px);
+  max-height: clamp(380px, calc(100dvh - 248px), 1100px);
+  padding: 14px 18px;
+  border-radius: var(--stu-r-panel);
+  background: var(--stu-panel);
+  overflow-y: auto;
+  min-width: 0;
+}
+.stu-practice-head {
+  position: sticky;
+  top: -14px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  margin: -14px -18px 0;
+  padding: 12px 18px;
+  background: var(--stu-panel);
+}
+.stu-practice-empty {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 560px;
+  padding: 24px 0;
+  color: var(--stu-dim);
+  font-size: 14px;
+  line-height: 1.5;
+}
+.stu-practice-empty strong {
+  color: var(--stu-text);
+  font-size: 16px;
+}
+
+/* Letra: la linea actual grande en tinta plena; las demas atenuadas; acordes encima de su silaba */
+.stu-lyrics {
+  list-style: none;
+  margin: 0;
+  padding: 8px 0 40vh;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.stu-lyric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: opacity 240ms var(--stu-ease);
+}
+.stu-lyric[data-state='past'] {
+  opacity: 0.38;
+}
+.stu-lyric[data-state='next'] {
+  opacity: 0.62;
+}
+.stu-lyric-section {
+  align-self: flex-start;
+  margin-top: 6px;
+  padding: 3px 10px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--stu-warn) 18%, transparent);
+  color: var(--stu-warn);
+  font-size: 12px;
+  font-weight: 600;
+}
+.stu-lyric-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--stu-text);
+  text-align: left;
+  font-family: var(--font-ui);
+  font-size: calc(26px * var(--stu-lyric-scale, 1));
+  font-weight: 600;
+  line-height: 1.1;
+  cursor: pointer;
+}
+.stu-lyric[data-state='now'] .stu-lyric-line {
+  font-size: calc(36px * var(--stu-lyric-scale, 1));
+}
+.stu-lyric-word {
+  display: inline-flex;
+  white-space: pre;
+}
+.stu-lyric-seg {
+  display: inline-flex;
+  flex-direction: column;
+}
+.stu-lyric-chord {
+  min-height: 1.1em;
+  font-size: 0.56em;
+  font-weight: 600;
+  color: var(--stu-dim);
+}
+.stu-lyric[data-state='now'] .stu-lyric-chord {
+  color: var(--stu-play);
+}
+.stu-lyric-instrumental {
+  font-size: 0.6em;
+  color: var(--stu-dim);
+}
+.stu-lyric-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.35em 0.9em;
+  font-size: 0.8em;
+  color: var(--stu-dim);
+}
+.stu-lyric[data-state='now'] .stu-lyric-chips {
+  color: var(--stu-play);
+}
+
+/* Compases: un cuadro por beat; el beat actual en blanco; la repeticion marcada en el acento */
+.stu-bars-grid {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0 30vh;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px 22px;
+}
+.stu-pbar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.stu-pbar-num {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--stu-dim);
+}
+.stu-pbar[data-now='true'] .stu-pbar-num {
+  color: var(--stu-text);
+}
+.stu-pbar-section {
+  font-family: var(--font-ui);
+  font-weight: 600;
+  color: var(--stu-warn);
+}
+.stu-pbar-beats {
+  display: grid;
+  grid-template-columns: repeat(var(--stu-beats, 4), minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border: 0;
+  border-radius: var(--stu-r-inner);
+  background: transparent;
+  cursor: pointer;
+}
+.stu-pbar[data-loop='true'] .stu-pbar-beats {
+  background: color-mix(in srgb, var(--stu-play) 24%, transparent);
+}
+.stu-beat {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 56px;
+  border-radius: 4px;
+  background: var(--stu-lane);
+  color: var(--stu-text);
+  font-family: var(--font-ui);
+  font-size: 18px;
+  font-weight: 600;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.stu-beat[data-first='true'] {
+  background: var(--stu-raised);
+  border-radius: 8px 4px 4px 8px;
+}
+.stu-beat[data-now='true'] {
+  background: var(--stu-text);
+  color: var(--b-bg);
+}
+.stu-pbar-lyric {
+  min-height: 1.3em;
+  font-size: 14px;
+  color: var(--stu-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.stu[data-touch='true'] .stu-beat {
+  height: 64px;
+  font-size: 20px;
+}
+.stu[data-touch='true'] .stu-lyric-line {
+  font-size: calc(30px * var(--stu-lyric-scale, 1));
+}
+.stu[data-touch='true'] .stu-lyric[data-state='now'] .stu-lyric-line {
+  font-size: calc(42px * var(--stu-lyric-scale, 1));
+}
+@media (prefers-reduced-motion: reduce) {
+  .stu-lyric {
+    transition: none;
+  }
+}

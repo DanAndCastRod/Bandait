@@ -53,6 +53,10 @@ import {
   invertSelection,
 } from '../src/services/studio/midiOps.ts'
 import { SMF_TICKS_PER_BEAT, midiClipExportNotes, parseSmf, writeSmf } from '../src/services/studio/smf.ts'
+import { parseStudioPrefs, touchUiActive } from '../src/services/studio/studioPrefs.ts'
+import { chordAtBeat, lineAt, practiceBarCount, practiceBars, practiceLines } from '../src/services/studio/practice.ts'
+import { parseStudioView } from '../src/services/studio/workspaceView.ts'
+import type { Song } from '../src/types/hub.ts'
 import { StemCloudError, type CloudTarget } from '../src/services/stemCloud.ts'
 import { encodeWav16, encodeWav24, encodeWavPcm, buildWavHeader, floatTo24, parseWavHeader, WAV_HEADER_BYTES } from '../src/services/wav.ts'
 import { bounceRange, bounceTrackIds, soloTrackSession } from '../src/services/studio/bounce.ts'
@@ -1877,6 +1881,69 @@ async function main() {
     assert.equal(joined, `${userText}\nFirst sentence here.`)
     assert.ok(joined.length <= STUDIO_MAX_PROMPT)
     assert.equal(promptWithAccompaniment('y'.repeat(STUDIO_MAX_PROMPT), 'Sections: Intro.'), 'y'.repeat(STUDIO_MAX_PROMPT))
+  })
+
+  await check('modo tactil de tablet: automatico solo con dedo y sin cursor entre 768 y 1366 px; forzado y apagado; nunca en el telefono', () => {
+    const finger = { coarse: true, anyHover: false }
+    assert.equal(touchUiActive('auto', { width: 1180, ...finger }), true)
+    assert.equal(touchUiActive('auto', { width: 820, ...finger }), true)
+    assert.equal(touchUiActive('auto', { width: 1366, ...finger }), true)
+    assert.equal(touchUiActive('auto', { width: 1440, ...finger }), false, 'pantalla grande: escritorio')
+    assert.equal(touchUiActive('auto', { width: 1180, coarse: true, anyHover: true }), false, 'iPad con trackpad: escritorio')
+    assert.equal(touchUiActive('auto', { width: 1180, coarse: false, anyHover: true }), false)
+    assert.equal(touchUiActive('auto', { width: 390, ...finger }), false, 'telefono: sus 5 superficies')
+    assert.equal(touchUiActive('touch', { width: 1920, coarse: false, anyHover: true }), true)
+    assert.equal(touchUiActive('touch', { width: 700, coarse: false, anyHover: true }), false)
+    assert.equal(touchUiActive('desktop', { width: 1024, ...finger }), false)
+    assert.deepStrictEqual(parseStudioPrefs('{"recordingOnLeave":"stop","touchUi":"touch"}'), { recordingOnLeave: 'stop', touchUi: 'touch' })
+    assert.equal(parseStudioPrefs('{"touchUi":"tablet"}').touchUi, 'auto')
+    assert.equal(parseStudioPrefs('no-json').touchUi, 'auto')
+    assert.equal(parseStudioView('bars'), 'bars')
+    assert.equal(parseStudioView('otra'), 'arrange')
+    assert.equal(parseStudioView(null), 'arrange')
+  })
+
+  await check('vistas de practica: la letra se reparte en los compases de su seccion, la linea actual por tiempo, un acorde por beat donde cambia', () => {
+    const tempo = { bpm: 120, beatsPerBar: 4 } // un compas = 2 s
+    const song = {
+      sections: [
+        { id: 's1', kind: 'intro', label: 'Intro', bars: 2, chordpro: '' },
+        { id: 's2', kind: 'verse', label: 'Estrofa', bars: 4, chordpro: '[Am]Hoy vuelvo a [F]casa\n[C]con la noche en [G]calma' },
+      ],
+    } as unknown as Song
+    const lines = practiceLines(song, tempo)
+    assert.equal(lines.length, 3, 'la intro sin letra es una linea vacia')
+    assert.deepStrictEqual(lines.map((l) => [l.sectionLabel, l.sectionStart, l.startBar, l.endBar, l.startS, l.endS, l.text]), [
+      ['Intro', true, 1, 3, 0, 4, ''],
+      ['Estrofa', true, 3, 5, 4, 8, 'Hoy vuelvo a casa'],
+      ['Estrofa', false, 5, 7, 8, 12, 'con la noche en calma'],
+    ])
+    assert.equal(lines[1].words[0][0].chord, 'Am')
+    assert.equal(lineAt(lines, -1), -1)
+    assert.equal(lineAt(lines, 0), 0)
+    assert.equal(lineAt(lines, 5.5), 1)
+    assert.equal(lineAt(lines, 30), 2)
+    assert.deepStrictEqual(practiceLines(null, tempo), [])
+    assert.deepStrictEqual(practiceLines(song, { bpm: 0, beatsPerBar: 4 }), [])
+
+    const chords = [
+      { beat: 8, lengthBeats: 4, name: 'Am' },
+      { beat: 12, lengthBeats: 2, name: 'F' },
+      { beat: 14, lengthBeats: 2, name: 'G' },
+      { beat: 16, lengthBeats: 4, name: 'Am' },
+    ]
+    assert.equal(chordAtBeat(chords, 13), 'F')
+    assert.equal(chordAtBeat(chords, 2), null)
+    const count = practiceBarCount({ lines, chords, sessionEndS: 3, tempo })
+    assert.equal(count, 8, 'minimo 8 compases')
+    assert.equal(practiceBarCount({ lines: [], chords: [], sessionEndS: 10_000, tempo }), 400, 'tope de 400')
+    const bars = practiceBars({ lines, chords, tempo, count })
+    assert.equal(bars.length, 8)
+    assert.deepStrictEqual(bars[2], { n: 3, startS: 4, endS: 6, sectionLabel: 'Estrofa', beats: ['Am', '', '', ''], lyric: 'Hoy vuelvo a casa' })
+    assert.deepStrictEqual(bars[3].beats, ['F', '', 'G', ''])
+    assert.deepStrictEqual(bars[4].beats, ['Am', '', '', ''], 'cada compas repite su acorde en el primer beat')
+    assert.equal(bars[0].sectionLabel, 'Intro')
+    assert.equal(bars[5].lyric, '')
   })
 
   await check('el audio de un trabajo entra a la sesion con los datos del decodificador', () => {
