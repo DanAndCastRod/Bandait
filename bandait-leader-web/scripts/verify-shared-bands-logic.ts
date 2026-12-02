@@ -13,6 +13,7 @@ import fixtureJson from '../../bandait-protocol/fixtures/workspace_v2.json' with
 import {
   canEditRole,
   canInviteRole,
+  bandKindText,
   copyPlaylistToBand,
   inviteLink,
   invitesFromMembers,
@@ -235,6 +236,12 @@ function main() {
     const fromId = personal.bands[0].id
     assert.equal(copyPlaylistToBand(personal, fromId, personal.playlistsMap[fromId][0].id, fromId, newId, ''), null)
     assert.equal(copyPlaylistToBand(personal, fromId, 'no-existe', SHARED_ID, newId, ''), null)
+  })
+
+  check('selector de bandas: dice si la banda es personal o compartida y de quien es', () => {
+    assert.equal(bandKindText(false, true), 'Personal · solo tú la ves')
+    assert.equal(bandKindText(true, true), 'Compartida · la creaste tú')
+    assert.equal(bandKindText(true, false), 'Compartida · te invitaron')
   })
 
   console.log(`\n${passed} ok, ${failures.length} fallas`)

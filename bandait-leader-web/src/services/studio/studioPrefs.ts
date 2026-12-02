@@ -12,15 +12,48 @@
 
 export type RecordingOnLeave = 'continue' | 'stop'
 
+/**
+ * Interfaz del Estudio en tablet:
+ *  - 'auto' (por defecto): tactil en pantallas de 768 a 1366 px que se usan con el dedo o el
+ *    lapiz (puntero grueso y sin cursor que flote); un iPad con trackpad sigue en escritorio.
+ *  - 'touch': siempre tactil (de 768 px para arriba).
+ *  - 'desktop': nunca tactil.
+ * Debajo de 768 px manda la interfaz del telefono (5 superficies), sea cual sea esta opcion.
+ */
+export type TouchUiPref = 'auto' | 'touch' | 'desktop'
+
 export interface StudioPrefs {
   recordingOnLeave: RecordingOnLeave
+  touchUi: TouchUiPref
 }
 
 export const STUDIO_PREFS_STORAGE_KEY = 'bandait_studio_prefs'
 export const STUDIO_PREFS_EVENT = 'bandait:studio-prefs'
 
 export function defaultStudioPrefs(): StudioPrefs {
-  return { recordingOnLeave: 'continue' }
+  return { recordingOnLeave: 'continue', touchUi: 'auto' }
+}
+
+/** Lo que el equipo informa para decidir la interfaz tactil. */
+export interface TouchEnvironment {
+  /** Ancho de la ventana en px CSS. */
+  width: number
+  /** (pointer: coarse): el puntero principal es un dedo o un lapiz. */
+  coarse: boolean
+  /** (any-hover: hover): hay algun puntero que flota (raton, trackpad). */
+  anyHover: boolean
+}
+
+/** Ancho desde el que manda la tablet (por debajo, el telefono) y hasta el que se decide sola. */
+export const TOUCH_MIN_WIDTH = 768
+export const TOUCH_AUTO_MAX_WIDTH = 1366
+
+/** true si el Estudio debe usar la interfaz tactil de tablet. */
+export function touchUiActive(pref: TouchUiPref, env: TouchEnvironment): boolean {
+  if (env.width < TOUCH_MIN_WIDTH) return false
+  if (pref === 'touch') return true
+  if (pref === 'desktop') return false
+  return env.coarse && !env.anyHover && env.width <= TOUCH_AUTO_MAX_WIDTH
 }
 
 /** Lectura tolerante: cualquier valor desconocido o dañado toma el valor por defecto. */
@@ -37,6 +70,8 @@ export function parseStudioPrefs(raw: unknown): StudioPrefs {
   if (!value || typeof value !== 'object') return prefs
   const onLeave = (value as Record<string, unknown>).recordingOnLeave
   if (onLeave === 'continue' || onLeave === 'stop') prefs.recordingOnLeave = onLeave
+  const touch = (value as Record<string, unknown>).touchUi
+  if (touch === 'auto' || touch === 'touch' || touch === 'desktop') prefs.touchUi = touch
   return prefs
 }
 

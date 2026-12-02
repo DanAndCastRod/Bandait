@@ -368,3 +368,13 @@ export function readInviteParam(search: string): string | null {
   const value = new URLSearchParams(search).get(INVITE_PARAM)
   return value && UUID_LIKE.test(value) ? value.toLowerCase() : null
 }
+
+/**
+ * De quien es una banda, en palabras, para el selector de bandas: dos cuentas con el mismo nombre
+ * crean la misma "Banda de Daniel" por defecto y sin esto no se distingue la personal de la
+ * compartida (caso real de Daniel Castaneda, 2026-12-02).
+ */
+export function bandKindText(shared: boolean, ownedByMe: boolean): string {
+  if (!shared) return 'Personal · solo tú la ves'
+  return ownedByMe ? 'Compartida · la creaste tú' : 'Compartida · te invitaron'
+}

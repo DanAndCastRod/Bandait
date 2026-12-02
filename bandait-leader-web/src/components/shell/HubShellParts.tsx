@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ChevronDown, Cloud, Layers, Plus } from 'lucide-react'
+import { ChevronDown, Cloud, Layers, Plus, Users } from 'lucide-react'
 import { useHub, type HubSyncStatus } from '../../context/hubContextCore'
+import { bandKindText } from '../../services/sharedBands'
 
 /** Inicial o foto del usuario, siempre circular. */
 export const Avatar: React.FC<{ name: string; url?: string | null; size?: number }> = ({ name, url, size = 32 }) =>
@@ -77,7 +78,8 @@ interface BandSwitcherProps {
  * rail (que tiene scroll propio) ni la cabecera movil.
  */
 export const BandSwitcher: React.FC<BandSwitcherProps> = ({ compact = false, onNewBand }) => {
-  const { bands, activeBand, activeBandRole, switchBand, sharing } = useHub()
+  const { bands, activeBand, activeBandRole, switchBand, sharing, user } = useHub()
+  const activeShared = !!activeBand && sharing.sharedBandIds.includes(activeBand.id)
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null)
   const buttonRef = useRef<HTMLButtonElement>(null)
@@ -130,10 +132,11 @@ export const BandSwitcher: React.FC<BandSwitcherProps> = ({ compact = false, onN
         data-compact={compact ? 'true' : undefined}
         aria-expanded={open}
         aria-haspopup="true"
-        title={compact ? `Banda: ${activeBand?.name ?? ''}` : undefined}
+        title={`Banda: ${activeBand?.name ?? ''} (${activeShared ? 'compartida' : 'personal: solo tú la ves'})`}
+        data-shared={activeShared ? 'true' : 'false'}
         onClick={() => setOpen((v) => !v)}
       >
-        <Layers size={16} className="hub-band-icon" aria-hidden />
+        {activeShared ? <Users size={16} className="hub-band-icon" aria-hidden /> : <Layers size={16} className="hub-band-icon" aria-hidden />}
         <span className={compact ? 'hub-sr-only' : 'hub-band-name'}>{activeBand ? activeBand.name : 'Banda'}</span>
         {!compact && role && <span className="hub-badge">{role}</span>}
         {!compact && <ChevronDown size={14} className="hub-band-chevron" aria-hidden />}
@@ -163,11 +166,12 @@ export const BandSwitcher: React.FC<BandSwitcherProps> = ({ compact = false, onN
               >
                 <span style={{ minWidth: 0 }}>
                   <span className="hub-popover-item-title">{b.name}</span>
-                  <span className="hub-popover-item-sub">{b.genre}</span>
+                  <span className="hub-popover-item-sub" data-testid="band-kind">
+                    {bandKindText(sharing.sharedBandIds.includes(b.id), !!user && b.ownerId === user.id)}
+                    {b.genre ? ` · ${b.genre}` : ''}
+                  </span>
                 </span>
-                <span className="hub-popover-item-meta">
-                  {sharing.sharedBandIds.includes(b.id) ? 'COMPARTIDA ' : ''}[{b.currentUserRole}]
-                </span>
+                <span className="hub-popover-item-meta">[{b.currentUserRole}]</span>
               </button>
             )
           })}

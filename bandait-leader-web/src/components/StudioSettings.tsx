@@ -7,6 +7,7 @@ import {
   writeStudioPrefs,
   type RecordingOnLeave,
   type StudioPrefs,
+  type TouchUiPref,
 } from '../services/studio/studioPrefs'
 import '../styles/waveform.css'
 
@@ -99,6 +100,48 @@ export const StudioSettings: React.FC = () => {
           {current.hint}
         </p>
       </section>
+
+      <section style={sectionStyle} aria-labelledby="studio-settings-touch-title">
+        <h3 id="studio-settings-touch-title" style={sectionTitle}>
+          INTERFAZ EN TABLET
+        </h3>
+        <div className="wf-seg" role="radiogroup" aria-labelledby="studio-settings-touch-title" data-testid="studio-settings-touch">
+          {TOUCH_OPTIONS.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              role="radio"
+              aria-checked={prefs.touchUi === option.id}
+              className="wf-seg-btn"
+              onClick={() => setPrefs(writeStudioPrefs({ touchUi: option.id }))}
+              data-testid={`studio-settings-touch-${option.id}`}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+        <p style={{ margin: 0, fontSize: '13px', color: colors.muted, lineHeight: 1.5 }} data-testid="studio-settings-touch-hint">
+          {(TOUCH_OPTIONS.find((option) => option.id === prefs.touchUi) ?? TOUCH_OPTIONS[0]).hint}
+        </p>
+      </section>
     </div>
   )
 }
+
+const TOUCH_OPTIONS: ReadonlyArray<{ id: TouchUiPref; label: string; hint: string }> = [
+  {
+    id: 'auto',
+    label: 'Automática',
+    hint: 'Táctil en tablets que usas con el dedo o el lápiz (de 768 a 1366 px). Con teclado y trackpad conectados queda la de escritorio.',
+  },
+  {
+    id: 'touch',
+    label: 'Táctil',
+    hint: 'Controles grandes, transporte abajo, paneles como cajón u hoja inferior y gestos, en cualquier pantalla de 768 px o más.',
+  },
+  {
+    id: 'desktop',
+    label: 'Escritorio',
+    hint: 'La interfaz de escritorio aunque la pantalla sea táctil.',
+  },
+]

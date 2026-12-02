@@ -8,7 +8,9 @@ import {
   GitBranch,
   Headphones,
   Keyboard,
+  Maximize2,
   Mic,
+  Minimize2,
   PanelBottom,
   PanelRight,
   PanelRightClose,
@@ -23,6 +25,10 @@ import {
   X,
 } from 'lucide-react'
 import { useHub } from '../context/hubContextCore'
+import { useFocusMode } from '../context/focusModeContext'
+import { useStudioTouchUi } from '../hooks/useStudioTouchUi'
+import { StudioPracticeView } from '../components/studio/StudioPracticeView'
+import { readStudioView, STUDIO_WORKSPACE_VIEWS, writeStudioView, type StudioWorkspaceView } from '../services/studio/workspaceView'
 import { useGlobalAudioEngine } from '../context/globalAudioContextCore'
 import { HubModal } from '../components/HubModal'
 import { StudioDevicePanel } from '../components/studio/StudioDevicePanel'
@@ -160,9 +166,19 @@ interface WorkspaceProps {
 }
 
 const StudioWorkspace: React.FC<WorkspaceProps> = ({ controller, songs, playlists, onClose }) => {
+  const focusMode = useFocusMode()
   const snap = useStudio(controller)
   const { session, save, recording } = snap
   const mobile = useMobileScreen()
+  // Tablet con el dedo (o forzado en AJUSTES): controles grandes, transporte abajo y gestos.
+  const touchUi = useStudioTouchUi()
+  const touch = touchUi && !mobile
+  // Vista del espacio de trabajo: las mismas pistas leidas como arreglo, mezcla, letra o compases.
+  const [studioView, setStudioView] = useState<StudioWorkspaceView>(readStudioView)
+  const selectStudioView = useCallback((next: StudioWorkspaceView) => {
+    setStudioView(next)
+    writeStudioView(next)
+  }, [])
   const [mobileSurface, setMobileSurface] = useState<StudioMobileSurface>('quick')
   // Consola y panel lateral plegables a un clic (services/studio/panelLayout.ts), recordados aqui.
   const [panels, setPanels] = useState<StudioPanelLayout>(readPanelLayout)
@@ -170,6 +186,14 @@ const StudioWorkspace: React.FC<WorkspaceProps> = ({ controller, songs, playlist
   useEffect(() => {
     studioKeymapStorage.setItem(PANEL_LAYOUT_STORAGE_KEY, serializePanelLayout(panels))
   }, [panels])
+  // En tablet el panel lateral es un cajon encima de la linea de tiempo: al entrar arranca cerrado
+  // (en escritorio se respeta como quedo).
+  const touchClosedRef = useRef(false)
+  useEffect(() => {
+    if (!touch || touchClosedRef.current) return
+    touchClosedRef.current = true
+    setPanels((current) => (current.sideOpen ? { ...current, sideOpen: false } : current))
+  }, [touch])
   const [waveformOpen, setWaveformOpen] = useState(false)
   const [probeOpen, setProbeOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
@@ -386,7 +410,8 @@ const StudioWorkspace: React.FC<WorkspaceProps> = ({ controller, songs, playlist
       ? 'Tu rol (Substitute) es de solo lectura en la nube del Estudio.'
       : 'Sube los audios pendientes y sincroniza la sesión con la banda (Ctrl+S)'
   const missing = snap.engine.missingAssetIds.length
-  const effectiveMixerOpen = mobile ? mobileSurface === 'console' : panels.mixerOpen
+  const mixFull = !mobile && studioView === 'mix'
+  const effectiveMixerOpen = mobile ? mobileSurface === 'console' : panels.mixerOpen || mixFull
   const effectiveSideOpen = mobile ? mobileSurface === 'fx' : panels.sideOpen
 
   return (
@@ -395,6 +420,7 @@ const StudioWorkspace: React.FC<WorkspaceProps> = ({ controller, songs, playlist
       className="stu"
       data-console={effectiveMixerOpen ? 'open' : 'closed'}
       data-mobile-surface={mobile ? mobileSurface : undefined}
+      data-touch={touch ? 'true' : undefined}
       data-testid="studio-workspace"
     >
       <header className="stu-bar">
@@ -434,6 +460,26 @@ const StudioWorkspace: React.FC<WorkspaceProps> = ({ controller, songs, playlist
           <ArrowLeftRight size={12} />
           {song ? song.title.toUpperCase().slice(0, 22) : 'MAQUETA LIBRE'}
         </button>
+        {!mobile && (
+          <div className="stu-seg stu-view-seg" role="tablist" aria-label="Vista del Estudio" data-testid="studio-view-switch">
+            {STUDIO_WORKSPACE_VIEWS.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="tab"
+                className="stu-btn"
+                data-size="small"
+                data-on={studioView === item.id}
+                aria-selected={studioView === item.id}
+                onClick={() => selectStudioView(item.id)}
+                title={item.hint}
+                data-testid={`studio-view-${item.id}`}
+              >
+                {item.label}
+              </button>
+            ))}
+          </div>
+        )}
         {activePeers.length > 0 && (
           <span className="stu-badge" data-tone="ok" title={activePeers.map((p) => `${p.name} (${p.branch})`).join(', ')} data-testid="studio-collab-peers">
             <Users size={11} />
@@ -525,6 +571,20 @@ const StudioWorkspace: React.FC<WorkspaceProps> = ({ controller, songs, playlist
         >
           <Sparkles size={14} />
           ASISTENTE
+        </button>
+        <button
+          type="button"
+          className="stu-btn"
+          data-size="icon"
+          data-tone="ghost"
+          data-on={focusMode.focus}
+          aria-pressed={focusMode.focus}
+          onClick={focusMode.toggle}
+          aria-label={focusMode.focus ? 'Salir de pantalla completa' : 'Pantalla completa'}
+          title={focusMode.focus ? 'Salir de pantalla completa (Esc)' : 'Estudio en pantalla completa'}
+          data-testid="studio-focus-toggle"
+        >
+          {focusMode.focus ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
         </button>
         <div className="stu-seg" role="group" aria-label="Paneles">
           <button
@@ -669,7 +729,24 @@ const StudioWorkspace: React.FC<WorkspaceProps> = ({ controller, songs, playlist
 
       <div className="stu-main" data-side={effectiveSideOpen}>
         <div className="stu-main-editor" hidden={mobile && mobileSurface !== 'arrange' && mobileSurface !== 'notes'}>
-          <StudioTimeline controller={controller} recordAllowed={recordAllowed} waveformOpen={waveformOpen} onWaveformOpenChange={setWaveformOpen} />
+          {/* La linea de tiempo queda montada en las otras vistas: zoom, scroll y seleccion no se pierden. */}
+          <div className="stu-main-arrange" hidden={!mobile && studioView !== 'arrange'}>
+            <StudioTimeline controller={controller} recordAllowed={recordAllowed} waveformOpen={waveformOpen} onWaveformOpenChange={setWaveformOpen} touch={touch} />
+          </div>
+          {!mobile && (studioView === 'lyrics' || studioView === 'bars') && <StudioPracticeView controller={controller} mode={studioView} song={song ?? null} />}
+          {/* MEZCLA: la consola ocupa el lugar del editor, con faders altos (el panel lateral sigue al lado para editar efectos). */}
+          {mixFull && (
+            <div className="stu-mix-full" data-testid="studio-mix-full">
+              <StudioMixer
+                controller={controller}
+                onEditFx={showInspector}
+                onExport={openExport}
+                open
+                onToggle={() => selectStudioView('arrange')}
+                toggleShortcut={shortcutLabel(registry, keymap, 'view.toggle_mixer')}
+              />
+            </div>
+          )}
         </div>
 
         <aside className="stu-side" aria-label="Panel lateral" data-open={effectiveSideOpen} hidden={mobile && mobileSurface !== 'fx'} data-testid="studio-side">
@@ -776,9 +853,18 @@ const StudioWorkspace: React.FC<WorkspaceProps> = ({ controller, songs, playlist
         />
       </div>
 
-      <div hidden={mobile && mobileSurface !== 'console'}>
-        <StudioMixer controller={controller} onEditFx={showInspector} onExport={openExport} open={effectiveMixerOpen} onToggle={toggleConsole} toggleShortcut={shortcutLabel(registry, keymap, 'view.toggle_mixer')} />
-      </div>
+      {!mixFull && (
+        <div className="stu-mixer-wrap" hidden={mobile && mobileSurface !== 'console'}>
+          <StudioMixer
+            controller={controller}
+            onEditFx={showInspector}
+            onExport={openExport}
+            open={effectiveMixerOpen}
+            onToggle={toggleConsole}
+            toggleShortcut={shortcutLabel(registry, keymap, 'view.toggle_mixer')}
+          />
+        </div>
+      )}
 
       <input
         ref={midiFileRef}
@@ -849,6 +935,7 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
   // El controlador es del audio global: salir de la pestana no cierra la sesion ni corta el audio.
   // Al volver se retoma la sesion abierta de esta banda (misma clave que el `key` de StudioHome).
   const audio = useGlobalAudioEngine()
+  const homeFocus = useFocusMode()
   const { activeBand, activeSongId, setActiveSongId, bands: allBands, sharing: hubSharing } = useHub()
   const audioTag = `${activeBand?.id ?? 'none'}:${band}`
   const [controller, setController] = useState<StudioController | null>(() => audio.adoptStudio(audioTag))
@@ -1142,6 +1229,21 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
             )}
           </h2>
         </div>
+        <span className="stu-bar-spacer" />
+        <button
+          type="button"
+          className="stu-btn"
+          data-size="icon"
+          data-tone="ghost"
+          data-on={homeFocus.focus}
+          aria-pressed={homeFocus.focus}
+          onClick={homeFocus.toggle}
+          aria-label={homeFocus.focus ? 'Salir de pantalla completa' : 'Pantalla completa'}
+          title={homeFocus.focus ? 'Salir de pantalla completa (Esc)' : 'Estudio en pantalla completa'}
+          data-testid="studio-home-focus-toggle"
+        >
+          {homeFocus.focus ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+        </button>
         <button
           type="button"
           className="stu-btn"
