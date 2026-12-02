@@ -486,6 +486,9 @@ test.describe('Web Admin Hub - Estudio Bandait', () => {
 
     // En la banda personal: sesión de "Tema A" con un audio; queda en este equipo.
     await openStudioHome(page);
+    // Queda claro que es personal y a qué banda compartida cambiarse.
+    await expect(page.getByTestId('studio-space')).toHaveAttribute('data-space', 'personal');
+    await expect(page.getByTestId('studio-personal-hint')).toContainText('Banda compartida');
     await page.getByTestId('studio-new-song').selectOption({ label: 'Tema A' });
     const stems = page.getByTestId('studio-new-stems');
     if (await stems.count()) await stems.uncheck();
@@ -502,6 +505,8 @@ test.describe('Web Admin Hub - Estudio Bandait', () => {
     await page.locator('.hub-popover-item').filter({ hasText: 'Banda compartida' }).click();
     await expect(page.getByTestId('band-switcher')).toContainText('Banda compartida');
     await openStudioHome(page);
+    await expect(page.getByTestId('studio-space')).toHaveAttribute('data-space', 'shared');
+    await expect(page.getByTestId('studio-personal-hint')).toHaveCount(0);
     const row = page.locator('[data-testid^="studio-session-ses_"]').filter({ hasText: 'Maqueta personal' });
     await expect(row.getByTestId('studio-session-private')).toHaveText('SOLO TÚ LA VES');
     await row.getByTestId('studio-session-share').click();
