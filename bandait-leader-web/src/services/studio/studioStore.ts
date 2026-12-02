@@ -90,53 +90,181 @@ export class StudioStoreError extends Error {
 // IndexedDB
 // ---------------------------------------------------------------------------
 
+const DB_PROBE_TIMEOUT_MS = 1000
+const DB_OPEN_TIMEOUT_MS = 3500
+const OPFS_OPEN_TIMEOUT_MS = 2500
+const AUX_VCS_DB_NAME = 'bandait_studio_vcs'
+
 let dbPromise: Promise<IDBDatabase> | null = null
+let auxVcsDbPromise: Promise<IDBDatabase | null> | null = null
+
+function ensureStores(db: IDBDatabase): void {
+  if (!db.objectStoreNames.contains(SESSIONS)) db.createObjectStore(SESSIONS, { keyPath: 'id' })
+  if (!db.objectStoreNames.contains(PEAKS)) {
+    const peaks = db.createObjectStore(PEAKS, { keyPath: 'key' })
+    peaks.createIndex('sessionId', 'sessionId', { unique: false })
+  }
+  if (!db.objectStoreNames.contains(FILES)) {
+    const files = db.createObjectStore(FILES, { keyPath: 'key' })
+    files.createIndex('sessionId', 'sessionId', { unique: false })
+  }
+  // v2/v3: cada almacen se crea solo si falta, asi una base anterior sube sin perder nada.
+  if (!db.objectStoreNames.contains(CHATS)) db.createObjectStore(CHATS, { keyPath: 'sessionId' })
+  if (!db.objectStoreNames.contains(VCS)) db.createObjectStore(VCS, { keyPath: 'sessionId' })
+}
+
+function hasCoreStores(db: IDBDatabase): boolean {
+  return (
+    db.objectStoreNames.contains(SESSIONS) &&
+    db.objectStoreNames.contains(PEAKS) &&
+    db.objectStoreNames.contains(FILES)
+  )
+}
+
+function attachDbLifecycle(db: IDBDatabase): IDBDatabase {
+  // Otra pestana actualiza la version: cerrar para no bloquearla; la proxima llamada reabre.
+  db.onversionchange = () => {
+    db.close()
+    dbPromise = null
+  }
+  return db
+}
+
+/**
+ * Consulta sin bloquear si `bandait_studio` ya existe en este origen:
+ * - `false` si no existe aun (se crea directamente en `DB_VERSION` 3 con todos los almacenes).
+ * - `true` si ya existe en cualquier version (v1, v2 o v3) o si el navegador no ofrece `databases()`.
+ *
+ * Nota critica de IndexedDB (W3C): pedir `indexedDB.open(DB_NAME, 3)` cuando otra pestana congelada
+ * retiene `v2` encola una transaccion `versionchange` al frente de la cola FIFO de `DB_NAME` que
+ * bloquea TODAS las aperturas posteriores de `DB_NAME`. Abrir una base ya existente sin numero de
+ * version (`indexedDB.open(DB_NAME)`) entra en modo compartido sin candado exclusivo ni `VersionError`.
+ */
+async function databaseAlreadyExists(): Promise<boolean> {
+  if (typeof indexedDB === 'undefined' || typeof indexedDB.databases !== 'function') return true
+  let timer: ReturnType<typeof setTimeout> | null = null
+  try {
+    const list = await Promise.race([
+      indexedDB.databases(),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), DB_PROBE_TIMEOUT_MS)
+      }),
+    ])
+    if (!list) return true
+    return list.some((entry) => entry.name === DB_NAME)
+  } catch {
+    return true
+  } finally {
+    if (timer !== null) clearTimeout(timer)
+  }
+}
 
 function openDb(): Promise<IDBDatabase> {
   if (dbPromise) return dbPromise
-  dbPromise = new Promise<IDBDatabase>((resolve, reject) => {
+  dbPromise = (async () => {
     if (typeof indexedDB === 'undefined') {
-      reject(new StudioStoreError('Este navegador no permite guardar sesiones localmente (IndexedDB no disponible).'))
-      return
+      throw new StudioStoreError('Este navegador no permite guardar sesiones localmente (IndexedDB no disponible).')
     }
-    let req: IDBOpenDBRequest
-    try {
-      req = indexedDB.open(DB_NAME, DB_VERSION)
-    } catch {
-      reject(new StudioStoreError('No se pudo abrir el almacenamiento local (¿navegación privada?).'))
-      return
-    }
-    req.onupgradeneeded = () => {
-      const db = req.result
-      if (!db.objectStoreNames.contains(SESSIONS)) db.createObjectStore(SESSIONS, { keyPath: 'id' })
-      if (!db.objectStoreNames.contains(PEAKS)) {
-        const peaks = db.createObjectStore(PEAKS, { keyPath: 'key' })
-        peaks.createIndex('sessionId', 'sessionId', { unique: false })
+    const alreadyExists = await databaseAlreadyExists()
+    return await new Promise<IDBDatabase>((resolve, reject) => {
+      let settled = false
+      let req: IDBOpenDBRequest
+      try {
+        req = alreadyExists ? indexedDB.open(DB_NAME) : indexedDB.open(DB_NAME, DB_VERSION)
+      } catch {
+        reject(new StudioStoreError('No se pudo abrir el almacenamiento local (¿navegación privada?).'))
+        return
       }
-      if (!db.objectStoreNames.contains(FILES)) {
-        const files = db.createObjectStore(FILES, { keyPath: 'key' })
-        files.createIndex('sessionId', 'sessionId', { unique: false })
+      const finishOk = (db: IDBDatabase) => {
+        if (settled) {
+          db.close()
+          return
+        }
+        settled = true
+        clearTimeout(overallTimer)
+        resolve(db)
       }
-      // v2/v3: cada almacen se crea solo si falta, asi una base anterior sube sin perder nada.
-      if (!db.objectStoreNames.contains(CHATS)) db.createObjectStore(CHATS, { keyPath: 'sessionId' })
-      if (!db.objectStoreNames.contains(VCS)) db.createObjectStore(VCS, { keyPath: 'sessionId' })
-    }
-    req.onsuccess = () => {
-      const db = req.result
-      // Otra pestana actualiza la version: cerrar para no bloquearla; la proxima llamada reabre.
-      db.onversionchange = () => {
-        db.close()
-        dbPromise = null
+      const finishErr = (err: StudioStoreError) => {
+        if (settled) return
+        settled = true
+        clearTimeout(overallTimer)
+        reject(err)
       }
-      resolve(db)
-    }
-    req.onerror = () => reject(new StudioStoreError('No se pudo abrir el almacenamiento local (¿navegación privada?).'))
-    req.onblocked = () => reject(new StudioStoreError('El almacenamiento local está bloqueado por otra pestaña del hub. Ciérrala y reintenta.'))
-  }).catch((err) => {
+      const overallTimer = setTimeout(
+        () =>
+          finishErr(
+            new StudioStoreError('El almacenamiento local del navegador tardó demasiado en responder. Cierra otras pestañas del hub y recarga.'),
+          ),
+        DB_OPEN_TIMEOUT_MS,
+      )
+      req.onupgradeneeded = () => {
+        ensureStores(req.result)
+      }
+      req.onsuccess = () => {
+        const db = req.result
+        if (!hasCoreStores(db)) {
+          db.close()
+          finishErr(new StudioStoreError('El almacenamiento local del Estudio está incompleto o bloqueado.'))
+          return
+        }
+        finishOk(attachDbLifecycle(db))
+      }
+      req.onerror = () => finishErr(new StudioStoreError('No se pudo abrir el almacenamiento local (¿navegación privada?).'))
+      req.onblocked = () => finishErr(new StudioStoreError('El almacenamiento local está bloqueado por otra pestaña del hub. Ciérrala y reintenta.'))
+    })
+  })().catch((err) => {
     dbPromise = null
     throw err
   })
   return dbPromise
+}
+
+/** Almacen auxiliar de VCS cuando `bandait_studio` permanece en esquema v1/v2 sin almacen `vcs`. */
+function openAuxVcsDb(): Promise<IDBDatabase | null> {
+  if (auxVcsDbPromise) return auxVcsDbPromise
+  auxVcsDbPromise = new Promise<IDBDatabase | null>((resolve) => {
+    if (typeof indexedDB === 'undefined') {
+      resolve(null)
+      return
+    }
+    let settled = false
+    let req: IDBOpenDBRequest
+    try {
+      req = indexedDB.open(AUX_VCS_DB_NAME, 1)
+    } catch {
+      resolve(null)
+      return
+    }
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      resolve(null)
+    }, DB_PROBE_TIMEOUT_MS)
+    const finish = (db: IDBDatabase | null) => {
+      if (settled) {
+        db?.close()
+        return
+      }
+      settled = true
+      clearTimeout(timer)
+      resolve(db)
+    }
+    req.onupgradeneeded = () => {
+      const db = req.result
+      if (!db.objectStoreNames.contains(VCS)) db.createObjectStore(VCS, { keyPath: 'sessionId' })
+    }
+    req.onsuccess = () => {
+      const db = req.result
+      db.onversionchange = () => {
+        db.close()
+        auxVcsDbPromise = null
+      }
+      finish(db)
+    }
+    req.onerror = () => finish(null)
+    req.onblocked = () => finish(null)
+  })
+  return auxVcsDbPromise
 }
 
 function domErrorName(err: unknown): string {
@@ -197,17 +325,26 @@ function hasOpfsApi(): boolean {
 
 let opfsPromise: Promise<FileSystemDirectoryHandle | null> | null = null
 
-/** Carpeta raiz del Estudio en OPFS; null si el navegador no tiene OPFS o no lo deja usar. */
+/** Carpeta raiz del Estudio en OPFS; null si el navegador no tiene OPFS, no lo deja usar o tarda demasiado. */
 function opfsRoot(): Promise<FileSystemDirectoryHandle | null> {
   if (opfsPromise) return opfsPromise
   opfsPromise = (async () => {
     if (!hasOpfsApi()) return null
+    let timer: ReturnType<typeof setTimeout> | null = null
     try {
-      const root = await navigator.storage.getDirectory()
-      return await root.getDirectoryHandle(STUDIO_OPFS_ROOT, { create: true })
+      const openOpfs = (async () => {
+        const root = await navigator.storage.getDirectory()
+        return await root.getDirectoryHandle(STUDIO_OPFS_ROOT, { create: true })
+      })()
+      const timeout = new Promise<null>((resolve) => {
+        timer = setTimeout(() => resolve(null), OPFS_OPEN_TIMEOUT_MS)
+      })
+      return await Promise.race([openOpfs, timeout])
     } catch {
       // Navegacion privada o almacenamiento bloqueado: se usa el respaldo en IndexedDB.
       return null
+    } finally {
+      if (timer !== null) clearTimeout(timer)
     }
   })()
   return opfsPromise
@@ -347,11 +484,14 @@ export async function deleteSession(sessionId: string): Promise<void> {
   try {
     checkSessionId(sessionId)
     const db = await openDb()
-    const tx = db.transaction([SESSIONS, PEAKS, FILES, CHATS, VCS], 'readwrite')
+    const hasChats = db.objectStoreNames.contains(CHATS)
+    const hasVcs = db.objectStoreNames.contains(VCS)
+    const stores = [SESSIONS, PEAKS, FILES, ...(hasChats ? [CHATS] : []), ...(hasVcs ? [VCS] : [])]
+    const tx = db.transaction(stores, 'readwrite')
     const done = txDone(tx)
     tx.objectStore(SESSIONS).delete(sessionId)
-    tx.objectStore(CHATS).delete(sessionId)
-    tx.objectStore(VCS).delete(sessionId)
+    if (hasChats) tx.objectStore(CHATS).delete(sessionId)
+    if (hasVcs) tx.objectStore(VCS).delete(sessionId)
     const peaks = tx.objectStore(PEAKS)
     const files = tx.objectStore(FILES)
     const peakKeys = requestValue(peaks.index('sessionId').getAllKeys(sessionId))
@@ -359,6 +499,15 @@ export async function deleteSession(sessionId: string): Promise<void> {
     for (const key of await peakKeys) peaks.delete(key)
     for (const key of await fileKeys) files.delete(key)
     await done
+    if (!hasVcs) {
+      const auxVcs = await openAuxVcsDb()
+      if (auxVcs && auxVcs.objectStoreNames.contains(VCS)) {
+        const auxTx = auxVcs.transaction(VCS, 'readwrite')
+        const auxDone = txDone(auxTx)
+        auxTx.objectStore(VCS).delete(sessionId)
+        await auxDone.catch(() => undefined)
+      }
+    }
     const root = await opfsRoot()
     if (root) await removeEntryQuiet(root, sessionId, true)
   } catch (err) {
@@ -672,6 +821,7 @@ export async function saveChat(sessionId: string, chat: unknown | null): Promise
   try {
     checkSessionId(sessionId)
     const db = await openDb()
+    if (!db.objectStoreNames.contains(CHATS)) return
     const tx = db.transaction(CHATS, 'readwrite')
     const done = txDone(tx)
     if (chat === null) tx.objectStore(CHATS).delete(sessionId)
@@ -687,6 +837,7 @@ export async function loadChat(sessionId: string): Promise<unknown> {
   try {
     checkSessionId(sessionId)
     const db = await openDb()
+    if (!db.objectStoreNames.contains(CHATS)) return null
     const tx = db.transaction(CHATS, 'readonly')
     const row = (await requestValue(tx.objectStore(CHATS).get(sessionId))) as { chat?: unknown } | undefined
     return row?.chat ?? null
@@ -703,7 +854,9 @@ export async function saveVcsBundle(sessionId: string, bundle: unknown | null): 
   try {
     checkSessionId(sessionId)
     const db = await openDb()
-    const tx = db.transaction(VCS, 'readwrite')
+    const targetDb = db.objectStoreNames.contains(VCS) ? db : await openAuxVcsDb()
+    if (!targetDb || !targetDb.objectStoreNames.contains(VCS)) return
+    const tx = targetDb.transaction(VCS, 'readwrite')
     const done = txDone(tx)
     if (bundle === null) tx.objectStore(VCS).delete(sessionId)
     else tx.objectStore(VCS).put({ sessionId, savedAt: new Date().toISOString(), bundle })
@@ -717,7 +870,9 @@ export async function loadVcsBundle(sessionId: string): Promise<unknown> {
   try {
     checkSessionId(sessionId)
     const db = await openDb()
-    const tx = db.transaction(VCS, 'readonly')
+    const targetDb = db.objectStoreNames.contains(VCS) ? db : await openAuxVcsDb()
+    if (!targetDb || !targetDb.objectStoreNames.contains(VCS)) return null
+    const tx = targetDb.transaction(VCS, 'readonly')
     const row = (await requestValue(tx.objectStore(VCS).get(sessionId))) as { bundle?: unknown } | undefined
     return row?.bundle ?? null
   } catch (err) {

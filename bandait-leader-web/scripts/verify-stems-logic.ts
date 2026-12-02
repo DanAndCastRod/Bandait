@@ -40,6 +40,7 @@ import type { SongSection } from '../src/types/hub.ts'
 import {
   CLOUD_MAX_STEMS,
   StemCloudError,
+  authHeaders,
   cloudBandKey,
   cloudErrorMessage,
   cloudFileNames,
@@ -49,6 +50,8 @@ import {
   leaderCanPlay,
   manifestMatchesRecord,
   parseManifest,
+  readCachedSupabaseAccessToken,
+  resolveAccessToken,
   uploadStems,
   type CloudTarget,
 } from '../src/services/stemCloud.ts'
@@ -317,6 +320,64 @@ async function main() {
     const many = { ...record, tracks: Array.from({ length: CLOUD_MAX_STEMS + 1 }, (_, i) => ({ ...record.tracks[0], id: `m${i}` })) }
     await assert.rejects(uploadStems(target, 'song_1', { record: many, blobs }), (e: unknown) => e instanceof StemCloudError && e.code === 'too_many_stems')
     assert.equal(worker.calls.length, 0)
+  })
+
+  await check('timeouts de red y sesion: send y authHeaders no se cuelgan indefinidamente y resolveAccessToken usa respaldo vigente', async () => {
+    const hungFetch: CloudTarget = {
+      ...target,
+      timeoutMs: 40,
+      fetchFn: (_url, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true })
+        }),
+    }
+    await assert.rejects(getManifest(hungFetch, 'song_1'), (e: unknown) => e instanceof StemCloudError && e.code === 'network' && e.status === 0)
+
+    const hungIgnoringSignal: CloudTarget = {
+      ...target,
+      timeoutMs: 40,
+      fetchFn: () => new Promise<Response>(() => {}),
+    }
+    await assert.rejects(getManifest(hungIgnoringSignal, 'song_1'), (e: unknown) => e instanceof StemCloudError && e.code === 'network' && e.status === 0)
+
+    const hungAuth: CloudTarget = {
+      ...target,
+      timeoutMs: 40,
+      getToken: () => new Promise<string | null>(() => {}),
+    }
+    await assert.rejects(authHeaders(hungAuth), (e: unknown) => e instanceof StemCloudError && e.code === 'no_session' && e.status === 401)
+
+    const nowMs = 1_700_000_000_000
+    const validExp = Math.floor((nowMs + 3_600_000) / 1000)
+    const expiredExp = Math.floor((nowMs + 5_000) / 1000)
+    const store = new Map<string, string>([
+      ['sb-xftzxzwopwzjmttrwtga-auth-token', JSON.stringify({ access_token: 'jwt-cache-vigente', expires_at: validExp })],
+    ])
+    const fakeStorage = { getItem: (k: string) => store.get(k) ?? null }
+    assert.equal(
+      readCachedSupabaseAccessToken(fakeStorage, 'https://xftzxzwopwzjmttrwtga.supabase.co', nowMs),
+      'jwt-cache-vigente',
+    )
+    const recovered = await resolveAccessToken({
+      getSession: () => new Promise(() => {}),
+      storage: fakeStorage,
+      supabaseUrl: 'https://xftzxzwopwzjmttrwtga.supabase.co',
+      timeoutMs: 30,
+      nowMs,
+    })
+    assert.equal(recovered, 'jwt-cache-vigente')
+
+    store.set('sb-xftzxzwopwzjmttrwtga-auth-token', JSON.stringify({ access_token: 'jwt-vencido', expires_at: expiredExp }))
+    assert.equal(
+      await resolveAccessToken({
+        getSession: () => new Promise(() => {}),
+        storage: fakeStorage,
+        supabaseUrl: 'https://xftzxzwopwzjmttrwtga.supabase.co',
+        timeoutMs: 30,
+        nowMs,
+      }),
+      null,
+    )
   })
 
   console.log('\nwav.ts (mezcla para el analisis)')

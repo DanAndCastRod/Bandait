@@ -1450,7 +1450,7 @@ async function main() {
     const { worker, target } = newCloud()
     worker.failWith = { status: 403, error: 'not_an_editor' }
     const err = await cloudError(putAsset(target, 'ses_nube', 'ast_c1.wav', new Blob([new Uint8Array(8)])), 'not_an_editor', 403)
-    assert.match(err.message, /Owner o el Director musical/)
+    assert.match(err.message, /Tu rol no permite esto en el Estudio: guardar sesiones y audios es de Owner, Director musical, Músico e Ingeniero de sonido/)
     worker.failWith = { status: 428, error: 'precondition_required' }
     await cloudError(listSessions(target), 'precondition_required', 428)
     worker.failWith = null

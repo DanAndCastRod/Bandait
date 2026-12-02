@@ -502,4 +502,164 @@ test.describe('Web Admin Hub - Estudio Bandait', () => {
     // Ningun trabajo de IA se lanza por guardar.
     expect(worker.calls.some((c) => c.method === 'POST')).toBe(false);
   });
+
+  test('con conexión IndexedDB v2 retenida por otra pestaña congelada: lista sesiones previas, las abre y crea nuevas sin colgarse', async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await enableStudio(page);
+    await enterDemo(page);
+
+    // Simula otra pestaña congelada que mantiene abierta `bandait_studio` en v2 (sin almacen `vcs`)
+    // y no responde a `onversionchange`, provocando `onblocked` al pedir `indexedDB.open(..., 3)`.
+    await page.evaluate(async () => {
+      await new Promise<void>((resolve, reject) => {
+        const req = indexedDB.open('bandait_studio', 2);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('sessions')) db.createObjectStore('sessions', { keyPath: 'id' });
+          if (!db.objectStoreNames.contains('peaks')) {
+            const peaks = db.createObjectStore('peaks', { keyPath: 'key' });
+            peaks.createIndex('sessionId', 'sessionId', { unique: false });
+          }
+          if (!db.objectStoreNames.contains('files')) {
+            const files = db.createObjectStore('files', { keyPath: 'key' });
+            files.createIndex('sessionId', 'sessionId', { unique: false });
+          }
+          if (!db.objectStoreNames.contains('chats')) db.createObjectStore('chats', { keyPath: 'sessionId' });
+        };
+        req.onsuccess = () => {
+          const db = req.result;
+          // Intencionalmente SIN db.onversionchange: retiene el candado v2 igual que una pestaña congelada.
+          (window as unknown as { __frozenV2Db?: IDBDatabase }).__frozenV2Db = db;
+          const tx = db.transaction('sessions', 'readwrite');
+          tx.objectStore('sessions').put({
+            id: 'ses_v2_previa',
+            band: 'me',
+            title: 'Sesión previa en v2',
+            songId: null,
+            updatedAt: '2026-11-26T10:00:00.000Z',
+            savedAt: '2026-11-26T10:00:00.000Z',
+            etag: null,
+            dirty: true,
+            cloudUpdatedAt: null,
+            doc: {
+              version: 2,
+              id: 'ses_v2_previa',
+              title: 'Sesión previa en v2',
+              song_id: null,
+              bpm: 120,
+              beats_per_bar: 4,
+              key: null,
+              sample_rate: 48000,
+              latency_offset_ms: 0,
+              updated_at: '2026-11-26T10:00:00.000Z',
+              updated_by: null,
+              assets: [],
+              tracks: [],
+              markers: [],
+              master: {
+                volume_db: 0,
+                fx: [{ type: 'limiter', bypass: false, params: { ceiling_db: -1, release_ms: 100 } }],
+                reverb: { decay_s: 1.8, return_db: -12 },
+              },
+            },
+          });
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        };
+        req.onerror = () => reject(req.error);
+      });
+    });
+
+    await openStudioHome(page);
+    await expect(page.getByTestId('studio-session-ses_v2_previa')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('studio-list-loading')).toHaveCount(0);
+
+    // Abrir la sesion existente en la base v2 compartida.
+    await page.getByTestId('studio-session-ses_v2_previa').getByTestId('studio-open').click();
+    await expect(page.getByTestId('studio-workspace')).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId('studio-title')).toHaveValue('Sesión previa en v2');
+    await expect(page.getByTestId('studio-status')).toHaveText('DETENIDO');
+
+    // Volver al catalogo y crear una sesion nueva sin quedar atrapado en "CREANDO...".
+    await page.getByTestId('studio-back').click();
+    await expect(page.getByTestId('studio-home')).toBeVisible({ timeout: 10_000 });
+    await createFreeSession(page, 'Sesión nueva sobre v2');
+    await page.getByTestId('studio-back').click();
+    await expect(page.getByTestId('studio-list')).toContainText('Sesión nueva sobre v2', { timeout: 10_000 });
+
+    await page.evaluate(() => {
+      (window as unknown as { __frozenV2Db?: IDBDatabase }).__frozenV2Db?.close();
+    });
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('con nube colgada tras compartir banda: conserva sesiones previas al compartir, las muestra de inmediato y CREAR SESIÓN no se queda en CREANDO...', async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    const fake = new FakeSupabase();
+    fake.workspaces.push({
+      user_id: USER.id,
+      workspace: workspaceWith('band_personal_01', 'Banda Compartida Estudio', ['Tema Compartido']),
+      updated_at: fake.now(),
+    });
+
+    let hangWorker = false;
+    const pendingTimers = new Set<ReturnType<typeof setTimeout>>();
+    await page.route(`${STEMS}/v1/**`, async (route: Route) => {
+      if (!hangWorker) {
+        if (route.request().method() === 'GET' && /\/studio$/.test(new URL(route.request().url()).pathname)) {
+          await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sessions: [] }) });
+          return;
+        }
+        await route.fulfill({ status: 404, contentType: 'application/json', body: JSON.stringify({ error: 'not_found' }) });
+        return;
+      }
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(() => {
+          pendingTimers.delete(t);
+          resolve();
+        }, 25_000);
+        pendingTimers.add(t);
+      });
+      await route.abort('timedout').catch(() => undefined);
+    });
+
+    await enableStudio(page);
+    await signInWithFakeCloud(page, fake);
+    await expect(page.getByTestId('band-switcher')).toContainText('Banda Compartida Estudio');
+
+    // 1. Crear una sesion ligada a "Tema Compartido" mientras la banda aun es personal (band = 'me').
+    await openStudioHome(page);
+    await page.getByTestId('studio-new-song').selectOption({ label: 'Tema Compartido' });
+    await page.getByTestId('studio-new-title').fill('Maqueta antes de compartir');
+    await page.getByTestId('studio-create').click();
+    await expect(page.getByTestId('studio-workspace')).toBeVisible();
+    await page.getByTestId('studio-back').click();
+    await expect(page.getByTestId('studio-list')).toContainText('Maqueta antes de compartir');
+
+    // 2. Compartir la banda (su clave pasa de 'me' al nuevo UUID compartido).
+    await openView(page, 'band');
+    await page.getByTestId('share-band').click();
+    await expect(page.getByTestId('sharing-panel')).toContainText('BANDA COMPARTIDA');
+    await expect.poll(() => fake.bands.length).toBe(1);
+
+    // 3. Ahora el Worker /v1/** se cuelga: Studio debe seguir mostrando la sesion previa de inmediato (< 3 s)
+    //    y permitir crear una sesion nueva sin quedarse atrapado en "CREANDO...".
+    hangWorker = true;
+    await openStudioHome(page);
+    await expect(page.getByTestId('studio-list')).toContainText('Maqueta antes de compartir', { timeout: 3_000 });
+    await expect(page.getByTestId('studio-list-loading')).toHaveCount(0);
+
+    await page.getByTestId('studio-new-title').fill('Sesión sin bloqueo de nube');
+    await page.getByTestId('studio-create').click();
+    await expect(page.getByTestId('studio-workspace')).toBeVisible({ timeout: 8_000 });
+    await expect(page.getByTestId('studio-title')).toHaveValue('Sesión sin bloqueo de nube');
+    await expect(page.getByTestId('studio-status')).toHaveText('DETENIDO');
+
+    for (const t of pendingTimers) clearTimeout(t);
+    expect(pageErrors).toEqual([]);
+  });
 });

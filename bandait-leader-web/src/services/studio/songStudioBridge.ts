@@ -23,8 +23,10 @@ import {
   STUDIO_MAX_MARKERS,
   STUDIO_MAX_SESSION_CHORD_NAME,
   STUDIO_MAX_SESSION_CHORDS,
+  STUDIO_MAX_SESSION_SECONDS,
   compareChords,
   compareMarkers,
+  isStudioId,
   newStudioId,
   roundBeat,
   sessionEndSeconds,
@@ -69,14 +71,19 @@ function sanitizeChordName(raw: string): string | null {
   return cleaned
 }
 
+function maxSessionBeats(bpm: number): number {
+  return Math.min(STUDIO_MAX_BEAT, Math.floor(secondsToBeats(STUDIO_MAX_SESSION_SECONDS, bpm) * 1e6) / 1e6)
+}
+
 /** Extrae acordes `[Acorde]` de un bloque ChordPro distribuyendolos proporcionalmente en sus compases. */
 export function extractChordsFromSection(
   chordpro: string,
   sectionStartBeat: number,
   sectionLengthBeats: number,
   beatsPerBar: number,
+  maxBeat = STUDIO_MAX_BEAT,
 ): StudioChord[] {
-  if (!chordpro.trim() || !(sectionLengthBeats > 0)) return []
+  if (!chordpro.trim() || !(sectionLengthBeats > 0) || !(maxBeat > 0)) return []
   const lines = chordpro
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -104,8 +111,10 @@ export function extractChordsFromSection(
       // Cuantizar suavemente a medios tiempos cuando el reparto cae cerca de la rejilla.
       const rawBeat = lineStart + idx * step
       const beat = roundBeat(Math.round(rawBeat * 2) / 2)
-      const lengthBeats = roundBeat(Math.max(0.5, Math.min(step, sectionStartBeat + sectionLengthBeats - beat, bpb * 4)))
-      if (beat >= 0 && beat + lengthBeats <= STUDIO_MAX_BEAT) {
+      if (beat < 0 || beat >= maxBeat) return
+      const desiredLength = Math.max(0.5, Math.min(step, sectionStartBeat + sectionLengthBeats - beat, bpb * 4))
+      const lengthBeats = roundBeat(Math.min(desiredLength, maxBeat - beat))
+      if (lengthBeats > 0 && beat + lengthBeats <= maxBeat) {
         out.push({ beat, lengthBeats, name })
       }
     })
@@ -127,6 +136,7 @@ export interface StudioSongSeed {
 export function songToStudioSeed(song: Song, idGen: (prefix: 'mk' | 'sec' | 'song') => string = newStudioId): StudioSongSeed {
   const beatsPerBar = Math.max(1, Math.min(12, Math.round(song.beatsPerBar || 4)))
   const bpm = clampBpm(song.bpm)
+  const maxBeat = maxSessionBeats(bpm)
   const starts = sectionStartBars(song.sections)
   const markers: StudioMarker[] = []
   const chords: StudioChord[] = []
@@ -134,7 +144,7 @@ export function songToStudioSeed(song: Song, idGen: (prefix: 'mk' | 'sec' | 'son
   song.sections.forEach((sec, idx) => {
     const startBar = starts[idx] ?? 1
     const beat = roundBeat((startBar - 1) * beatsPerBar)
-    if (beat <= STUDIO_MAX_BEAT && markers.length < STUDIO_MAX_MARKERS) {
+    if (beat <= maxBeat && markers.length < STUDIO_MAX_MARKERS) {
       markers.push({
         id: idGen('mk'),
         beat,
@@ -143,7 +153,7 @@ export function songToStudioSeed(song: Song, idGen: (prefix: 'mk' | 'sec' | 'son
       })
     }
     const secBeats = Math.max(1, Math.round(sec.bars || 4)) * beatsPerBar
-    for (const ch of extractChordsFromSection(sec.chordpro, beat, secBeats, beatsPerBar)) {
+    for (const ch of extractChordsFromSection(sec.chordpro, beat, secBeats, beatsPerBar, maxBeat)) {
       if (chords.length < STUDIO_MAX_SESSION_CHORDS) chords.push(ch)
     }
   })
@@ -168,7 +178,7 @@ export function applySongStructureToSession(
   const seed = songToStudioSeed(song, idGen)
   return {
     ...session,
-    songId: song.id,
+    songId: isStudioId(song.id) ? song.id : session.songId,
     bpm: seed.bpm,
     beatsPerBar: seed.beatsPerBar,
     key: seed.key,

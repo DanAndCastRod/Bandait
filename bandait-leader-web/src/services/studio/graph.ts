@@ -292,15 +292,23 @@ export function trackAudible(track: Pick<StudioTrack, 'mute' | 'solo'>, anySolo:
 const preparing = new WeakMap<BaseAudioContext, Promise<GraphCapabilities>>()
 const prepared = new WeakMap<BaseAudioContext, GraphCapabilities>()
 
+const WORKLET_LOAD_TIMEOUT_MS = 2500
+
 async function loadLimiterWorklet(ctx: BaseAudioContext): Promise<GraphCapabilities> {
+  let timer: ReturnType<typeof setTimeout> | null = null
   try {
     if (!ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') return { limiterWorklet: false }
     const { LIMITER_WORKLET_URL } = await import('./limiterModule.ts')
-    await ctx.audioWorklet.addModule(LIMITER_WORKLET_URL)
-    return { limiterWorklet: true }
+    const loaded = ctx.audioWorklet.addModule(LIMITER_WORKLET_URL).then(() => ({ limiterWorklet: true }))
+    const timeout = new Promise<GraphCapabilities>((resolve) => {
+      timer = setTimeout(() => resolve({ limiterWorklet: false }), WORKLET_LOAD_TIMEOUT_MS)
+    })
+    return await Promise.race([loaded, timeout])
   } catch {
     // Navegador sin AudioWorklet o modulo que no carga: el grafo usa el limitador de respaldo.
     return { limiterWorklet: false }
+  } finally {
+    if (timer !== null) clearTimeout(timer)
   }
 }
 
