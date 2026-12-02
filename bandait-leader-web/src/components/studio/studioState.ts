@@ -827,41 +827,83 @@ export async function renameSessionEntry(entry: SessionEntry, title: string, ban
 }
 
 export interface MovedSession {
-  /** true si la copia de la nube personal ya quedo en la nube de la banda. */
-  cloudMoved: boolean
-  /** true si solo existia en este equipo: queda en la banda pendiente de subir al abrirla. */
-  pendingUpload: boolean
+  /** 'cloud': la trasladó el Worker desde la nube personal; 'upload': se subió desde este equipo. */
+  via: 'cloud' | 'upload'
+}
+
+/** Avance de la subida desde este equipo: audios subidos de cuantos tiene la sesion. */
+export type MoveProgress = (done: number, total: number) => void
+
+/**
+ * Sube a la nube de la banda una sesion que solo esta en este equipo: primero sus audios (el
+ * Worker acepta repetir uno con el mismo tamano) y despues el documento, creando
+ * (If-None-Match: *). Si la banda ya la tiene (412), no la pisa: devuelve esa version.
+ */
+async function uploadLocalSessionToBand(sessionId: string, bandCloud: CloudTarget, onProgress?: MoveProgress): Promise<{ session: StudioSession; etag: string } | null> {
+  const stored = await studioStore.loadSession(sessionId)
+  if (!stored) throw new Error('La sesión ya no está en este equipo.')
+  const document = removeUnusedAssets(stored.session)
+  let done = 0
+  onProgress?.(0, document.assets.length)
+  for (const asset of document.assets) {
+    const file = await studioStore.getAsset(sessionId, asset.file)
+    if (!file) throw new Error(`Falta en este equipo el audio "${asset.label || asset.file}": no se puede subir la sesión.`)
+    await studioCloud.putAsset(bandCloud, sessionId, asset.file, file)
+    onProgress?.(++done, document.assets.length)
+  }
+  try {
+    return await studioCloud.putSession(bandCloud, document, { ifMatch: null })
+  } catch (err) {
+    if (err instanceof StemCloudError && (err.code === 'session_conflict' || err.status === 412)) return studioCloud.getSession(bandCloud, sessionId)
+    throw err
+  }
 }
 
 /**
  * Pasa una sesion del workspace personal ('me') a una banda compartida (STUDIO_V2.md 3.2).
  * Al compartir una banda el Hub le da un id nuevo y lo que el Estudio guardo antes queda en 'me',
- * invisible para los demas integrantes. La copia de la nube la traslada el Worker (con audios y
- * VCS) y borra la personal; la de este equipo cambia de banda. Si solo existia aqui, queda
- * marcada sin subir: el autoguardado del Estudio la sube a la banda al abrirla.
+ * invisible para los demas integrantes. Si esta en la nube personal (`entry.cloud` de una lista
+ * de 'me', o encontrada en `personalCloud`), la traslada el Worker con audios y VCS y borra la
+ * personal; si solo esta en este equipo, se sube ahora mismo. La copia local cambia de banda.
  */
-export async function movePersonalSessionToBand(entry: SessionEntry, band: string, bandCloud: CloudTarget): Promise<MovedSession> {
+export async function movePersonalSessionToBand(
+  entry: SessionEntry,
+  band: string,
+  bandCloud: CloudTarget,
+  options: { personalCloud?: CloudTarget | null; onProgress?: MoveProgress } = {},
+): Promise<MovedSession> {
   if (band === 'me' || bandCloud.band !== band) throw new Error('El destino del traslado debe ser una banda compartida.')
-  let remote: { session: StudioSession; etag: string } | null = null
-  if (entry.cloud) {
-    await studioCloud.importSessionFromPersonal(bandCloud, entry.id, true)
+  let inPersonalCloud = entry.cloud !== null
+  if (!inPersonalCloud && options.personalCloud) {
+    inPersonalCloud = (await studioCloud.getSession(options.personalCloud, entry.id).catch(() => null)) !== null
+  }
+  let remote: { session: StudioSession; etag: string } | null
+  let via: MovedSession['via'] = 'cloud'
+  if (inPersonalCloud) {
+    try {
+      await studioCloud.importSessionFromPersonal(bandCloud, entry.id, true)
+    } catch (err) {
+      // Ya estaba en la banda (otro intento, otro equipo): basta con enlazar la copia local.
+      if (!(err instanceof StemCloudError && err.code === 'session_exists')) throw err
+    }
     remote = await studioCloud.getSession(bandCloud, entry.id)
+  } else {
+    if (!entry.local) throw new Error('La sesión no está en este equipo ni en tu nube personal.')
+    via = 'upload'
+    remote = await uploadLocalSessionToBand(entry.id, bandCloud, options.onProgress)
   }
   const stored = entry.local ? await studioStore.loadSession(entry.id) : null
   if (stored) {
-    if (remote && !stored.meta.dirty) {
-      await studioStore.saveSession(remote.session, { band, etag: remote.etag, dirty: false, cloudUpdatedAt: remote.session.updatedAt })
-    } else {
-      // Con cambios sin subir se conservan; quedan sobre la version que ahora tiene la banda.
-      await studioStore.saveSession(stored.session, {
-        band,
-        etag: remote?.etag ?? null,
-        dirty: remote ? stored.meta.dirty : true,
-        cloudUpdatedAt: remote?.session.updatedAt ?? null,
-      })
-    }
+    // Recien subida desde aqui, la copia local es la misma que la de la banda: queda limpia.
+    const clean = remote !== null && (via === 'upload' || !stored.meta.dirty)
+    await studioStore.saveSession(clean && via === 'cloud' ? remote!.session : stored.session, {
+      band,
+      etag: remote?.etag ?? null,
+      dirty: clean ? false : true,
+      cloudUpdatedAt: remote?.session.updatedAt ?? null,
+    })
   }
-  return { cloudMoved: remote !== null, pendingUpload: !entry.cloud }
+  return { via }
 }
 
 // ---------------------------------------------------------------------------

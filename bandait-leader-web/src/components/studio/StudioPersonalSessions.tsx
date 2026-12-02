@@ -70,12 +70,8 @@ export const StudioPersonalSessions: React.FC<Props> = ({ band, bandName, cloud,
     setError(null)
     setNotice(null)
     try {
-      const result = await movePersonalSessionToBand(entry, band, cloud)
-      setNotice(
-        result.pendingUpload
-          ? `"${entry.title}" pasó a ${bandName}. Solo estaba en este equipo: ábrela para que se suba a la nube de la banda.`
-          : `"${entry.title}" pasó a ${bandName}: ya la ven los demás integrantes.`
-      )
+      await movePersonalSessionToBand(entry, band, cloud, { personalCloud })
+      setNotice(`"${entry.title}" pasó a ${bandName}: ya la ven los demás integrantes.`)
       onMoved(entry)
       await load()
     } catch (err) {

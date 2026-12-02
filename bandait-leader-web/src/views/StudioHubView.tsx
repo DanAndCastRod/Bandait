@@ -46,6 +46,7 @@ import {
   errorText,
   listLocalSessionEntries,
   listSessionEntries,
+  movePersonalSessionToBand,
   openSessionEntry,
   renameSessionEntry,
   StudioController,
@@ -880,6 +881,7 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
 
   const sortedSongs = useMemo(() => [...songs].sort((a, b) => a.title.localeCompare(b.title)), [songs])
   const bandSessionIds = useMemo(() => new Set((entries ?? []).map((e) => e.id)), [entries])
+  const [sharing, setSharing] = useState<{ id: string; done: number; total: number } | null>(null)
   const pickedSong = songId ? songs.find((s) => s.id === songId) : undefined
 
   const refresh = useCallback(() => {
@@ -1062,6 +1064,30 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
     }
   }
 
+  /**
+   * Sesion de una banda compartida que no esta en su nube (guardada antes de compartirla, o sin
+   * subir): la sube ahora para que la vean los demas integrantes (STUDIO_V2.md 3.2).
+   */
+  const shareEntry = async (entry: SessionEntry) => {
+    if (!cloud || busyId) return
+    setBusyId(entry.id)
+    setSharing({ id: entry.id, done: 0, total: 0 })
+    setError(null)
+    try {
+      await movePersonalSessionToBand(entry, band, cloud, {
+        personalCloud: stemCloudTarget('me'),
+        onProgress: (done, total) => setSharing({ id: entry.id, done, total }),
+      })
+      homeCollabRef.current?.broadcast({ type: 'session_catalog_changed', sessionId: entry.id, senderId: actor.userId, title: entry.title })
+      await refresh()
+    } catch (err) {
+      setError(errorText(err, 'No se pudo compartir la sesión con la banda.'))
+    } finally {
+      setSharing(null)
+      setBusyId(null)
+    }
+  }
+
   const remove = async (entry: SessionEntry, fromCloud: boolean) => {
     setDeletingId(null)
     setBusyId(entry.id)
@@ -1217,7 +1243,26 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
                                   SIN SUBIR
                                 </span>
                               )}
+                              {band !== 'me' && !entry.cloud && (
+                                <span className="stu-badge" data-tone="warn" data-testid="studio-session-private">
+                                  SOLO TÚ LA VES
+                                </span>
+                              )}
                             </span>
+                          </button>
+                        )}
+                        {renamingId !== entry.id && band !== 'me' && !entry.cloud && cloud && canCollaborateCloud && (
+                          <button
+                            type="button"
+                            className="stu-btn"
+                            data-tone="primary"
+                            disabled={busyId !== null}
+                            onClick={() => void shareEntry(entry)}
+                            title={`Subir a la nube de ${bandName} para que la vean los demás integrantes`}
+                            data-testid="studio-session-share"
+                          >
+                            <Users size={13} />
+                            {sharing?.id === entry.id ? (sharing.total > 0 ? `SUBIENDO ${sharing.done}/${sharing.total}` : 'COMPARTIENDO...') : 'COMPARTIR CON LA BANDA'}
                           </button>
                         )}
                         {renamingId !== entry.id && (
