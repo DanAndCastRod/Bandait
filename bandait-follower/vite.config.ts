@@ -20,17 +20,14 @@ export default defineConfig({
         background_color: '#000000',
         display: 'standalone',
         orientation: 'portrait',
+        // Rutas relativas: la app se sirve en /app/ (Cloudflare) y en / (lider en la LAN); con
+        // '/icon...' Android buscaba el icono en la raiz del dominio. Marca de dos barras del Hub
+        // (design-system/brand, scripts/brand-icons.mjs).
         icons: [
-          {
-            src: '/icon-192x192.png',
-            sizes: '192x192',
-            type: 'image/png'
-          },
-          {
-            src: '/icon-512x512.png',
-            sizes: '512x512',
-            type: 'image/png'
-          }
+          { src: './icon-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: './icon-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: './icon-maskable-192.png', sizes: '192x192', type: 'image/png', purpose: 'maskable' },
+          { src: './icon-maskable-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }
         ]
       },
       workbox: {

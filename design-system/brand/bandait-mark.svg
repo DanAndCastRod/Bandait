@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Bandait">
+  <!-- Marca Bandait: las dos barras del Hub (BrandMark, global.css .hub-brand-bar*):
+       acento 9x22 y tinta 9x14 alineadas abajo, 3 de separacion, radio 4; escala 256/22. -->
+  <rect width="512" height="512" rx="112" fill="#111316"/>
+  <rect x="133.8" y="128" width="104.7" height="256" rx="46.5" fill="#5CC8C2"/>
+  <rect x="273.5" y="221.1" width="104.7" height="162.9" rx="46.5" fill="#E4E7EB"/>
+</svg>
