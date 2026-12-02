@@ -1,9 +1,8 @@
 import { test, expect } from '@playwright/test';
 
 /**
- * Tests E2E para la Landing Page estatica de Bandait.
- * Se sirve via file:// ya que es HTML/CSS/JS plano.
- * La baseURL se configura en playwright.config.ts
+ * E2E de la pagina publica estatica (landing/): tablero de mosaicos con la marca y la paleta del
+ * Hub. La baseURL se configura en playwright.config.ts (proyecto `landing`).
  */
 
 test.describe('Landing Page', () => {
@@ -11,117 +10,90 @@ test.describe('Landing Page', () => {
     await page.goto(baseURL || 'file:///C:/proyectos_personales/Bandait/landing/index.html');
   });
 
-  test('carga correctamente y tiene el titulo esperado', async ({ page }) => {
+  test('titulo y h1 dicen que es Bandait', async ({ page }) => {
     await expect(page).toHaveTitle(/Bandait/);
+    const h1 = page.locator('h1');
+    await expect(h1).toHaveCount(1);
+    await expect(h1).toContainText('Bandait');
+    await expect(h1).toContainText('sincroniza a tu banda en vivo');
   });
 
-  test('muestra el hero con el texto principal', async ({ page }) => {
-    const heroHeading = page.locator('h1');
-    await expect(heroHeading).toContainText('Sincroniza tu');
-    await expect(heroHeading).toContainText('escenario');
+  test('la marca de dos barras esta en la fila superior y el favicon es el del Hub', async ({ page }) => {
+    await expect(page.locator('.tile-mark .mark')).toBeVisible();
+    await expect(page.locator('.tile-mark')).toContainText('Bandait');
+    await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', 'favicon.svg');
   });
 
-  test('tiene la seccion de Features visible', async ({ page }) => {
-    const featuresSection = page.locator('#features');
-    await expect(featuresSection).toBeVisible();
-    await expect(featuresSection.locator('h2')).toContainText('Diseñado para el escenario');
-  });
-
-  test('muestra las 4 tarjetas de features', async ({ page }) => {
-    const cards = page.locator('.feature-card');
-    await expect(cards).toHaveCount(4);
-
-    const expectedFeatures = [
-      'Sync de Relojes NTP',
-      'Setlist Inteligente',
-      'Metrónomo Visual',
-      'Multiplataforma',
+  test('cada seccion tiene su titulo y la navegacion lleva a ellas', async ({ page }) => {
+    const sections: Array<[string, string]> = [
+      ['#montaje', 'Montarlo toma un minuto'],
+      ['#tarima', 'Lo que hace en tarima'],
+      ['#prueba', 'Pruébalo aquí'],
+      ['#hub', 'El Hub de la banda'],
+      ['#acceso', 'Empieza con tu banda'],
     ];
-
-    for (const feature of expectedFeatures) {
-      await expect(page.locator('.feature-card', { hasText: feature })).toBeVisible();
+    for (const [id, title] of sections) {
+      await expect(page.locator(`${id} h2`).first()).toContainText(title);
+      await expect(page.locator(`.tile-nav a[href="${id}"]`)).toHaveCount(1);
     }
+    await expect(page.locator('#tarima .cell')).toHaveCount(6);
+    await expect(page.locator('#montaje .stage')).toHaveCount(3);
   });
 
-  test('tiene la seccion Como Funciona', async ({ page }) => {
-    const howSection = page.locator('#how-it-works');
-    await expect(howSection).toBeVisible();
-    await expect(howSection.locator('h2')).toContainText('Cómo funciona');
+  test('acceso: Hub, app de musicos, lider para Windows y manual', async ({ page }) => {
+    const access = page.locator('#download');
+    await expect(access.locator('a[href="./hub/"]')).toBeVisible();
+    await expect(access.locator('a[href="./app/"]')).toBeVisible();
+    await expect(page.locator('#downloadWindows')).toHaveAttribute('href', 'https://github.com/DanAndCastRod/Bandait/releases');
+    await expect(access.locator('a[href="./hub/?manual=1"]')).toBeVisible();
+    await expect(page.locator('.tile-action')).toHaveAttribute('href', './hub/');
   });
 
-  test('muestra el diagrama de flujo Lider-Seguidor', async ({ page }) => {
-    const flowNodes = page.locator('.flow-node');
-    await expect(flowNodes).toHaveCount(3);
-
-    const leaderNode = page.locator('.flow-node.leader');
-    await expect(leaderNode).toContainText('Líder');
-
-    const followerNodes = page.locator('.flow-node.follower');
-    await expect(followerNodes).toHaveCount(2);
+  test('el pie lleva la marca, privacidad, GitHub y los creditos de las fotos', async ({ page }) => {
+    const footer = page.locator('.footer');
+    await expect(footer.locator('a[href="https://github.com/DanAndCastRod/Bandait"]')).toBeVisible();
+    await expect(footer.locator('a[href="privacidad/"]')).toBeVisible();
+    await expect(footer.locator('.credits')).toContainText('CC BY‑SA 4.0');
   });
 
-  test('tiene la seccion de Tech Specs', async ({ page }) => {
-    const specsSection = page.locator('#specs');
-    await expect(specsSection).toBeVisible();
-
-    const specItems = page.locator('.spec-item');
-    await expect(specItems).toHaveCount(6);
+  test('tema Grafito: fondo #111316 y acento del Hub', async ({ page }) => {
+    const bg = await page.locator('body').evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(bg).toBe('rgb(17, 19, 22)');
+    const accent = await page.locator('.tile-accent').first().evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(accent).toBe('rgb(92, 200, 194)');
   });
 
-  test('tiene la seccion de Descargar con links funcionales', async ({ page }) => {
-    const downloadSection = page.locator('#download');
-    await expect(downloadSection).toBeVisible();
-
-    // Repositorio (codigo + tarjeta Android) y pagina de Releases
-    const downloadLinks = downloadSection.locator('a[href*="github.com"]');
-    await expect(downloadLinks).toHaveCount(3);
-
-    // Lanzadores web del Hub y del PWA follower
-    await expect(downloadSection.locator('a[href="./hub/"]')).toBeVisible();
-    await expect(downloadSection.locator('a[href="./app/"]').first()).toBeVisible();
-
-    // Verificar que los botones de descarga tienen IDs correctos
-    await expect(page.locator('#downloadAndroid')).toBeVisible();
-    await expect(page.locator('#downloadWindows')).toBeVisible();
-  });
-
-  test('tiene el footer con links a GitHub', async ({ page }) => {
-    const footer = page.locator('.site-footer');
-    await expect(footer).toBeVisible();
-
-    const githubLink = footer.locator('a[href="https://github.com/DanAndCastRod/Bandait"]');
-    await expect(githubLink).toBeVisible();
-  });
-
-  test('aplica el tema oscuro correctamente', async ({ page }) => {
-    const body = page.locator('body');
-    const bgColor = await body.evaluate((el) => {
-      return window.getComputedStyle(el).backgroundColor;
-    });
-    // Verificar que el fondo es oscuro (rgb(0, 0, 0) o similar)
-    expect(bgColor).toMatch(/rgb\(0,\s*0,\s*0\)|rgb\(10,\s*10,\s*14\)|#0a0a0e/);
-  });
-
-  test('el logo es visible en el header', async ({ page }) => {
-    const logo = page.locator('.logo');
-    await expect(logo).toBeVisible();
-    await expect(logo).toContainText('BAND');
-    await expect(logo).toContainText('AIT');
-  });
-
-  test('la navegacion tiene los links correctos', async ({ page }) => {
-    const navLinks = page.locator('.nav-links a');
-    await expect(navLinks).toHaveCount(6);
-
-    const expectedLinks = ['Features', 'Cómo Funciona', 'Specs', 'Descargar', 'Web Hub', 'Manual'];
-    for (const text of expectedLinks) {
-      await expect(page.locator('.nav-links a', { hasText: text })).toBeVisible();
+  test('pruebalo: el monitor cuenta los tiempos, cambia de compas y sigue sin red', async ({ page }) => {
+    const beat = page.locator('#demo-beat');
+    const seen = new Set<string>();
+    for (let i = 0; i < 12 && seen.size < 3; i++) {
+      seen.add((await beat.textContent()) ?? '');
+      await page.waitForTimeout(150);
     }
+    expect(seen.size).toBeGreaterThanOrEqual(2);
+
+    await page.locator('#ctl-meter').selectOption('3');
+    await expect(page.locator('#demo-dots i')).toHaveCount(3);
+    await page.locator('#ctl-bpm').fill('180');
+    await expect(page.locator('#demo-bpm')).toHaveText('180 BPM');
+
+    await page.locator('#ctl-wifi').check();
+    await expect(page.locator('#demo-link')).toHaveText('Sin red · sigue en tiempo');
+    await expect(page.locator('#demo-stage')).toHaveClass(/offline/);
+    const before = await beat.textContent();
+    await expect.poll(async () => beat.textContent(), { timeout: 3000 }).not.toBe(before);
+    await page.locator('#ctl-wifi').uncheck();
+    await expect(page.locator('#demo-link')).toHaveText('Realineado con el líder');
   });
 
-  test('el badge de version es visible', async ({ page }) => {
-    const badge = page.locator('.hero-badge');
-    await expect(badge).toBeVisible();
-    await expect(badge).toContainText('Stage Ready');
+  test('en el telefono el menu abre y cierra', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const toggle = page.locator('.nav-toggle');
+    await expect(toggle).toBeVisible();
+    await expect(page.locator('#nav-links')).toBeHidden();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await page.locator('#nav-links a[href="#hub"]').click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   });
 });
