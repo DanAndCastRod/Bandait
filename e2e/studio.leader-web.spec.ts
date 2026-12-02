@@ -466,6 +466,59 @@ test.describe('Web Admin Hub - Estudio Bandait', () => {
     expect(worker.sessions.has('me/ses_vieja')).toBe(false);
   });
 
+  test('banda compartida: una sesión que solo está en este equipo sale como SOLO TÚ LA VES y COMPARTIR CON LA BANDA la sube', async ({ page }) => {
+    const SHARED = '9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d';
+    const worker = new FakeStudioWorker();
+    const fake = new FakeSupabase();
+    const personal = workspaceWith('band_daniel_01', 'Banda de Daniel', ['Tema A']);
+    fake.workspaces.push({ user_id: USER.id, workspace: personal, updated_at: fake.now() });
+    // La banda compartida conserva los ids de canción de la personal (remapBandId).
+    const shared = workspaceWith(SHARED, 'Banda compartida', ['Tema A']);
+    shared.songsMap[SHARED] = personal.songsMap.band_daniel_01;
+    fake.bands.push({ id: SHARED, owner_id: USER.id, updated_at: fake.now(), content: shared });
+    fake.members.push({ band_id: SHARED, email: USER.email, role: 'Owner', name: 'Daniel Castaneda', instrument: 'Guitarra', created_at: fake.now() });
+    await worker.install(page);
+    await enableStudio(page);
+    await signInWithFakeCloud(page, fake);
+    await page.getByTestId('band-switcher').click();
+    await page.locator('.hub-popover-item').filter({ hasText: 'Banda de Daniel' }).click();
+    await expect(page.getByTestId('band-switcher')).toContainText('Banda de Daniel');
+
+    // En la banda personal: sesión de "Tema A" con un audio; queda en este equipo.
+    await openStudioHome(page);
+    await page.getByTestId('studio-new-song').selectOption({ label: 'Tema A' });
+    const stems = page.getByTestId('studio-new-stems');
+    if (await stems.count()) await stems.uncheck();
+    await page.getByTestId('studio-new-title').fill('Maqueta personal');
+    await page.getByTestId('studio-create').click();
+    await expect(page.getByTestId('studio-workspace')).toBeVisible();
+    await expect(page.getByTestId('studio-import')).toBeEnabled();
+    await importWav(page, 'Riff.wav', 1, 330);
+    await page.getByTestId('studio-back').click();
+    await expect(page.getByTestId('studio-home')).toBeVisible();
+    expect(worker.sessions.size).toBe(0);
+
+    await page.getByTestId('band-switcher').click();
+    await page.locator('.hub-popover-item').filter({ hasText: 'Banda compartida' }).click();
+    await expect(page.getByTestId('band-switcher')).toContainText('Banda compartida');
+    await openStudioHome(page);
+    const row = page.locator('[data-testid^="studio-session-ses_"]').filter({ hasText: 'Maqueta personal' });
+    await expect(row.getByTestId('studio-session-private')).toHaveText('SOLO TÚ LA VES');
+    await row.getByTestId('studio-session-share').click();
+
+    await expect(row.getByTestId('studio-session-private')).toHaveCount(0, { timeout: 20_000 });
+    await expect(row).toContainText('NUBE');
+    const [key] = [...worker.sessions.keys()];
+    expect(key.startsWith(`${SHARED}/`)).toBe(true);
+    expect(worker.sessions.get(key)!.doc.assets).toHaveLength(1);
+    const puts = worker.calls.filter((c) => c.method === 'PUT');
+    // Primero el audio y después el documento, creando sin pisar nada.
+    expect(puts).toHaveLength(2);
+    expect(puts[0].path).toMatch(new RegExp(`^/v1/bands/${SHARED}/studio/ses_[^/]+/assets/ast_[^/]+\\.wav$`));
+    expect(puts[1].path).toMatch(new RegExp(`^/v1/bands/${SHARED}/studio/ses_[^/]+/session$`));
+    expect(puts[1].ifNoneMatch).toBe('*');
+  });
+
   test('con sesión de nube: GUARDAR sube el audio y después el documento al Worker simulado', async ({ page }) => {
     const worker = new FakeStudioWorker();
     const fake = new FakeSupabase();
