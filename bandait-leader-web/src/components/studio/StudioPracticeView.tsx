@@ -2,10 +2,31 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { Repeat } from 'lucide-react'
 import type { Song } from '../../types/hub'
 import { sessionEndSeconds } from '../../services/studio/session'
-import { lineAt, practiceBarCount, practiceBars, practiceLines } from '../../services/studio/practice'
+import { chordsForDiagram, lineAt, practiceBarCount, practiceBars, practiceLines } from '../../services/studio/practice'
+import { guitarShape, parseChordDefines } from '../../services/chordShapes'
+import { GuitarDiagram, KeyboardDiagram } from './ChordDiagram'
 import { useStudio, type StudioController } from './studioState'
 
 export type StudioPracticeMode = 'lyrics' | 'bars'
+
+type ChordInstrument = 'guitar' | 'keys'
+const CHORD_INSTRUMENT_KEY = 'bandait_studio_chord_instrument'
+
+function readChordInstrument(): ChordInstrument {
+  try {
+    return localStorage.getItem(CHORD_INSTRUMENT_KEY) === 'keys' ? 'keys' : 'guitar'
+  } catch {
+    return 'guitar'
+  }
+}
+
+function writeChordInstrument(value: ChordInstrument): void {
+  try {
+    localStorage.setItem(CHORD_INSTRUMENT_KEY, value)
+  } catch {
+    // Sin almacenamiento: dura lo que la pestana.
+  }
+}
 
 interface Props {
   controller: StudioController
@@ -60,6 +81,14 @@ export const StudioPracticeView: React.FC<Props> = ({ controller, mode, song }) 
   const beatInBar = beat % session.beatsPerBar
   const loop = snap.engine.loop
   const activeRef = useRef<HTMLElement | null>(null)
+  // Diagramas: la digitacion que la cancion define ({define} de ChordPro) manda sobre la calculada.
+  const defines = useMemo(() => parseChordDefines((song?.sections ?? []).map((s) => s.chordpro ?? '').join('\n')), [song])
+  const diagram = chordsForDiagram({ chords, beat, lines, lineIndex: currentLine })
+  const [instrument, setInstrument] = useState<ChordInstrument>(readChordInstrument)
+  const pickInstrument = (next: ChordInstrument) => {
+    setInstrument(next)
+    writeChordInstrument(next)
+  }
 
   // Seguir la reproduccion: la linea o el compas actual queda a la vista sin saltos bruscos.
   const activeKey = mode === 'lyrics' ? currentLine : currentBar
@@ -118,6 +147,35 @@ export const StudioPracticeView: React.FC<Props> = ({ controller, mode, song }) 
     return (
       <section className="stu-practice" data-mode="lyrics" data-testid="studio-practice-lyrics" style={{ ['--stu-lyric-scale' as string]: String(size) }}>
         {head}
+        <div className="stu-lyrics-wrap">
+        <aside className="stu-chord-panel" aria-label="Acorde actual y siguiente" data-testid="studio-chord-panel">
+          <div className="stu-seg" role="group" aria-label="Instrumento de los diagramas">
+            <button type="button" className="stu-btn" data-size="small" data-on={instrument === 'guitar'} aria-pressed={instrument === 'guitar'} onClick={() => pickInstrument('guitar')} data-testid="studio-chord-guitar">
+              GUITARRA
+            </button>
+            <button type="button" className="stu-btn" data-size="small" data-on={instrument === 'keys'} aria-pressed={instrument === 'keys'} onClick={() => pickInstrument('keys')} data-testid="studio-chord-keys">
+              TECLADO
+            </button>
+          </div>
+          {diagram.now ? (
+            <>
+              <div className="stu-chord-card" data-now="true" data-testid="studio-chord-now">
+                <span className="stu-chord-card-label">Ahora</span>
+                <span className="stu-chord-card-name">{diagram.now}</span>
+                {instrument === 'guitar' ? <GuitarDiagram name={diagram.now} shape={guitarShape(diagram.now, defines)} /> : <KeyboardDiagram name={diagram.now} />}
+              </div>
+              {diagram.next && (
+                <div className="stu-chord-card" data-testid="studio-chord-next">
+                  <span className="stu-chord-card-label">Sigue</span>
+                  <span className="stu-chord-card-name">{diagram.next}</span>
+                  {instrument === 'guitar' ? <GuitarDiagram name={diagram.next} shape={guitarShape(diagram.next, defines)} size={104} /> : <KeyboardDiagram name={diagram.next} size={160} />}
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="stu-help">Sin acorde en este punto.</p>
+          )}
+        </aside>
         <ol className="stu-lyrics">
           {lines.map((line, index) => {
             const state = index === currentLine ? 'now' : index < currentLine ? 'past' : 'next'
@@ -164,6 +222,7 @@ export const StudioPracticeView: React.FC<Props> = ({ controller, mode, song }) 
             )
           })}
         </ol>
+        </div>
       </section>
     )
   }
