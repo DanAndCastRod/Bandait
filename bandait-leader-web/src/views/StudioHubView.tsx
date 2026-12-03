@@ -6,6 +6,7 @@ import {
   CloudUpload,
   Command,
   GitBranch,
+  HeadphoneOff,
   Headphones,
   Keyboard,
   Maximize2,
@@ -25,6 +26,8 @@ import {
   X,
 } from 'lucide-react'
 import { useHub } from '../context/hubContextCore'
+import { currentMember, memberStemRole, memberStemRoleLabel } from '../services/memberRoles'
+import { tracksForPart } from '../services/bandConnections'
 import { useFocusMode } from '../context/focusModeContext'
 import { useStudioTouchUi } from '../hooks/useStudioTouchUi'
 import { StudioPracticeView } from '../components/studio/StudioPracticeView'
@@ -169,6 +172,33 @@ const StudioWorkspace: React.FC<WorkspaceProps> = ({ controller, songs, playlist
   const focusMode = useFocusMode()
   const snap = useStudio(controller)
   const { session, save, recording } = snap
+  // "Sin mi parte": la parte del integrante actual (por su instrumento) suena en silencio en este
+  // navegador para practicar encima. Es escucha local (controller.setListenWithout): no toca la
+  // sesion compartida, ni su historial, ni el guardado.
+  const { members: bandMembers, user: hubUser } = useHub()
+  const me = currentMember(bandMembers, hubUser)
+  const myPart = memberStemRole(me)
+  const myPartTracks = tracksForPart(session.tracks, myPart)
+  const listenOn = snap.listenWithout !== null
+  const listenBlock = !me
+    ? 'No apareces en la lista de integrantes de esta banda: no se sabe cuál es tu parte.'
+    : !myPart
+      ? `Tu instrumento ("${me.instrument}") no corresponde a una parte. Elígela en Banda > Integrantes.`
+      : myPartTracks.length === 0
+        ? `Esta sesión no tiene pistas con el rol ${memberStemRoleLabel(myPart)}.`
+        : null
+  const listenTitle = listenOn
+    ? `Sin mi parte: ${myPartTracks.length} pista(s) de ${myPart ? memberStemRoleLabel(myPart) : 'tu parte'} en silencio solo en este equipo. Toca para oírlas otra vez.`
+    : (listenBlock ?? `Silenciar tus pistas (${memberStemRoleLabel(myPart ?? 'vocals')}) para tocar o cantar encima. No cambia la sesión de la banda.`)
+  const toggleListen = useCallback(() => {
+    if (snap.listenWithout !== null) controller.setListenWithout(null)
+    else if (listenBlock) controller.notify('info', listenBlock)
+    else if (myPart) controller.setListenWithout(myPart)
+  }, [controller, snap.listenWithout, listenBlock, myPart])
+  // Si cambia la parte del integrante con el interruptor encendido, se sigue a la nueva.
+  useEffect(() => {
+    if (snap.listenWithout !== null && snap.listenWithout !== myPart) controller.setListenWithout(myPart)
+  }, [controller, snap.listenWithout, myPart])
   const mobile = useMobileScreen()
   // Tablet con el dedo (o forzado en AJUSTES): controles grandes, transporte abajo y gestos.
   const touchUi = useStudioTouchUi()
@@ -486,6 +516,22 @@ const StudioWorkspace: React.FC<WorkspaceProps> = ({ controller, songs, playlist
             {activePeers.length === 1 ? activePeers[0].name.slice(0, 14) : `${activePeers.length} EN LÍNEA`}
           </span>
         )}
+        <button
+          type="button"
+          className="stu-btn stu-listen-btn"
+          data-size="small"
+          data-on={listenOn}
+          data-blocked={!listenOn && listenBlock !== null ? 'true' : undefined}
+          aria-pressed={listenOn}
+          aria-disabled={!listenOn && listenBlock !== null}
+          aria-label={listenOn ? 'Sin mi parte: activado' : 'Sin mi parte'}
+          onClick={toggleListen}
+          title={listenTitle}
+          data-testid="studio-without-me"
+        >
+          <HeadphoneOff size={12} aria-hidden />
+          <span className="stu-listen-label">SIN MI PARTE</span>
+        </button>
         <span className="stu-bar-spacer" />
         {(snap.abState !== null || snap.vcs.index.commits.length > 0) && (
           <button

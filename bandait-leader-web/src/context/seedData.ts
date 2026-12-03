@@ -204,6 +204,8 @@ const DEMO_EQUIPMENT: Record<string, EquipmentItem[]> = {
       assignedTo: 'Alejandro Vélez (FOH)',
       channelRouting: 'Salidas 1-2 PA Principal (XLR) / Salida 3 In-Ear Baterista',
       notes: 'Driver ASIO a 48kHz / 64 samples (latencia 1.4ms).',
+      memberId: 'mem_03',
+      output: 'pa',
     },
     {
       id: 'eq_02',
@@ -215,6 +217,8 @@ const DEMO_EQUIPMENT: Record<string, EquipmentItem[]> = {
       channelRouting: 'Aux 1 (Mezcla Director)',
       rfFrequency: '518.200 MHz (Grupo 1 / Canal 1)',
       notes: 'Frecuencia coordinada. Sin interferencia en tarima.',
+      memberId: 'mem_01',
+      output: 'aux',
     },
     {
       id: 'eq_03',
@@ -226,6 +230,8 @@ const DEMO_EQUIPMENT: Record<string, EquipmentItem[]> = {
       channelRouting: 'Aux 2 (Mono Mix)',
       rfFrequency: '542.400 MHz (Grupo 2 / Canal 1)',
       notes: 'Limiter interno activado.',
+      memberId: 'mem_04',
+      output: 'aux',
     },
     {
       id: 'eq_04',
@@ -236,6 +242,8 @@ const DEMO_EQUIPMENT: Record<string, EquipmentItem[]> = {
       assignedTo: 'Mateo Gómez (Batería)',
       channelRouting: 'Salida Física Ch 3 de la Interfaz FOH',
       notes: 'Conexión cableada directa obligatoria (latencia < 1.5ms garantizada).',
+      memberId: 'mem_02',
+      output: 'click',
     },
   ],
 }
@@ -362,6 +370,7 @@ function personalSeed(user: UserProfile) {
           assignedTo: `${user.name} (FOH)`,
           channelRouting: 'Ch 1-2 PA Master (XLR) / Ch 3 In-Ear Baterista',
           notes: 'Driver ASIO a 48kHz. Conexión directa por cable Neutrik a baterista.',
+          output: 'pa',
         },
         {
           id: `eq_${cleanId}_02`,
@@ -372,6 +381,7 @@ function personalSeed(user: UserProfile) {
           assignedTo: 'Batería',
           channelRouting: 'Salida 3 de interfaz a audífonos baterista',
           notes: 'Conexión cableada obligatoria: latencia cero y cero desconexión.',
+          output: 'click',
         },
       ],
     },

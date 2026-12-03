@@ -3641,3 +3641,26 @@
     transition: none;
   }
 }
+
+/* "Sin mi parte" (escucha local): interruptor de la cabecera y canales silenciados en la consola.
+   Bloqueado = sin parte reconocida o sin pistas de esa parte; sigue siendo pulsable para explicar
+   el motivo (un boton deshabilitado no muestra su title en todos los navegadores). */
+.stu-listen-btn[data-blocked='true'] {
+  opacity: 0.5;
+}
+.stu-listen-btn[data-blocked='true']:hover {
+  opacity: 0.65;
+}
+.stu-strip[data-listen-muted='true'] .stu-strip-name {
+  opacity: 0.55;
+}
+@media (max-width: 767px) {
+  .stu-listen-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}

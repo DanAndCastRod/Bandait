@@ -29,6 +29,7 @@
 import { useSyncExternalStore } from 'react'
 import { StemCloudError, type CloudTarget } from '../../services/stemCloud'
 import { stemBaseName, stemExtension, type StemRole } from '../../services/stemNames'
+import { withListenMutes } from '../../services/bandConnections'
 import { loadStemSong } from '../../services/stemStore'
 import type { SectionSpan } from '../../services/stemTiming'
 import { encodeWav24, parseWavHeader } from '../../services/wav'
@@ -406,6 +407,12 @@ export interface StudioSnapshot {
   dspBusy: 'master' | 'analysis' | null
   /** Ultima medicion del master sobre el render (LUFS, pico real, LRA, PLR) y la version medida. */
   masterLoudness: (LoudnessSummary & { version: number }) | null
+  /**
+   * "Sin mi parte": rol de stem que suena en silencio en ESTE navegador para practicar encima
+   * (la parte del integrante actual), o null. Capa de escucha local: no cambia `session`, no
+   * entra al historial ni se guarda; solo cambia lo que recibe el motor (withListenMutes).
+   */
+  listenWithout: StemRole | null
 }
 
 /** Lo que recibe cada panel del Estudio (los de la parte 2 incluidos). */
@@ -1100,6 +1107,7 @@ export class StudioController {
       lastUnmaskResult: null,
       dspBusy: null,
       masterLoudness: null,
+      listenWithout: null,
     }
   }
 
@@ -1170,7 +1178,7 @@ export class StudioController {
     })
     void this.initVcs()
     try {
-      await this.engine.load(this.snap.session, this.resolveAudio, (progress) => this.emit({ loading: progress }))
+      await this.engine.load(this.heard(this.snap.session), this.resolveAudio, (progress) => this.emit({ loading: progress }))
     } catch (err) {
       this.fail(err, 'No se pudo preparar el audio de la sesión.')
     }
@@ -1349,9 +1357,25 @@ export class StudioController {
     }
   }
 
+  /** Lo que debe sonar: la sesion con la capa de escucha local ("Sin mi parte") encima. */
+  private heard(session: StudioSession): StudioSession {
+    return withListenMutes(session, this.snap.listenWithout)
+  }
+
+  /**
+   * "Sin mi parte": silencia en el motor las pistas de ese rol (null = todo como estaba). No toca
+   * la sesion, el historial ni el guardado: es la escucha de este navegador, no un cambio de la
+   * sesion compartida de la banda.
+   */
+  setListenWithout(role: StemRole | null): void {
+    if (role === this.snap.listenWithout) return
+    this.emit({ listenWithout: role })
+    this.syncEngine(this.snap.session)
+  }
+
   private syncEngine(session: StudioSession): void {
     void this.engine
-      .updateSession(session)
+      .updateSession(this.heard(session))
       .then(() => this.ensurePeaks())
       .catch((err: unknown) => this.fail(err))
   }
@@ -3788,7 +3812,7 @@ export class StudioController {
         ...this.historyPatch(),
         save: { local: 'saved', dirty: false, etag: remote.etag, cloud: 'idle', cloudDetail: null, uploading: null },
       })
-      await this.engine.load(remote.session, this.resolveAudio, (progress) => this.emit({ loading: progress }))
+      await this.engine.load(this.heard(remote.session), this.resolveAudio, (progress) => this.emit({ loading: progress }))
       this.emit({ loading: null })
       void this.ensurePeaks()
       void this.refreshOrphans()

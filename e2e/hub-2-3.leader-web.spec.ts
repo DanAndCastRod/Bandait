@@ -46,7 +46,7 @@ async function horizontalOverflow(page: Page): Promise<number> {
 }
 
 test.describe('Web Admin Hub 2.3 - navegacion', () => {
-  test('escritorio: rail con las 6 vistas de Web 3.0 en orden, CTA de audio, plegable y AJUSTES agrupa voz, equipos y apariencia', async ({ page }) => {
+  test('escritorio: rail con las 6 vistas de Web 3.0 en orden, CTA de audio, plegable; BANDA agrupa integrantes, equipo y voz; AJUSTES, estudio y apariencia', async ({ page }) => {
     await enterDemo(page);
     const nav = page.getByRole('navigation', { name: 'Vistas del hub' });
     await expect(nav.getByRole('button')).toHaveText(RAIL_VIEWS);
@@ -75,14 +75,20 @@ test.describe('Web Admin Hub 2.3 - navegacion', () => {
     await page.getByTestId('rail-toggle').click();
     await expect(page.getByTestId('rail-toggle')).toHaveAttribute('aria-expanded', 'true');
 
+    await openView(page, 'band');
+    await expect(page.getByRole('heading', { name: 'Banda', exact: true })).toBeVisible();
+    await expect(page.getByRole('tab')).toHaveText(['INTEGRANTES', 'EQUIPO Y RIDER', 'VOZ Y CONTEOS']);
+    await page.getByTestId('band-section-equipment').click();
+    await expect(page.getByTestId('band-section-equipment')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('equipment-card').first()).toBeVisible();
+    await page.getByTestId('band-section-voice').click();
+    await expect(page.getByTestId('voice-note')).toBeVisible();
+
     await openView(page, 'settings');
     await expect(page.getByTestId('tab-settings')).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('heading', { name: 'Ajustes', exact: true })).toBeVisible();
     // ESTUDIO solo aparece con el interruptor del Estudio (encendido en esta compilacion de pruebas).
-    await expect(page.getByRole('tab')).toHaveText(['VOZ Y CONTEOS', 'EQUIPAMIENTO', 'ESTUDIO', 'APARIENCIA']);
-    await expect(page.getByRole('heading', { name: 'Voz y Conteos' })).toBeVisible();
-    await page.getByRole('tab', { name: 'EQUIPAMIENTO' }).click();
-    await expect(page.getByRole('tab', { name: 'EQUIPAMIENTO' })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByRole('heading', { name: 'Rider Técnico & Ruteo de Equipos' })).toBeVisible();
+    await expect(page.getByRole('tab')).toHaveText(['ESTUDIO', 'APARIENCIA']);
   });
 
   test('movil 390 px: barra de 4 pildoras y hoja "Más" con el resto, sin scroll horizontal', async ({ page }) => {
@@ -109,8 +115,12 @@ test.describe('Web Admin Hub 2.3 - navegacion', () => {
     await expect(page.getByTestId('tab-more')).toHaveAttribute('aria-current', 'page');
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
 
+    await page.getByTestId('band-section-voice').click();
+    await expect(page.getByTestId('voice-routing')).toBeVisible();
+    expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
+
     await openView(page, 'settings');
-    await expect(page.getByRole('heading', { name: 'Voz y Conteos' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Ajustes', exact: true })).toBeVisible();
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
 
     await page.getByTestId('tab-more').click();
@@ -120,24 +130,36 @@ test.describe('Web Admin Hub 2.3 - navegacion', () => {
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
   });
 
-  test('AJUSTES > EQUIPAMIENTO: editar un equipo conserva su id y se guarda', async ({ page }) => {
+  test('BANDA > EQUIPO Y RIDER: editar un equipo conserva su id, asigna integrante y salida, y se guarda', async ({ page }) => {
     await enterDemo(page);
-    await openView(page, 'settings');
-    await page.getByRole('tab', { name: 'EQUIPAMIENTO' }).click();
+    await openView(page, 'band');
+    await page.getByTestId('band-section-equipment').click();
     const card = page.getByTestId('equipment-card').filter({ hasText: 'Interfaz ASIO FOH Master' });
     await card.getByRole('button', { name: 'Editar Interfaz ASIO FOH Master' }).click();
     const editor = page.getByTestId('equipment-editor');
     await expect(editor.getByLabel('NOMBRE DEL EQUIPO')).toHaveValue('Interfaz ASIO FOH Master');
     await editor.getByLabel('NOMBRE DEL EQUIPO').fill('Interfaz FOH Principal');
     await editor.getByLabel('FRECUENCIA RF (SI APLICA)').fill('600.000 MHz');
+    await editor.getByLabel('INTEGRANTE', { exact: true }).selectOption('mem_01');
+    await editor.getByLabel('SALIDA DEL LÍDER', { exact: true }).selectOption('aux');
     await editor.getByTestId('equipment-save').click();
-    await expect(page.getByTestId('equipment-card').filter({ hasText: 'Interfaz FOH Principal' })).toContainText('600.000 MHz');
+    const edited = page.getByTestId('equipment-card').filter({ hasText: 'Interfaz FOH Principal' });
+    await expect(edited).toContainText('600.000 MHz');
+    await expect(edited.getByTestId('equipment-assignee')).toHaveText('Carlos Mendoza');
+    await expect(edited.getByTestId('equipment-output')).toHaveText('Auxiliar / monitor');
     await expect(page.getByTestId('equipment-card')).toHaveCount(4);
     const stored = await page.evaluate(() => {
       const key = Object.keys(localStorage).find((k) => k.startsWith('bandait_workspace_'));
       return key ? JSON.parse(localStorage.getItem(key) as string).equipmentMap.band_01 : null;
     });
-    expect(stored.find((e: any) => e.id === 'eq_01')).toMatchObject({ name: 'Interfaz FOH Principal', rfFrequency: '600.000 MHz', bandId: 'band_01' });
+    expect(stored.find((e: any) => e.id === 'eq_01')).toMatchObject({
+      name: 'Interfaz FOH Principal',
+      rfFrequency: '600.000 MHz',
+      bandId: 'band_01',
+      memberId: 'mem_01',
+      output: 'aux',
+      assignedTo: 'Carlos Mendoza',
+    });
   });
 });
 

@@ -33,8 +33,10 @@ import {
   signOutSupabase,
   subscribeSharedBands,
   toBandCloudRow,
+  updateBandMemberInstrument,
   updateBandMemberRole,
 } from '../services/supabaseClient'
+import { remapEquipmentMembers } from '../services/bandConnections'
 import {
   WorkspaceSyncEngine,
   parseBackups,
@@ -958,6 +960,46 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return check
   }
 
+  const memberEditBlockReason: string | null = !activeBand
+    ? 'Sin banda activa.'
+    : sharedFlags.has(activeBand.id)
+      ? activeBandRole === 'Owner'
+        ? null
+        : 'Solo un Owner de la banda cambia la parte de los integrantes.'
+      : null
+
+  /**
+   * Cambia el instrumento (y con el la parte reconocida, memberRoles.ts). En compartidas se
+   * refleja de inmediato y se revierte si la nube lo rechaza, igual que el rol.
+   */
+  const updateMemberInstrument = (memberId: string, instrument: string): HubActionResult => {
+    if (!activeBand) return { ok: false, message: 'Sin banda activa.' }
+    if (memberEditBlockReason) return { ok: false, message: memberEditBlockReason }
+    const text = instrument.trim().slice(0, 120)
+    if (!text) return { ok: false, message: 'Escribe el instrumento o la función.' }
+    const bandId = activeBand.id
+    const target = members.find((m) => m.id === memberId)
+    if (!target) return { ok: false, message: 'Integrante no encontrado.' }
+    if (sharedFlags.has(bandId)) {
+      const client = getSupabaseClient()
+      if (!client) return { ok: false, message: 'Sin conexión con la nube.' }
+      setSharedMembers(bandId, (list) => list.map((m) => (m.id === memberId ? { ...m, instrument: text } : m)))
+      void updateBandMemberInstrument(client, bandId, target.email, text).then((res) => {
+        if (!res.ok) setAuthNotice(`No se cambió la parte de ${target.name}: ${res.error.message}`)
+        void refreshShared()
+      })
+      return { ok: true, message: `${target.name}: ${text}.`, bandId }
+    }
+    setWorkspace((prev) => ({
+      ...prev,
+      membersMap: {
+        ...prev.membersMap,
+        [bandId]: (prev.membersMap[bandId] || []).map((m) => (m.id === memberId ? { ...m, instrument: text } : m)),
+      },
+    }))
+    return { ok: true, message: `${target.name}: ${text}.`, bandId }
+  }
+
   const inviteMember = async (name: string, email: string, role: MemberRole, instrument: string): Promise<HubActionResult> => {
     if (!activeBand) return { ok: false, message: 'Sin banda activa.' }
     const bandId = activeBand.id
@@ -1061,6 +1103,8 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const newId = uuidv4()
     const content = remapBandId(slice, fromId, newId)
     content.bands = content.bands.map((b) => ({ ...b, ownerId: cloudUserId }))
+    // Los integrantes pasan a la tabla de la nube con id `mem_<correo>`: el equipo los sigue.
+    content.equipmentMap = { [newId]: remapEquipmentMembers(content.equipmentMap[newId] ?? [], ws.membersMap[fromId] ?? []) }
     const created = await createSharedBand(client, newId, content, nowIso())
     if (!created.ok) return { ok: false, message: `No se pudo compartir: ${created.error.message}` }
     const invites = invitesFromMembers(ws.membersMap[fromId] ?? [], sessionEmail)
@@ -1670,6 +1714,8 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     createBand,
     roleEditBlockReason,
     updateMemberRole,
+    memberEditBlockReason,
+    updateMemberInstrument,
     inviteMember,
     removeMember,
     leaveActiveBand,
