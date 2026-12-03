@@ -1,0 +1,624 @@
+/*
+ * Ficha de la cancion y panel de stems (Canciones y Stems). Estilo Grafito del Hub: superficies
+ * tonales sin linea, solo tokens --b-* (global.css), asi sigue el tema y el acento. Las
+ * transiciones solo tocan transform, opacity y colores. En tactil todo control mide >= 44 px.
+ */
+
+.sd {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  animation: sd-enter 220ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes sd-enter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.sd-back {
+  align-self: flex-start;
+}
+
+/* ---- cabecera ---- */
+.sd-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  border-radius: var(--b-radius-card);
+  background: var(--b-surface);
+  min-width: 0;
+}
+.sd-hero-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.sd-eyebrow {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--b-muted);
+  letter-spacing: 0.04em;
+}
+.sd-title {
+  margin: 0;
+  font-size: clamp(22px, 3.4vw, 30px);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--b-text);
+  overflow-wrap: anywhere;
+}
+.sd-artist {
+  font-size: 14px;
+  color: var(--b-muted);
+  overflow-wrap: anywhere;
+}
+.sd-facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 8px;
+}
+.sd-fact {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border-radius: var(--b-radius-field);
+  background: var(--b-card);
+  min-width: 0;
+}
+.sd-fact dt {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--b-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.sd-fact dd {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--b-text);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.sd-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.sd-actions-end {
+  justify-content: flex-end;
+}
+
+/* ---- rejilla ---- */
+.sd-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 340px);
+  gap: 16px;
+  align-items: start;
+}
+.sd-col {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.sd-anchor {
+  scroll-margin-top: 72px;
+  min-width: 0;
+}
+
+/* ---- tarjetas ---- */
+.sd-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: var(--b-radius-card);
+  background: var(--b-surface);
+  min-width: 0;
+}
+.sd-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+.sd-card-title {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 650;
+  color: var(--b-text);
+}
+.sd-card-title svg {
+  color: var(--b-accent);
+}
+.sd-card-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--b-muted);
+}
+.sd-note {
+  margin: 0;
+  font-size: 12px;
+  color: var(--b-muted);
+  line-height: 1.5;
+}
+.sd-warn {
+  color: var(--b-warning-text);
+}
+.sd-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--b-success-text);
+}
+.sd-empty {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--b-warning-text);
+  line-height: 1.5;
+}
+
+/* ---- estructura ---- */
+.sd-sections {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sd-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.sd-section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sd-section-label {
+  font-weight: 650;
+  font-size: 13px;
+  color: var(--b-text);
+}
+.sd-section-bars {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--b-muted);
+}
+
+/* ---- stems de la cancion ---- */
+.sd-stem-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sd-stem-row {
+  display: grid;
+  grid-template-columns: minmax(120px, auto) minmax(0, 1fr) minmax(0, 1.2fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: var(--b-radius-field);
+  background: var(--b-card);
+  font-size: 12px;
+  min-width: 0;
+}
+.sd-stem-role {
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: var(--b-radius-field);
+  background: var(--b-input);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--b-accent);
+  min-width: 0;
+}
+.sd-stem-role:focus-visible {
+  outline: 2px solid var(--b-accent);
+  outline-offset: 2px;
+}
+.sd-stem-confirm {
+  display: inline-flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.sd-stem-name {
+  color: var(--b-text);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.sd-stem-file {
+  color: var(--b-muted);
+  overflow-wrap: anywhere;
+}
+.sd-stem-size {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--b-muted);
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* ---- diagramas de acordes (mismas clases que el Estudio, con tokens del Hub) ---- */
+.sd-toggle {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--b-radius-control);
+  background: var(--b-card);
+}
+.sd-toggle button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--b-radius-control);
+  background: transparent;
+  color: var(--b-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 160ms ease-out, color 160ms ease-out, transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.sd-toggle button:hover {
+  color: var(--b-text);
+}
+.sd-toggle button:active {
+  transform: scale(0.97);
+}
+.sd-toggle button[aria-pressed='true'] {
+  background: var(--b-elevated);
+  color: var(--b-text);
+}
+.sd-toggle button:focus-visible {
+  outline: 2px solid var(--b-accent);
+  outline-offset: 2px;
+}
+.sd-chords {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 8px;
+}
+.sd-chord {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px;
+  border-radius: var(--b-radius-field);
+  background: var(--b-card);
+  color: var(--b-text);
+  min-width: 0;
+}
+.sd-chord-name {
+  align-self: flex-start;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 700;
+}
+.sd .stu-chord-line {
+  stroke: currentColor;
+  stroke-width: 1.2;
+  opacity: 0.55;
+}
+.sd .stu-chord-nut,
+.sd .stu-chord-dot {
+  fill: currentColor;
+}
+.sd .stu-chord-mark,
+.sd .stu-chord-base {
+  fill: currentColor;
+  font-family: var(--font-ui);
+  font-size: 9px;
+  font-weight: 600;
+}
+.sd .stu-chord-none {
+  font-size: 12px;
+  color: var(--b-muted);
+  padding: 12px 0;
+  text-align: center;
+}
+.sd .stu-key-white {
+  fill: transparent;
+  stroke: currentColor;
+  stroke-opacity: 0.55;
+  stroke-width: 1;
+}
+.sd .stu-key-black {
+  fill: currentColor;
+}
+.sd .stu-key-on {
+  fill: var(--b-cobalt);
+}
+.sd .stu-key-root {
+  fill: var(--b-accent);
+}
+
+/* ---- listas (sesiones, setlists, selector de setlist) ---- */
+.sd-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sd-list-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border-radius: var(--b-radius-field);
+  background: var(--b-card);
+  min-width: 0;
+}
+.sd-list-button {
+  width: 100%;
+  min-height: 44px;
+  border: 0;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  transition: background-color 160ms ease-out, transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.sd-list-button:hover:not(:disabled) {
+  background: var(--b-hover);
+}
+.sd-list-button:active:not(:disabled) {
+  transform: scale(0.99);
+}
+.sd-list-button:focus-visible {
+  outline: 2px solid var(--b-accent);
+  outline-offset: 2px;
+}
+.sd-list-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.sd-list-main {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--b-text);
+  overflow-wrap: anywhere;
+}
+.sd-list-sub {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--b-muted);
+}
+.sd-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+/* ---- boton VER FICHA de las tarjetas de la libreria ---- */
+.sd-card-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: var(--b-radius-control);
+  background: color-mix(in srgb, var(--b-accent) 16%, transparent);
+  color: var(--b-text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 160ms ease-out, transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.sd-card-btn:hover {
+  background: color-mix(in srgb, var(--b-accent) 28%, transparent);
+}
+.sd-card-btn:active {
+  transform: scale(0.97);
+}
+.sd-card-btn:focus-visible {
+  outline: 2px solid var(--b-accent);
+  outline-offset: 2px;
+}
+.sd-card-btn svg {
+  color: var(--b-accent);
+}
+@media (pointer: coarse) {
+  .sd-card-btn {
+    min-height: 44px;
+  }
+}
+
+/* ---- panel de stems de todas las canciones ---- */
+.sp-upload {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.sp-upload-field {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.sp-table {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sp-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  border-radius: var(--b-radius-field);
+  background: var(--b-card);
+  min-width: 0;
+}
+.sp-row[data-local='0'] .sp-local {
+  color: var(--b-disabled);
+}
+.sp-head {
+  background: transparent;
+  padding-top: 0;
+  padding-bottom: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--b-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.sp-song {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+.sp-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--b-text);
+  overflow-wrap: anywhere;
+}
+.sp-artist {
+  font-size: 11px;
+  color: var(--b-muted);
+  overflow-wrap: anywhere;
+}
+.sp-local,
+.sp-cloud {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--b-text);
+  min-width: 0;
+}
+.sp-cloud[data-tone='ok'] {
+  color: var(--b-success-text);
+}
+.sp-cloud[data-tone='warn'] {
+  color: var(--b-warning-text);
+}
+.sp-cloud[data-tone='muted'] {
+  color: var(--b-muted);
+}
+.sp-row-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.sp-label {
+  display: none;
+}
+
+/* ---- telefono y tablet ---- */
+@media (max-width: 960px) {
+  .sd-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 640px) {
+  .sd-hero {
+    padding: 16px;
+  }
+  .sd-actions > .ga-pill {
+    flex: 1 1 calc(50% - 8px);
+  }
+  .sd-actions > .sd-primary {
+    flex-basis: 100%;
+  }
+  .sd-stem-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .sd-stem-file,
+  .sd-stem-name {
+    grid-column: 1 / -1;
+  }
+  .sp-head {
+    display: none;
+  }
+  .sp-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .sp-label {
+    display: inline;
+    color: var(--b-muted);
+  }
+  .sp-row-actions {
+    justify-content: flex-start;
+  }
+  .sp-row-actions > .ga-pill {
+    flex: 1 1 auto;
+  }
+}
+@media (pointer: coarse), (max-width: 640px) {
+  .sd .ga-pill,
+  .sp .ga-pill,
+  .sd-modal .ga-pill,
+  .sd-toggle button {
+    min-height: 44px;
+    height: auto;
+  }
+  .sd-stem-row {
+    min-height: 44px;
+  }
+  .sd-stem-role {
+    min-height: 44px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sd {
+    animation: none;
+  }
+  .sd-toggle button,
+  .sd-list-button {
+    transition: none;
+  }
+}

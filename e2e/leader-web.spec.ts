@@ -146,7 +146,7 @@ test.describe('Web Admin Hub - workspace (MODO DEMO)', () => {
     await expect(page.getByRole('heading', { name: 'Ensayo' })).toBeVisible();
 
     await openView(page, 'tracks');
-    await expect(page.getByRole('heading', { name: 'Estudio de Stems' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Stems de la banda' })).toBeVisible();
 
     await openView(page, 'band');
     await expect(page.getByRole('heading', { name: 'Integrantes & Matriz de Roles' })).toBeVisible();

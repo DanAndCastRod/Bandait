@@ -35,14 +35,16 @@ async function rehearseMedianoche(page: Page) {
   await page.getByTestId('demo-toggle').click();
   await page.getByTestId('demo-profiles').getByRole('button', { name: /Carlos Mendoza/ }).click();
   await expect(page.getByTestId('hub-logo')).toBeVisible();
+  // Los stems se cargan en la ficha (STEMS Y PISTAS > SUBIR O SEPARAR) y se practican en ENSAYO.
   await openView(page, 'tracks');
   await page.getByTestId('stem-song-select').selectOption({ label: 'Medianoche en Pereira' });
+  await page.getByTestId('stem-open-upload').click();
   await page.getByTestId('stem-file-input').setInputFiles([
     { name: 'Medianoche - Drums.wav', mimeType: 'audio/wav', buffer: wav(40, 110) },
     { name: 'Medianoche - Bass.wav', mimeType: 'audio/wav', buffer: wav(40, 82) },
   ]);
   await page.getByTestId('stem-save').click();
-  await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(2, { timeout: 15000 });
+  await expect(page.getByTestId('song-stem-row')).toHaveCount(2);
   await openView(page, 'rehearsal');
   await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(2, { timeout: 15000 });
 }

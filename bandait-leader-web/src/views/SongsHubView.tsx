@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react'
-import { AlertTriangle, Copy, GitBranch, Library, Pencil, Plus, Search, Trash2 } from 'lucide-react'
+import { AlertTriangle, Copy, FileText, GitBranch, Library, Pencil, Plus, Search, Trash2 } from 'lucide-react'
 import { useHub } from '../context/hubContextCore'
 import type { Song } from '../types/hub'
 import { formatDuration, songDurationSec, totalBars } from '../services/workspaceSchema'
@@ -28,9 +28,11 @@ interface Usage {
 interface Props {
   /** Abre el editor de esta cancion al entrar (lo pide ENSAYO cuando la cancion no tiene secciones). */
   openSongId?: string | null
+  /** Abre la ficha de la cancion (tocar la tarjeta o VER FICHA). */
+  onOpenDetail: (songId: string) => void
 }
 
-export const SongsHubView: React.FC<Props> = ({ openSongId = null }) => {
+export const SongsHubView: React.FC<Props> = ({ openSongId = null, onOpenDetail }) => {
   const { activeBand, songs, playlists, activeSongId, setActiveSongId, saveSong, duplicateSong, deleteSong } = useHub()
   const [query, setQuery] = useState('')
   const [editing, setEditing] = useState<Song | 'new' | null>(() => (openSongId ? songs.find((s) => s.id === openSongId) ?? null : null))
@@ -108,7 +110,10 @@ export const SongsHubView: React.FC<Props> = ({ openSongId = null }) => {
               key={song.id}
               data-testid="song-card"
               data-song-title={song.title}
-              onClick={() => setActiveSongId(song.id)}
+              onClick={() => {
+                setActiveSongId(song.id)
+                onOpenDetail(song.id)
+              }}
               style={{
                 ...cardStyle,
                 padding: '12px 14px',
@@ -152,6 +157,19 @@ export const SongsHubView: React.FC<Props> = ({ openSongId = null }) => {
                 {usage.length ? `En ${usage.length} setlist${usage.length > 1 ? 's' : ''}` : 'Sin setlists'}
               </div>
               <div style={{ display: 'flex', gap: '6px', marginTop: 'auto', flexWrap: 'wrap' }} onClick={(e) => e.stopPropagation()}>
+                <button
+                  type="button"
+                  className="sd-card-btn"
+                  data-tone="accent"
+                  data-testid="song-open-detail"
+                  aria-label={`Ver ficha de ${song.title}`}
+                  onClick={() => {
+                    setActiveSongId(song.id)
+                    onOpenDetail(song.id)
+                  }}
+                >
+                  <FileText size={12} /> VER FICHA
+                </button>
                 <button
                   type="button"
                   onClick={() => {

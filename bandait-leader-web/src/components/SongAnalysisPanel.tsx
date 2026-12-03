@@ -34,6 +34,12 @@ interface Props {
   /** Tiempos por compas del formulario (para avisar si el borrador asume otros). */
   beatsPerBar: number
   onAccept: (accepted: AcceptedDraft) => void
+  /**
+   * 'editor' (por defecto): dentro del editor de la cancion; ACEPTAR llena el formulario y el panel
+   * trae su propio SUBIR Y SEPARAR. 'detail': en la ficha de la cancion, ACEPTAR guarda la cancion
+   * y SUBIR Y SEPARAR vive en la seccion Stems de la misma ficha (no se repite aqui).
+   */
+  context?: 'editor' | 'detail'
 }
 
 type Phase =
@@ -75,7 +81,8 @@ function formatDate(iso: string | null): string {
  * guardar), DESCARTAR y ANALIZAR, que usa los stems de este equipo o primero los descarga de la
  * nube. Los demas integrantes ven el borrador en solo lectura, si el Worker se lo entrega.
  */
-export const SongAnalysisPanel: React.FC<Props> = ({ song, beatsPerBar, onAccept }) => {
+export const SongAnalysisPanel: React.FC<Props> = ({ song, beatsPerBar, onAccept, context = 'editor' }) => {
+  const inDetail = context === 'detail'
   const { target, canEdit } = useStemCloudTarget()
   const [hasLocal, setHasLocal] = useState<boolean | null>(null)
   const [cloudStems, setCloudStems] = useState<number | null>(null)
@@ -249,7 +256,9 @@ export const SongAnalysisPanel: React.FC<Props> = ({ song, beatsPerBar, onAccept
   const noStemsNote =
     canEdit && source === 'none' ? (
       <div data-testid="analysis-no-stems" style={{ fontSize: '12px', color: colors.warning }}>
-        No hay stems de esta canción en este equipo ni en la nube: cárgalos en STEMS Y PISTAS, o sube la canción completa abajo para que Music AI la separe y la analice.
+        {inDetail
+          ? 'No hay stems de esta canción en este equipo ni en la nube: cárgalos o sepáralos en la sección Stems de esta ficha.'
+          : 'No hay stems de esta canción en este equipo ni en la nube: cárgalos en la ficha de la canción (sección Stems), o sube la canción completa abajo para que Music AI la separe y la analice.'}
       </div>
     ) : null
 
@@ -307,7 +316,9 @@ export const SongAnalysisPanel: React.FC<Props> = ({ song, beatsPerBar, onAccept
 
       {phase.kind === 'accepted' && (
         <div data-testid="analysis-accepted" style={{ fontSize: '12px', color: colors.success }}>
-          Borrador aplicado: {phase.count} secciones en el formulario. Revisa los compases y pulsa GUARDAR CANCIÓN para conservarlo.
+          {inDetail
+            ? `Borrador aplicado y guardado: ${phase.count} secciones. Revisa los compases con EDITAR si hace falta.`
+            : `Borrador aplicado: ${phase.count} secciones en el formulario. Revisa los compases y pulsa GUARDAR CANCIÓN para conservarlo.`}
         </div>
       )}
       {phase.kind === 'dismissed' && (
@@ -339,7 +350,7 @@ export const SongAnalysisPanel: React.FC<Props> = ({ song, beatsPerBar, onAccept
         />
       )}
       {noStemsNote}
-      {canEdit && target && (
+      {canEdit && target && !inDetail && (
         <SplitUpload
           song={song}
           target={target}

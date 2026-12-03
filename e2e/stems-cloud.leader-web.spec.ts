@@ -124,7 +124,23 @@ const SONG_A = workspaceWith('band_daniel_01', 'Banda de Daniel', ['Tema A']).so
 
 async function openStems(page: Page) {
   await openView(page, 'tracks');
-  await expect(page.getByRole('heading', { name: 'Estudio de Stems' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Stems de la banda' })).toBeVisible();
+}
+
+/** SUBIR O SEPARAR del panel: abre la ficha de la cancion elegida en su seccion Stems. */
+async function openSongStems(page: Page) {
+  await page.getByTestId('stem-open-upload').click();
+  await expect(page.getByTestId('song-detail-stems')).toBeVisible();
+}
+
+/**
+ * Llamadas de stems (manifiesto, archivos, borrar) sin las que hace la ficha por su cuenta: el
+ * panel de analisis (GET .../analysis, y al montarse otra vez al cambiar los stems) y la lista de
+ * sesiones del Estudio. Ojo: el panel de analisis tambien lee el manifiesto (GET), asi que los GET
+ * de manifiesto no se cuentan exactos con la ficha abierta.
+ */
+function stemCalls(worker: FakeStemsWorker): string[] {
+  return worker.calls.filter((c) => c.path.includes('/songs/') && !c.path.endsWith('/analysis')).map((c) => `${c.method} ${c.path}`);
 }
 
 async function signInOwner(page: Page, worker: FakeStemsWorker) {
@@ -156,9 +172,17 @@ test.describe('Web Admin Hub - nube de stems (Worker simulado)', () => {
     const worker = new FakeStemsWorker();
     await signInOwner(page, worker);
 
+    // El panel consulta una vez el manifiesto de cada cancion de la banda (aqui solo Tema A).
+    const row = page.locator('[data-testid="stem-inventory-row"][data-song-title="Tema A"]');
+    await expect(row).toContainText('No está en la nube');
+    expect(worker.calls.map((c) => `${c.method} ${c.path}`)).toEqual([`GET /v1/bands/me/songs/${SONG_A}/manifest`]);
+
+    // La ficha vuelve a consultar el de su cancion.
+    await openSongStems(page);
     const cloud = page.getByTestId('stem-cloud');
     await expect(cloud.getByTestId('stem-cloud-status')).toHaveText(/SIN STEMS EN LA NUBE/);
-    expect(worker.calls.map((c) => `${c.method} ${c.path}`)).toEqual([`GET /v1/bands/me/songs/${SONG_A}/manifest`]);
+    expect(stemCalls(worker).length).toBeGreaterThanOrEqual(2);
+    expect(stemCalls(worker).every((c) => c === `GET /v1/bands/me/songs/${SONG_A}/manifest`)).toBe(true);
 
     const vocals = wav(2, 440);
     const bass = wav(2, 110);
@@ -171,17 +195,20 @@ test.describe('Web Admin Hub - nube de stems (Worker simulado)', () => {
     await page.getByTestId('stem-save').click();
 
     await expect(cloud.getByTestId('stem-cloud-status')).toHaveText(/^\s*EN LA NUBE$/, { timeout: 15000 });
-    // Orden del contrato: cada archivo y despues el manifiesto (commit).
-    expect(worker.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+    await expect(page.getByTestId('song-stem-row')).toHaveCount(2);
+    // Orden del contrato: cada archivo y despues el manifiesto (commit). Los GET que se cuelan son
+    // del panel de analisis de la ficha, que se monta de nuevo al cambiar los stems.
+    const writes = worker.calls.filter((c) => c.method !== 'GET');
+    expect(writes.map((c) => `${c.method} ${c.path}`)).toEqual([
       `PUT /v1/bands/me/songs/${SONG_A}/files/Tema A - Vocals.wav`,
       `PUT /v1/bands/me/songs/${SONG_A}/files/Tema A - Bass.m4a`,
       `PUT /v1/bands/me/songs/${SONG_A}/manifest`,
     ]);
     // Cuerpo = el archivo completo, con tamano fijo (Blob): el navegador manda Content-Length y no
     // chunked. page.route no ve esa cabecera (la agrega la pila de red despues); si la viera, igual.
-    expect(worker.calls[0].bodySize).toBe(vocals.length);
-    expect(worker.calls[1].bodySize).toBe(bass.length);
-    for (const c of worker.calls.slice(0, 2)) expect([null, c.bodySize]).toContain(c.contentLength);
+    expect(writes[0].bodySize).toBe(vocals.length);
+    expect(writes[1].bodySize).toBe(bass.length);
+    for (const c of writes.slice(0, 2)) expect([null, c.bodySize]).toContain(c.contentLength);
     expect(worker.calls.every((c) => /^Bearer \S+$/.test(c.auth ?? ''))).toBe(true);
     const manifest = worker.manifests.get(`me/${SONG_A}`);
     expect(manifest.stems.map((s: any) => [s.file, s.role, s.label, s.size])).toEqual([
@@ -196,28 +223,35 @@ test.describe('Web Admin Hub - nube de stems (Worker simulado)', () => {
     const confirm = page.getByTestId('stem-delete-confirm');
     await expect(confirm.getByTestId('stem-delete-cloud')).toHaveText('ESTE EQUIPO Y LA NUBE');
     await confirm.getByTestId('stem-delete-local').click();
-    await expect(page.getByTestId('stem-studio')).toHaveCount(0);
+    await expect(page.getByTestId('song-stem-row')).toHaveCount(0);
     await expect(cloud.getByTestId('stem-cloud-status')).toHaveText(/EN LA NUBE · 2 STEMS/);
     expect(await idbFileCount(page)).toBe(0);
 
     worker.calls.length = 0;
     await cloud.getByTestId('stem-cloud-download').click();
     await expect(cloud.getByTestId('stem-cloud-status')).toHaveText(/^\s*EN LA NUBE$/, { timeout: 15000 });
-    expect(worker.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
-      `GET /v1/bands/me/songs/${SONG_A}/manifest`,
+    // Descargar: el manifiesto y despues cada archivo, solo lecturas (el panel de analisis de la
+    // ficha puede leer el manifiesto otra vez en medio).
+    const download = stemCalls(worker);
+    expect(download.every((c) => c.startsWith('GET '))).toBe(true);
+    expect(download.filter((c) => c.includes('/files/'))).toEqual([
       `GET /v1/bands/me/songs/${SONG_A}/files/Tema A - Vocals.wav`,
       `GET /v1/bands/me/songs/${SONG_A}/files/Tema A - Bass.m4a`,
     ]);
+    expect(download.indexOf(`GET /v1/bands/me/songs/${SONG_A}/manifest`)).toBeGreaterThanOrEqual(0);
+    expect(download.indexOf(`GET /v1/bands/me/songs/${SONG_A}/manifest`)).toBeLessThan(
+      download.indexOf(`GET /v1/bands/me/songs/${SONG_A}/files/Tema A - Vocals.wav`)
+    );
     expect(await idbFileCount(page)).toBe(2);
-    await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(2, { timeout: 15000 });
+    await expect(page.getByTestId('song-stem-row')).toHaveCount(2);
 
     // Borrar tambien de la nube.
     worker.calls.length = 0;
     await page.getByTestId('stem-delete-song').click();
     await page.getByTestId('stem-delete-confirm').getByTestId('stem-delete-cloud').click();
-    await expect(page.getByTestId('stem-studio')).toHaveCount(0);
+    await expect(page.getByTestId('song-stem-row')).toHaveCount(0);
     await expect(cloud.getByTestId('stem-cloud-status')).toHaveText(/SIN STEMS EN LA NUBE/);
-    expect(worker.calls.map((c) => `${c.method} ${c.path}`)).toEqual([`DELETE /v1/bands/me/songs/${SONG_A}`]);
+    expect(worker.calls.filter((c) => c.method !== 'GET').map((c) => `${c.method} ${c.path}`)).toEqual([`DELETE /v1/bands/me/songs/${SONG_A}`]);
     expect(worker.manifests.size).toBe(0);
     expect(await idbFileCount(page)).toBe(0);
   });
@@ -226,6 +260,7 @@ test.describe('Web Admin Hub - nube de stems (Worker simulado)', () => {
     const worker = new FakeStemsWorker();
     worker.fail = (method, kind) => (method === 'PUT' && kind === 'file' ? { status: 403, error: 'not_an_editor' } : null);
     await signInOwner(page, worker);
+    await openSongStems(page);
     await page.getByTestId('stem-file-input').setInputFiles([{ name: 'Tema A - Drums.wav', mimeType: 'audio/wav', buffer: wav(1, 100) }]);
     await page.getByTestId('stem-save').click();
     const cloud = page.getByTestId('stem-cloud');
@@ -234,6 +269,9 @@ test.describe('Web Admin Hub - nube de stems (Worker simulado)', () => {
       'Solo el Owner o el Director musical de la banda pueden subir o borrar stems en la nube.'
     );
     expect(worker.calls.some((c) => c.path.endsWith('/manifest') && c.method === 'PUT')).toBe(false);
+    await expect(page.getByTestId('song-stem-row')).toHaveCount(1);
+    // Quedan en el equipo y suenan en Ensayo.
+    await page.getByTestId('song-detail-stems-rehearse').click();
     await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(1, { timeout: 15000 });
   });
 
@@ -242,6 +280,9 @@ test.describe('Web Admin Hub - nube de stems (Worker simulado)', () => {
     let expired = true;
     worker.fail = (method, kind) => (expired && method === 'GET' && kind === 'manifest' ? { status: 401, error: 'invalid_token' } : null);
     await signInOwner(page, worker);
+    // El panel muestra el error en la fila; la ficha, con su motivo y REINTENTAR.
+    await expect(page.locator('[data-testid="stem-inventory-row"][data-song-title="Tema A"]')).toContainText('Error al consultar');
+    await openSongStems(page);
     const cloud = page.getByTestId('stem-cloud');
     await expect(cloud.getByTestId('stem-cloud-status')).toHaveText(/ERROR/);
     await expect(cloud.getByTestId('stem-cloud-error')).toContainText('Tu sesión de nube venció o no es válida');
@@ -273,6 +314,9 @@ test.describe('Web Admin Hub - nube de stems (Worker simulado)', () => {
     await page.getByRole('button', { name: /Banda Ajena/ }).click();
     await expect(page.getByTestId('band-switcher')).toContainText('Banda Ajena');
     await openStems(page);
+    const row = page.locator('[data-testid="stem-inventory-row"][data-song-title="Tema X"]');
+    await expect(row).toContainText('En la nube · 1');
+    await openSongStems(page);
 
     const cloud = page.getByTestId('stem-cloud');
     await expect(cloud.getByTestId('stem-cloud-status')).toHaveText(/EN LA NUBE · 1 STEMS/);
@@ -281,14 +325,24 @@ test.describe('Web Admin Hub - nube de stems (Worker simulado)', () => {
     await cloud.getByTestId('stem-cloud-download').click();
     await expect(cloud.getByTestId('stem-cloud-status')).toHaveText(/^\s*EN LA NUBE$/, { timeout: 15000 });
     await expect(cloud.getByTestId('stem-cloud-readonly')).toContainText('Solo el Owner o el Director musical pueden subir');
-    await expect(page.getByTestId('stem-offset')).toHaveValue('120');
-    expect(worker.calls.every((c) => c.path.startsWith(`/v1/bands/${SHARED_ID}/songs/${songX}/`))).toBe(true);
+    await expect(page.getByTestId('song-stem-row')).toHaveCount(1);
+    // Todo contra la banda compartida (la ficha tambien lista las sesiones del Estudio de esa
+    // banda); los stems, solo de su cancion; y nada de escrituras.
+    expect(worker.calls.every((c) => c.path.startsWith(`/v1/bands/${SHARED_ID}/`))).toBe(true);
+    expect(worker.calls.filter((c) => c.path.includes('/songs/')).every((c) => c.path.startsWith(`/v1/bands/${SHARED_ID}/songs/${songX}/`))).toBe(true);
     expect(worker.calls.filter((c) => c.method !== 'GET')).toEqual([]);
 
+    // El desfase del manifiesto llega al reproductor de Ensayo.
+    await page.getByTestId('song-detail-stems-rehearse').click();
+    await expect(page.getByTestId('stem-offset')).toHaveValue('120');
+
     // Quitar: un Musician solo puede borrar lo de su equipo.
+    await openStems(page);
+    await row.getByTestId('stem-row-open').click();
     await page.getByTestId('stem-delete-song').click();
     await expect(page.getByTestId('stem-delete-confirm').getByTestId('stem-delete-cloud')).toHaveCount(0);
     await page.getByTestId('stem-delete-confirm').getByTestId('stem-delete-local').click();
+    await expect(page.getByTestId('song-stem-row')).toHaveCount(0);
     await expect(cloud.getByTestId('stem-cloud-status')).toHaveText(/EN LA NUBE · 1 STEMS/);
   });
 
@@ -301,12 +355,17 @@ test.describe('Web Admin Hub - nube de stems (Worker simulado)', () => {
     await page.getByTestId('demo-toggle').click();
     await page.getByTestId('demo-profiles').getByRole('button', { name: /Carlos Mendoza/ }).click();
     await openStems(page);
+    await expect(page.getByTestId('stem-inventory').getByText('Sin nube').first()).toBeVisible();
+    await openSongStems(page);
     await expect(page.getByText('Los archivos quedan solo en este navegador.')).toBeVisible();
     await page.getByTestId('stem-file-input').setInputFiles([{ name: 'drums.wav', mimeType: 'audio/wav', buffer: wav(1, 100) }]);
     await expect(page.getByTestId('stem-import-cloud-note')).toHaveCount(0);
     await page.getByTestId('stem-save').click();
-    await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(1, { timeout: 15000 });
+    await expect(page.getByTestId('song-stem-row')).toHaveCount(1);
     await expect(page.getByTestId('stem-cloud')).toHaveCount(0);
+    await expect(page.getByTestId('split-upload')).toHaveCount(0);
+    await page.getByTestId('song-detail-stems-rehearse').click();
+    await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(1, { timeout: 15000 });
     expect(hits).toEqual([]);
   });
 });
