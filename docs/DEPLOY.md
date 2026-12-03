@@ -376,6 +376,7 @@ Permiten que varios integrantes, cada uno con su cuenta de Google, vean y editen
 **Modelo.**
 - Cada banda compartida es una fila de `bandait_bands`. Su `content` es un documento de workspace v2 con una sola banda, cuyo id es el de la fila.
 - La pertenencia vive en `bandait_band_members`: una fila por correo y rol.
+- `joined_at` (2026-12-03) guarda cuándo la persona invitada entró por primera vez al Hub con su correo. Solo la escribe la función `bandait_mark_joined()`, que el Hub llama al cargar las bandas y que marca únicamente las filas del correo confirmado de quien llama. Con ella el Hub muestra "Activo" o "Invitado"; sin ella (base anterior), todos los invitados salen "Invitado" y nada se rompe. Para activarla, volver a ejecutar `docs/sql/bandas_compartidas.sql` completo (es idempotente).
 - El workspace personal (`bandait_workspaces`) no cambia. El hub une las dos cosas en pantalla y guarda cada parte en su fila, cada una con el mismo motor de sincronización (sección 3.9).
 
 **Permisos (los aplica RLS, no el navegador).**

@@ -87,6 +87,21 @@ function main() {
     assert.equal(memberInviteState({ userId: 'email:x@x.co', email: 'x@x.co' }, { shared: true, currentUserId: null }), 'invited')
   })
 
+  check('joined_at: quien ya entro al Hub sale Activo; sin la columna (base anterior) sigue Invitado', () => {
+    const rows = [
+      { band_id: 'B', email: 'yo@x.co', role: 'Owner', name: 'Yo', instrument: 'Voz', created_at: '' },
+      { band_id: 'B', email: 'entro@x.co', role: 'Musician', name: 'Entro', instrument: 'Bajo', created_at: '', joined_at: '2026-12-03T20:00:00Z' },
+      { band_id: 'B', email: 'falta@x.co', role: 'Musician', name: 'Falta', instrument: 'Batería', created_at: '', joined_at: null },
+    ]
+    const members = membersFromRows(rows, 'B', 'owner-id', 'me', 'yo@x.co')
+    assert.equal(members[1].hubJoinedAt, '2026-12-03T20:00:00Z')
+    assert.equal(memberInviteState(members[1], { shared: true, currentUserId: 'me' }), 'active')
+    assert.equal(members[2].hubJoinedAt, undefined)
+    assert.equal(memberInviteState(members[2], { shared: true, currentUserId: 'me' }), 'invited')
+    // En una banda personal la fecha no aplica: la lista es de este navegador.
+    assert.equal(memberInviteState(members[1], { shared: false, currentUserId: 'me' }), 'not_invited')
+  })
+
   console.log('Parte del integrante')
 
   check('fijar una parte: conserva un texto que ya la dice, antepone si no dice ninguna y reemplaza si dice otra', () => {

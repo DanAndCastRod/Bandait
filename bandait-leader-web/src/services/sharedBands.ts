@@ -42,6 +42,8 @@ export interface MemberRow {
   name: string
   instrument: string
   created_at: string
+  /** Primera entrada al Hub de esa persona (docs/sql/bandas_compartidas.sql). Falta si la base es anterior. */
+  joined_at?: string | null
 }
 
 /** Banda compartida a la que el usuario tiene acceso. */
@@ -96,6 +98,7 @@ export function membersFromRows(
         role: r.role as MemberRole,
         instrument: r.instrument || 'Instrumentista',
         joinedAt: (r.created_at || '').slice(0, 10),
+        ...(r.joined_at ? { hubJoinedAt: r.joined_at } : {}),
       }
     })
   if (ownerId === currentUserId && !members.some((m) => m.userId === currentUserId) && ownerFallback) {

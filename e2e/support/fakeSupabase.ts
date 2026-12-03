@@ -33,6 +33,12 @@ export class FakeSupabase {
     const req = route.request();
     const url = new URL(req.url());
     const name = url.pathname.replace('/rest/v1/', '');
+    if (name === 'rpc/bandait_mark_joined') {
+      // Como la funcion SQL: marca las invitaciones del correo de la sesion que no tenian fecha.
+      const mine = this.members.filter((r) => String(r.email).toLowerCase() === USER.email && !r.joined_at);
+      for (const r of mine) r.joined_at = this.now();
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(mine.length) });
+    }
     const rows = this.table(name);
     const filters: Array<(r: Row) => boolean> = [];
     for (const [key, value] of url.searchParams) {

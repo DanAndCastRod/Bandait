@@ -36,6 +36,11 @@ export interface BandMember {
   role: MemberRole
   instrument: string
   joinedAt: string
+  /**
+   * Banda compartida: cuando la persona invitada entro por primera vez al Hub con su correo
+   * (columna joined_at de bandait_band_members, ISO). Ausente = aun no entro o la base no la tiene.
+   */
+  hubJoinedAt?: string
 }
 
 export interface Band {

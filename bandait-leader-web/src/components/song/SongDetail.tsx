@@ -6,6 +6,7 @@ import { formatDuration, playlistItemFromSong, songDurationSec, totalBars } from
 import { positionsLabel, setlistAppearances, songChordNames } from '../../services/songLinks'
 import { guitarShape, parseChordDefines } from '../../services/chordShapes'
 import { studioEnabled } from '../../services/studio/flag'
+import { requestStudioSession } from '../../services/studio/openRequest'
 import { useStemLibrary } from '../../hooks/useStemLibrary'
 import { ChordProPreview } from '../ChordProPreview'
 import { EntityHistoryModal } from '../EntityHistoryModal'
@@ -95,6 +96,12 @@ export const SongDetail: React.FC<Props> = ({ song, backLabel, onBack, onNavigat
   const go = (target: SongDetailTarget) => {
     setActiveSongId(song.id)
     onNavigate(target, song.id)
+  }
+
+  /** Abre esa sesion en el Estudio: deja el pedido (lo toma la lista del Estudio) y navega. */
+  const openSession = (sessionId: string) => {
+    requestStudioSession(sessionId, activeBand?.id ?? null)
+    go('studio')
   }
 
   const applyAnalysis = (accepted: AcceptedDraft) => {
@@ -252,23 +259,31 @@ export const SongDetail: React.FC<Props> = ({ song, backLabel, onBack, onNavigat
               ) : (
                 <ul className="sd-list">
                   {studio.sessions.map((s) => (
-                    <li key={s.id} className="sd-list-row" data-testid="song-detail-session">
-                      <span className="sd-list-main">{s.title}</span>
-                      <span className="sd-list-sub">
-                        {formatDate(s.updatedAt)}
-                        {' · '}
-                        {s.local && s.cloud ? 'este equipo y nube' : s.cloud ? 'nube' : 'este equipo'}
-                      </span>
+                    <li key={s.id}>
+                      <button
+                        type="button"
+                        className="sd-list-row sd-list-button"
+                        onClick={() => openSession(s.id)}
+                        aria-label={`Abrir la sesión ${s.title} en el Estudio`}
+                        data-testid="song-detail-session"
+                      >
+                        <span className="sd-list-main">{s.title}</span>
+                        <span className="sd-list-sub">
+                          {formatDate(s.updatedAt)}
+                          {' · '}
+                          {s.local && s.cloud ? 'este equipo y nube' : s.cloud ? 'nube' : 'este equipo'}
+                        </span>
+                      </button>
                     </li>
                   ))}
                 </ul>
               )}
               {studio.cloudError && <div className="sd-note sd-warn">{studio.cloudError}</div>}
               {studio.error && <div className="sd-note sd-warn">{studio.error}</div>}
-              <p className="sd-note">El Estudio abre con esta canción elegida para una sesión nueva; las sesiones guardadas se abren desde su lista.</p>
+              <p className="sd-note">Toca una sesión para abrirla en el Estudio. NUEVA SESIÓN abre el Estudio con esta canción elegida.</p>
               <div className="sd-actions">
                 <button type="button" className="ga-pill" onClick={() => go('studio')} data-testid="song-detail-sessions-open">
-                  <SlidersVertical size={14} /> ABRIR EL ESTUDIO
+                  <SlidersVertical size={14} /> NUEVA SESIÓN
                 </button>
               </div>
             </section>

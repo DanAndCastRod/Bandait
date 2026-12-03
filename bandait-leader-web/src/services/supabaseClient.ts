@@ -483,6 +483,28 @@ export type SharedListResult =
   | { ok: true; bands: SharedBandRow[]; members: MemberRow[] }
   | { ok: false; error: CloudError }
 
+const MEMBER_COLUMNS = 'band_id, email, role, name, instrument, created_at'
+
+/** Columna desconocida para Postgres (42703) o para la cache de esquema de PostgREST (PGRST204). */
+function isMissingColumn(error: { code?: string; message?: string }): boolean {
+  return error.code === '42703' || error.code === 'PGRST204' || /column .*joined_at/i.test(error.message ?? '')
+}
+
+/**
+ * Marca que esta cuenta ya entro al Hub en las bandas a las que la invitaron (bandait_mark_joined,
+ * que solo toca las filas de su correo confirmado). Devuelve cuantas marco, o null si la base aun
+ * no tiene la funcion o fallo: no es critico, nunca se le muestra un error al usuario.
+ */
+export async function markBandInvitesJoined(client: SupabaseClient): Promise<number | null> {
+  try {
+    const { data, error } = await client.rpc('bandait_mark_joined')
+    if (error) return null
+    return typeof data === 'number' ? data : null
+  } catch {
+    return null
+  }
+}
+
 /** Bandas compartidas visibles para la sesion (RLS filtra) y sus integrantes. */
 export async function listSharedBands(client: SupabaseClient): Promise<SharedListResult> {
   try {
@@ -490,13 +512,16 @@ export async function listSharedBands(client: SupabaseClient): Promise<SharedLis
     if (bandsRes.error) return { ok: false, error: schemaAwareError(bandsRes.error, bandsRes.status) }
     const bands = (bandsRes.data ?? []) as SharedBandRow[]
     if (bands.length === 0) return { ok: true, bands, members: [] }
-    const membersRes = await client
+    const ids = bands.map((b) => b.id)
+    let membersRes: { data: unknown[] | null; error: { code?: string; message?: string } | null; status: number } = await client
       .from(MEMBERS_TABLE)
-      .select('band_id, email, role, name, instrument, created_at')
-      .in(
-        'band_id',
-        bands.map((b) => b.id)
-      )
+      .select(`${MEMBER_COLUMNS}, joined_at`)
+      .in('band_id', ids)
+    // Base anterior a joined_at (docs/sql/bandas_compartidas.sql sin volver a ejecutar): se lee sin
+    // ella y todos los invitados salen como "Invitado", como antes.
+    if (membersRes.error && isMissingColumn(membersRes.error)) {
+      membersRes = await client.from(MEMBERS_TABLE).select(MEMBER_COLUMNS).in('band_id', ids)
+    }
     if (membersRes.error) return { ok: false, error: schemaAwareError(membersRes.error, membersRes.status) }
     return { ok: true, bands, members: (membersRes.data ?? []) as MemberRow[] }
   } catch (err) {

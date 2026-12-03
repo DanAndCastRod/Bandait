@@ -28,6 +28,7 @@ import {
   getSupabaseConfig,
   insertBandMembers,
   listSharedBands,
+  markBandInvitesJoined,
   profileFromSupabaseUser,
   signInWithSupabaseGoogle,
   signOutSupabase,
@@ -315,6 +316,8 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Particion del workspace unido. Una edicion del usuario se detecta comparando cada parte con
   // la ultima version conocida (carga inicial o adoptada de la nube), no por identidad de objeto.
   const sharedRef = useRef<Map<string, SharedBand>>(new Map(initialState.shared.map((sb) => [sb.id, sb])))
+  /** Cuenta para la que ya se marco la entrada al Hub en sus invitaciones (una vez por sesion). */
+  const joinedMarkedForRef = useRef<string | null>(null)
   const personalRef = useRef<WorkspaceStore>(initialState.personal)
   const knownPersonalRef = useRef<string>(stableStringify(initialState.personal))
   const storedPersonalRef = useRef<string | null>(null)
@@ -586,6 +589,11 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const client = getSupabaseClient()
     const me = userRef.current
     if (!client || !cloudUserId || !me || me.id !== cloudUserId) return
+    // Entrar al Hub con la cuenta cuenta como "entro" para quien la invito (Invitado -> Activo).
+    if (joinedMarkedForRef.current !== cloudUserId) {
+      joinedMarkedForRef.current = cloudUserId
+      await markBandInvitesJoined(client)
+    }
     const res = await listSharedBands(client)
     if (userRef.current?.id !== cloudUserId) return // cambio de cuenta mientras se leia
     if (!res.ok) {

@@ -8,6 +8,7 @@
  */
 import assert from 'node:assert/strict'
 import { positionsLabel, sessionsForSong, setlistAppearances, songChordNames, stemInventory } from '../src/services/songLinks.ts'
+import { clearStudioSession, peekStudioSession, requestStudioSession } from '../src/services/studio/openRequest.ts'
 
 let passed = 0
 const failures: string[] = []
@@ -104,6 +105,19 @@ check('inventario: filas con stems primero, bytes y huerfanos aparte', () => {
 check('inventario: tamanos invalidos no suman', () => {
   const inv = stemInventory([{ id: 'a', title: 'A', artist: '' }], new Map([['a', { songId: 'a', updatedAt: 'x', tracks: [{ size: Number.NaN }, { size: -3 }, { size: 9 }] }]]))
   assert.equal(inv.rows[0].localBytes, 9)
+})
+
+check('abrir sesion desde la ficha: el pedido vale para su banda, caduca y se limpia', () => {
+  requestStudioSession('ses_1', 'band_a', 1000)
+  assert.equal(peekStudioSession('band_b', 1500), null, 'otra banda descarta el pedido')
+  assert.equal(peekStudioSession('band_a', 1500), null, 'descartado no vuelve')
+  requestStudioSession('ses_2', 'band_a', 2000)
+  assert.equal(peekStudioSession('band_a', 2500)?.sessionId, 'ses_2')
+  assert.equal(peekStudioSession('band_a', 2600)?.sessionId, 'ses_2', 'mirar no consume')
+  assert.equal(peekStudioSession('band_a', 2000 + 61_000), null, 'pasado un minuto caduca')
+  requestStudioSession('ses_3', null, 3000)
+  clearStudioSession()
+  assert.equal(peekStudioSession(null, 3100), null)
 })
 
 console.log(`\n${passed} ok, ${failures.length} con falla`)
