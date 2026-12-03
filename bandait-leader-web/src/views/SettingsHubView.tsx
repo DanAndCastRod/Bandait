@@ -1,28 +1,24 @@
 import React, { useState } from 'react'
-import { Mic, Palette, Radio, SlidersHorizontal } from 'lucide-react'
-import { VoiceHubView } from './VoiceHubView'
-import { EquipmentHubView } from './EquipmentHubView'
+import { Palette, SlidersHorizontal } from 'lucide-react'
 import { AppearanceSettings } from '../components/AppearanceSettings'
 import { StudioSettings } from '../components/StudioSettings'
 import { SegmentedControl } from '../components/SegmentedControl'
 import { studioEnabled } from '../services/studio/flag'
 
-export type SettingsSection = 'voice' | 'equipment' | 'studio' | 'appearance'
+export type SettingsSection = 'studio' | 'appearance'
 
 const ALL_SECTIONS: ReadonlyArray<{ id: SettingsSection; label: string; icon: React.ReactNode }> = [
-  { id: 'voice', label: 'VOZ Y CONTEOS', icon: <Mic size={14} aria-hidden /> },
-  { id: 'equipment', label: 'EQUIPAMIENTO', icon: <Radio size={14} aria-hidden /> },
   { id: 'studio', label: 'ESTUDIO', icon: <SlidersHorizontal size={14} aria-hidden /> },
   { id: 'appearance', label: 'APARIENCIA', icon: <Palette size={14} aria-hidden /> },
 ]
 
 /**
- * AJUSTES: agrupa VOZ Y CONTEOS, EQUIPAMIENTO (como en el lider 2.3), ESTUDIO (solo con el
- * interruptor del Estudio) y APARIENCIA (Web 3.0).
+ * AJUSTES: solo lo que es de este equipo o de esta persona: ESTUDIO (con el interruptor del
+ * Estudio) y APARIENCIA. Lo que es de la banda (equipo y rider, voz y conteos) vive en BANDA.
  */
 export const SettingsHubView: React.FC = () => {
-  const [section, setSection] = useState<SettingsSection>('voice')
   const sections = studioEnabled() ? ALL_SECTIONS : ALL_SECTIONS.filter((s) => s.id !== 'studio')
+  const [section, setSection] = useState<SettingsSection>(sections[0].id)
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
@@ -38,15 +34,7 @@ export const SettingsHubView: React.FC = () => {
         />
       </div>
       <div id="settings-panel" role="tabpanel" aria-label={sections.find((s) => s.id === section)?.label} style={{ minWidth: 0 }}>
-        {section === 'voice' ? (
-          <VoiceHubView />
-        ) : section === 'equipment' ? (
-          <EquipmentHubView />
-        ) : section === 'studio' ? (
-          <StudioSettings />
-        ) : (
-          <AppearanceSettings />
-        )}
+        {section === 'studio' ? <StudioSettings /> : <AppearanceSettings />}
       </div>
     </div>
   )

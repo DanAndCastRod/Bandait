@@ -39,12 +39,20 @@ export function memberStemRole(member: Pick<BandMember, 'instrument'> | null | u
 
 /**
  * Texto de instrumento para fijar una parte: si el texto actual ya la reconoce se deja como esta
- * (no se pisa "Batería Principal"); si no, se antepone el nombre de la parte ("Teclados · Director").
+ * (no se pisa "Batería Principal"); si no reconoce ninguna, se antepone el nombre de la parte
+ * ("Teclados · Director"). Si reconoce OTRA parte, se reemplaza por el nombre de la nueva: al
+ * anteponer, la palabra vieja seguiria ganando ("Guitarra · Bajo" se lee como bajo, porque
+ * recognizeStem prefiere la palabra clave que termina mas tarde).
  */
 export function instrumentForStemRole(current: string, role: MemberStemRole): string {
   const text = current.trim()
-  if (memberStemRole({ instrument: text }) === role) return text
-  return text ? `${LABELS[role]} · ${text}` : LABELS[role]
+  const now = memberStemRole({ instrument: text })
+  if (now === role) return text
+  if (now === null && text) {
+    const combined = `${LABELS[role]} · ${text}`
+    if (memberStemRole({ instrument: combined }) === role && combined.length <= 120) return combined
+  }
+  return LABELS[role]
 }
 
 /** Integrante que corresponde al usuario (por id y, si no, por correo), o null. */

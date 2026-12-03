@@ -74,7 +74,7 @@ test.describe('Web Admin Hub - apariencia', () => {
     expect(await theme(page)).toBe('dark-grafito');
     await openAppearance(page);
     // ESTUDIO solo aparece con el interruptor del Estudio (encendido en esta compilacion de pruebas).
-    await expect(page.getByRole('tab')).toHaveText(['VOZ Y CONTEOS', 'EQUIPAMIENTO', 'ESTUDIO', 'APARIENCIA']);
+    await expect(page.getByRole('tab')).toHaveText(['ESTUDIO', 'APARIENCIA']);
 
     // Tema
     await page.getByTestId('appearance-theme-light-estudio').click();

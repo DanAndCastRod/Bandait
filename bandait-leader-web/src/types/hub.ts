@@ -169,16 +169,29 @@ export interface SongStems {
 
 export type EquipmentCategory = 'interface' | 'in_ear' | 'mic' | 'cabling' | 'instrument'
 
+/**
+ * Salida del lider por la que el equipo recibe la senal (WORKSPACE_V2.md 10):
+ * 'pa' = Salidas 1-2 (PA / FOH), 'click' = Salida 3 (clic del baterista),
+ * 'aux' = auxiliar o monitor de la consola, 'none' = no recibe nada del lider.
+ */
+export type EquipmentOutput = 'pa' | 'click' | 'aux' | 'none'
+
 export interface EquipmentItem {
   id: string
   bandId: string
   category: EquipmentCategory
   name: string
   model: string
+  /** Texto libre (historico). Si hay `memberId`, la UI muestra el nombre del integrante. */
   assignedTo: string
+  /** Texto libre de conectores y canales. */
   channelRouting: string
   rfFrequency?: string
   notes?: string
+  /** Integrante (BandMember.id) que usa el equipo. Opcional (2026-12-03). */
+  memberId?: string
+  /** Salida del lider. Opcional (2026-12-03). */
+  output?: EquipmentOutput
 }
 
 /**

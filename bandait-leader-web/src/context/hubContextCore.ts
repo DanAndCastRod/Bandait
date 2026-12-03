@@ -119,6 +119,13 @@ export interface HubContextType {
   /** Motivo por el que el usuario actual no puede cambiar el rol de ese integrante, o null. */
   roleEditBlockReason: (memberId: string) => string | null
   updateMemberRole: (memberId: string, newRole: MemberRole) => RoleChangeCheck
+  /**
+   * Motivo por el que el usuario no puede cambiar el instrumento (la parte) de los integrantes,
+   * o null. Banda personal: puede quien edita; compartida: solo un Owner (RLS).
+   */
+  memberEditBlockReason: string | null
+  /** Cambia el instrumento de un integrante (en compartidas, en la nube; se revierte si RLS lo rechaza). */
+  updateMemberInstrument: (memberId: string, instrument: string) => HubActionResult
   /** En bandas compartidas crea la invitacion en la nube (por correo) y devuelve el enlace. */
   inviteMember: (name: string, email: string, role: MemberRole, instrument: string) => Promise<HubActionResult>
   /** Quita a un integrante (en compartidas, solo un Owner; RLS lo hace cumplir). */

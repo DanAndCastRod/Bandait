@@ -34,8 +34,44 @@
       "createdAt": "2026-10-01T00:00:00.000Z"
     }
   ],
-  "membersMap": { "band_01": [] },
-  "equipmentMap": { "band_01": [] },
+  "membersMap": {
+    "band_01": [
+      {
+        "id": "mem_01",
+        "bandId": "band_01",
+        "userId": "11111111-1111-4111-8111-111111111111",
+        "name": "Integrante de Prueba",
+        "email": "prueba@example.com",
+        "role": "Owner",
+        "instrument": "Batería",
+        "joinedAt": "2026-10-01"
+      }
+    ]
+  },
+  "equipmentMap": {
+    "band_01": [
+      {
+        "id": "eq_01",
+        "bandId": "band_01",
+        "category": "cabling",
+        "name": "Cable de clic del baterista",
+        "model": "Jack TRS a XLR, 10 m",
+        "assignedTo": "Integrante de Prueba",
+        "channelRouting": "Salida 3 de la interfaz",
+        "memberId": "mem_01",
+        "output": "click"
+      },
+      {
+        "id": "eq_02",
+        "bandId": "band_01",
+        "category": "interface",
+        "name": "Interfaz FOH",
+        "model": "Interfaz USB 8x8",
+        "assignedTo": "FOH",
+        "channelRouting": "Salidas 1-2 a la consola"
+      }
+    ]
+  },
   "stemsMap": {},
   "songsMap": {
     "band_01": [
