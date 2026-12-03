@@ -1,13 +1,17 @@
 import React, { useEffect, useRef } from 'react'
 import { X } from 'lucide-react'
-import { colors, mono } from './hubStyles'
+import { colors } from './hubStyles'
+import '../styles/setlists.css'
 
 interface Props {
   title: string
   onClose: () => void
   maxWidth?: string
   testId?: string
-  /** false en editores con borrador: Escape no debe descartar cambios. */
+  /**
+   * false si Escape no debe cerrar (p. ej. mientras exporta). Un editor con borrador lo deja en
+   * true y pasa en `onClose` su propia comprobacion de cambios (SongEditorModal).
+   */
   closeOnEscape?: boolean
   /** Nombre accesible del boton de cerrar (por defecto "Cerrar"). */
   closeLabel?: string
@@ -98,14 +102,25 @@ export const HubModal: React.FC<Props> = ({ title, onClose, maxWidth = '520px', 
             padding: '16px clamp(14px, 3vw, 22px) 6px',
           }}
         >
-          <h3 style={{ margin: 0, fontFamily: mono, fontSize: '15px', letterSpacing: '0.5px', color: colors.text, minWidth: 0 }}>
+          <h3
+            style={{
+              margin: 0,
+              fontFamily: 'var(--font-ui)',
+              fontSize: '17px',
+              fontWeight: 700,
+              letterSpacing: '-0.01em',
+              color: colors.text,
+              minWidth: 0,
+              overflowWrap: 'anywhere',
+            }}
+          >
             {title}
           </h3>
           <button
             type="button"
             onClick={onClose}
             aria-label={closeLabel}
-            className="hub-icon-btn hub-press"
+            className="hub-icon-btn hub-press sl-touch"
           >
             <X size={18} />
           </button>

@@ -1,37 +1,27 @@
-import React, { useMemo, useState } from 'react'
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useHub } from '../context/hubContextCore'
-import type { PlaylistSong, Song, TransitionMode } from '../types/hub'
-import {
-  BPM_MAX,
-  BPM_MIN,
-  COUNT_IN_BARS_MAX,
-  GAP_SEC_MAX,
-  TRANSITION_EXPLANATIONS,
-  TRANSITION_LABELS,
-  TRANSITION_MODES,
-  formatDuration,
-  playlistItemFromSong,
-  songDurationSec,
-  totalBars,
-  transitionEntryNotice,
-} from '../services/workspaceSchema'
+import type { Song } from '../types/hub'
+import { playlistItemFromSong } from '../services/workspaceSchema'
+import { dropMarker, itemDuration, keyboardTarget, songCount, stageReadiness } from '../services/setlistOrder'
 import { SetlistAddSongModal } from '../components/SetlistAddSongModal'
 import { EntityHistoryModal } from '../components/EntityHistoryModal'
 import { SetlistOptimizerModal } from '../components/SetlistOptimizerModal'
-import { CommitInput } from '../components/CommitInput'
-import { colors, mono } from '../components/hubStyles'
-import { ListMusic, Plus, ArrowUp, ArrowDown, Trash2, Clock, Music, Radio, AlertTriangle, Info, Copy, Lock, GitBranch, Sparkles } from 'lucide-react'
+import { SongEditorModal } from '../components/SongEditorModal'
+import { SetlistItemCard } from '../components/SetlistItemCard'
+import { HubModal } from '../components/HubModal'
+import { useSetlistDrag } from '../components/setlistDrag'
+import { colors, inputStyle, labelStyle, mono, primaryButton, viewStyle } from '../components/hubStyles'
+import { ListMusic, Plus, Trash2, Clock, Music, Radio, Lock, GitBranch, Sparkles, Copy } from 'lucide-react'
+import '../styles/setlists.css'
 
-const MODE_COLOR: Record<TransitionMode, string> = {
-  manual_cue: colors.warning,
-  auto_count_in: colors.success,
-  gapless: colors.cobalt,
-}
+type FocusTarget = 'handle' | 'up' | 'down'
 
-/** Duracion del tema en el show: por compases (con el BPM del show) si la cancion tiene secciones. */
-function itemDuration(item: PlaylistSong, song: Song | undefined): { sec: number; byBars: boolean } {
-  const byBars = song ? songDurationSec(song, item.bpm) : null
-  return byBars !== null ? { sec: byBars, byBars: true } : { sec: item.durationSec || 0, byBars: false }
+/** Ancho (px) por debajo del cual la lista pasa a tarjetas; con dedo los controles piden mas. */
+const CARDS_BELOW_PX = 860
+const CARDS_BELOW_PX_COARSE = 1000
+
+function prefersCoarse(): boolean {
+  return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches
 }
 
 export const PlaylistsHubView: React.FC = () => {
@@ -48,8 +38,10 @@ export const PlaylistsHubView: React.FC = () => {
     addSongToPlaylist,
     removeSongFromPlaylist,
     createSong,
+    saveSong,
     bands,
     sharing,
+    syncStatus,
     copyPlaylistToBand,
     deletePlaylist,
   } = useHub()
@@ -62,6 +54,9 @@ export const PlaylistsHubView: React.FC = () => {
   const [copyResult, setCopyResult] = useState<{ ok: boolean; message: string } | null>(null)
   const copyTargets = bands.filter((b) => b.id !== activeBand?.id && sharing.editableBandIds.includes(b.id))
   const [deleteMessage, setDeleteMessage] = useState<{ ok: boolean; message: string } | null>(null)
+  const [editingSong, setEditingSong] = useState<Song | null>(null)
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  const [announcement, setAnnouncement] = useState('')
   const handleDeletePlaylist = () => {
     if (!activePlaylist) return
     if (!window.confirm(`¿Borrar el setlist "${activePlaylist.name}"? Las canciones siguen en la librería.`)) return
@@ -77,7 +72,9 @@ export const PlaylistsHubView: React.FC = () => {
   const [newPlaylistName, setNewPlaylistName] = useState('')
 
   const songsById = useMemo(() => new Map(songs.map((s) => [s.id, s])), [songs])
-  const items = activePlaylist?.songs ?? []
+  const items = useMemo(() => activePlaylist?.songs ?? [], [activePlaylist])
+  const canEdit = sharing.activeCanEdit
+  const readiness = useMemo(() => stageReadiness(items, songsById), [items, songsById])
 
   const totalDurationSec = items.reduce((acc, item) => {
     const song = songsById.get(item.songId)
@@ -91,6 +88,60 @@ export const PlaylistsHubView: React.FC = () => {
   const minutes = Math.floor((totalRounded % 3600) / 60)
   const seconds = totalRounded % 60
   const formattedDuration = `${hours > 0 ? `${hours}h ` : ''}${minutes}m ${seconds}s`
+
+  // ---------------------------------------------------------------- reordenar
+  // Tras mover, React recoloca el nodo y el foco se pierde: se devuelve al mismo control del
+  // item movido (o a su asa si ese control quedo deshabilitado en el extremo).
+  const controls = useRef(new Map<string, HTMLButtonElement>())
+  const pendingFocus = useRef<{ id: string; target: FocusTarget } | null>(null)
+
+  const move = (from: number, to: number, focus: FocusTarget | null) => {
+    if (!canEdit || to < 0 || to >= items.length || from === to) return
+    const item = items[from]
+    reorderSongs(from, to)
+    if (focus) pendingFocus.current = { id: item.id, target: focus }
+    setAnnouncement(`${item.title}: posición ${to + 1} de ${items.length}`)
+  }
+
+  useLayoutEffect(() => {
+    const pending = pendingFocus.current
+    if (!pending) return
+    pendingFocus.current = null
+    const el = controls.current.get(`${pending.id}:${pending.target}`)
+    const target = el && !el.disabled ? el : controls.current.get(`${pending.id}:handle`)
+    target?.focus()
+  }, [items])
+
+  const { drag, registerRow, handleProps } = useSetlistDrag(items.length, canEdit, (from, to) => move(from, to, null))
+  const marker = drag ? dropMarker(drag.from, drag.target) : null
+
+  // ---------------------------------------------------------------- tarjetas o filas
+  const listRef = useRef<HTMLDivElement>(null)
+  const [layout, setLayout] = useState(() => {
+    const coarse = prefersCoarse()
+    const width = typeof window !== 'undefined' ? window.innerWidth : 1280
+    return { cards: width < (coarse ? CARDS_BELOW_PX_COARSE : CARDS_BELOW_PX), coarse }
+  })
+  useEffect(() => {
+    const el = listRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? el.clientWidth
+      const coarse = prefersCoarse()
+      const cards = width < (coarse ? CARDS_BELOW_PX_COARSE : CARDS_BELOW_PX)
+      setLayout((prev) => (prev.cards === cards && prev.coarse === coarse ? prev : { cards, coarse }))
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  const toggleExpanded = (id: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
 
   const handleCreateNewPlaylist = (e: React.FormEvent) => {
     e.preventDefault()
@@ -109,34 +160,23 @@ export const PlaylistsHubView: React.FC = () => {
     if (song) addSongToPlaylist(playlistItemFromSong(song))
   }
 
+  const localOnly = syncStatus.state === 'local_only'
+
   return (
-    <div style={{ padding: 'clamp(12px, 3vw, 24px)', display: 'flex', flexDirection: 'column', gap: '16px', minWidth: 0 }}>
-      {/* HEADER BAR */}
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '16px',
-          borderBottom: 'none',
-          paddingBottom: '4px',
-        }}
-      >
+    <div style={viewStyle}>
+      {/* CABECERA */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-end', flexWrap: 'wrap', gap: '16px', paddingBottom: '4px' }}>
         <div style={{ minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <ListMusic size={22} style={{ color: 'var(--b-accent)', flexShrink: 0 }} />
-            <h2 style={{ margin: 0, fontSize: '22px', fontWeight: 800, letterSpacing: '-0.5px' }}>
-              Programación de Setlists & Transiciones
-            </h2>
+            <h2 style={{ margin: 0, fontSize: '22px', fontWeight: 800, letterSpacing: '-0.5px' }}>Setlists</h2>
           </div>
           <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: 'var(--b-muted)' }}>
-            Define el repertorio para {activeBand?.name} con canciones de la librería: BPM y tono del show, transiciones y conteos.
+            El orden del show de {activeBand?.name}: BPM y tono de cada tema, cómo se entra a cada uno y sus conteos.
           </p>
         </div>
 
-        {/* SETLIST SELECTOR & STATS */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap', minWidth: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', minWidth: 0 }}>
           {playlists.length > 0 && (
             <select
               aria-label="Setlist activo"
@@ -145,6 +185,7 @@ export const PlaylistsHubView: React.FC = () => {
                 const found = playlists.find((p) => p.id === e.target.value)
                 if (found) setActivePlaylist(found)
               }}
+              className="sl-touch"
               style={{
                 background: 'var(--b-elevated)',
                 border: '1px solid var(--b-border)',
@@ -154,61 +195,32 @@ export const PlaylistsHubView: React.FC = () => {
                 fontFamily: mono,
                 fontSize: '12px',
                 fontWeight: 700,
-                outlineOffset: '1px',
                 maxWidth: '100%',
                 minWidth: 0,
               }}
             >
               {playlists.map((pl) => (
                 <option key={pl.id} value={pl.id}>
-                  {pl.name} ({pl.songs.length} temas)
+                  {pl.name} ({songCount(pl.songs.length)})
                 </option>
               ))}
             </select>
           )}
 
           <button
-            onClick={() => setShowNewPlaylistModal(true)}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              background: 'var(--b-elevated)',
-              border: '1px solid transparent',
-              borderRadius: 'var(--b-radius-field)',
-              padding: '8px 14px',
-              color: 'var(--b-text)',
-              fontSize: '12px',
-              fontFamily: mono,
-              cursor: 'pointer',
-            }}
-          >
-            <Plus size={14} />
-            <span>NUEVO SETLIST</span>
-          </button>
-
-          <button
+            type="button"
             onClick={() => setShowAddSongModal(true)}
             disabled={!activePlaylist}
             title={activePlaylist ? undefined : 'Crea primero un setlist'}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              background: activePlaylist ? 'var(--b-accent)' : 'var(--b-disabled)',
-              border: 'none',
-              borderRadius: 'var(--b-radius-field)',
-              padding: '8px 16px',
-              color: activePlaylist ? 'var(--b-on-accent)' : 'var(--b-muted)',
-              fontSize: '12px',
-              fontFamily: mono,
-              fontWeight: 700,
-              cursor: activePlaylist ? 'pointer' : 'not-allowed',
-              boxShadow: activePlaylist ? '0 0 12px color-mix(in srgb, var(--b-accent) 30%, transparent)' : 'none',
-            }}
+            className="sl-btn sl-btn-primary hub-press"
           >
             <Plus size={14} />
             <span>AÑADIR CANCIÓN</span>
+          </button>
+
+          <button type="button" onClick={() => setShowNewPlaylistModal(true)} className="sl-btn hub-press">
+            <Plus size={14} />
+            <span>NUEVO SETLIST</span>
           </button>
 
           <button
@@ -223,20 +235,7 @@ export const PlaylistsHubView: React.FC = () => {
                   ? 'Añade al menos 2 canciones para optimizar el orden'
                   : 'Optimizar orden por Camelot, BPM, fatiga vocal y arco dramático (Simulated Annealing)'
             }
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              background: 'var(--b-elevated)',
-              border: '1px solid var(--b-border)',
-              borderRadius: 'var(--b-radius-field)',
-              padding: '8px 14px',
-              color: 'var(--b-text)',
-              fontSize: '12px',
-              fontFamily: mono,
-              cursor: activePlaylist && activePlaylist.songs.length >= 2 ? 'pointer' : 'not-allowed',
-              opacity: activePlaylist && activePlaylist.songs.length >= 2 ? 1 : 0.5,
-            }}
+            className="sl-btn hub-press"
           >
             <Sparkles size={14} />
             <span>OPTIMIZAR (IA/IO)</span>
@@ -248,71 +247,35 @@ export const PlaylistsHubView: React.FC = () => {
             onClick={() => setShowHistory(true)}
             disabled={!activePlaylist}
             title={activePlaylist ? 'Ramas, variantes y snapshots de este setlist' : 'Crea primero un setlist'}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              background: 'var(--b-elevated)',
-              border: '1px solid transparent',
-              borderRadius: 'var(--b-radius-field)',
-              padding: '8px 14px',
-              color: 'var(--b-text)',
-              fontSize: '12px',
-              fontFamily: mono,
-              cursor: activePlaylist ? 'pointer' : 'not-allowed',
-              opacity: activePlaylist ? 1 : 0.5,
-            }}
+            className="sl-btn hub-press"
           >
             <GitBranch size={14} />
             <span>VERSIONES</span>
           </button>
 
           <button
+            type="button"
             data-testid="copy-setlist-toggle"
             onClick={() => {
               setShowCopy((v) => !v)
               setCopyResult(null)
             }}
             disabled={!activePlaylist}
+            aria-expanded={showCopy}
             title={activePlaylist ? 'Copiar este setlist, con sus canciones, a otra banda' : 'Crea primero un setlist'}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              background: 'var(--b-elevated)',
-              border: '1px solid transparent',
-              borderRadius: 'var(--b-radius-field)',
-              padding: '8px 14px',
-              color: 'var(--b-text)',
-              fontSize: '12px',
-              fontFamily: mono,
-              cursor: activePlaylist ? 'pointer' : 'not-allowed',
-              opacity: activePlaylist ? 1 : 0.5,
-            }}
+            className="sl-btn hub-press"
           >
             <Copy size={14} />
             <span>COPIAR A OTRA BANDA</span>
           </button>
 
           <button
+            type="button"
             data-testid="delete-setlist"
             onClick={handleDeletePlaylist}
-            disabled={!activePlaylist || !sharing.activeCanEdit}
-            title={!activePlaylist ? 'No hay setlist' : sharing.activeCanEdit ? 'Borrar este setlist' : 'Tu rol es de solo lectura'}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              background: 'transparent',
-              border: '1px solid color-mix(in srgb, var(--b-danger) 50%, transparent)',
-              borderRadius: 'var(--b-radius-field)',
-              padding: '8px 14px',
-              color: 'var(--b-danger-text)',
-              fontSize: '12px',
-              fontFamily: mono,
-              cursor: activePlaylist && sharing.activeCanEdit ? 'pointer' : 'not-allowed',
-              opacity: activePlaylist && sharing.activeCanEdit ? 1 : 0.5,
-            }}
+            disabled={!activePlaylist || !canEdit}
+            title={!activePlaylist ? 'No hay setlist' : canEdit ? 'Borrar este setlist' : 'Tu rol es de solo lectura'}
+            className="sl-btn sl-btn-danger hub-press"
           >
             <Trash2 size={14} />
             <span>BORRAR SETLIST</span>
@@ -330,7 +293,7 @@ export const PlaylistsHubView: React.FC = () => {
         </div>
       )}
 
-      {!sharing.activeCanEdit && (
+      {!canEdit && (
         <div
           role="note"
           data-testid="read-only-banner"
@@ -361,7 +324,6 @@ export const PlaylistsHubView: React.FC = () => {
             alignItems: 'center',
             gap: '10px',
             background: 'var(--b-card)',
-            border: '1px solid transparent',
             borderRadius: 'var(--b-radius-card)',
             padding: '12px 16px',
             fontSize: '12px',
@@ -381,6 +343,7 @@ export const PlaylistsHubView: React.FC = () => {
                 id="copy-target"
                 value={copyTarget || copyTargets[0].id}
                 onChange={(e) => setCopyTarget(e.target.value)}
+                className="sl-touch"
                 style={{
                   background: 'var(--b-input)',
                   border: '1px solid var(--b-border)',
@@ -398,21 +361,7 @@ export const PlaylistsHubView: React.FC = () => {
                   </option>
                 ))}
               </select>
-              <button
-                data-testid="copy-setlist-confirm"
-                onClick={handleCopy}
-                style={{
-                  background: 'var(--b-cobalt)',
-                  border: 'none',
-                  borderRadius: 'var(--b-radius-field)',
-                  padding: '6px 14px',
-                  color: 'var(--b-on-strong)',
-                  fontFamily: mono,
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                }}
-              >
+              <button type="button" data-testid="copy-setlist-confirm" onClick={handleCopy} className="sl-btn sl-btn-primary hub-press">
                 COPIAR
               </button>
               <span style={{ color: 'var(--b-faint)', flexBasis: '100%' }}>
@@ -428,390 +377,126 @@ export const PlaylistsHubView: React.FC = () => {
         </div>
       )}
 
-      {/* METRIC STRIP */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))',
-          gap: '12px',
-        }}
-      >
-        <div style={{ background: 'var(--b-card)', border: '1px solid transparent', borderRadius: 'var(--b-radius-card)', padding: '12px 16px' }}>
-          <div style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: mono }}>
-            DURACIÓN ESTIMADA DEL SHOW
-          </div>
+      {/* METRICAS */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))', gap: '12px' }}>
+        <div style={{ background: 'var(--b-card)', borderRadius: 'var(--b-radius-card)', padding: '12px 16px' }}>
+          <div style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: mono }}>DURACIÓN ESTIMADA DEL SHOW</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '4px' }}>
             <Clock size={18} style={{ color: 'var(--b-cobalt)' }} />
             <span style={{ fontSize: '20px', fontWeight: 800, fontFamily: mono }}>{formattedDuration}</span>
           </div>
+          <div style={{ fontSize: '11px', color: 'var(--b-muted)', marginTop: '4px' }}>Incluye conteos y pausas.</div>
         </div>
 
-        <div style={{ background: 'var(--b-card)', border: '1px solid transparent', borderRadius: 'var(--b-radius-card)', padding: '12px 16px' }}>
-          <div style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: mono }}>
-            TOTAL CANCIONES PROGRAMADAS
-          </div>
+        <div style={{ background: 'var(--b-card)', borderRadius: 'var(--b-radius-card)', padding: '12px 16px' }}>
+          <div style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: mono }}>CANCIONES EN EL SETLIST</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '4px' }}>
             <Music size={18} style={{ color: 'var(--b-accent)' }} />
-            <span style={{ fontSize: '20px', fontWeight: 800, fontFamily: mono }}>{items.length} TEMAS</span>
+            <span style={{ fontSize: '20px', fontWeight: 800, fontFamily: mono }}>{items.length}</span>
           </div>
         </div>
 
-        <div style={{ background: 'var(--b-card)', border: '1px solid transparent', borderRadius: 'var(--b-radius-card)', padding: '12px 16px' }}>
-          <div style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: mono }}>
-            SINCRONIZACIÓN CON ESCENARIO
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '4px' }}>
-            <Radio size={18} style={{ color: 'var(--b-success)' }} />
-            <span style={{ fontSize: '14px', fontWeight: 700, color: 'var(--b-success)', fontFamily: mono }}>
-              LISTO // REPOSITORIO ACTIVO
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* SONGS REORDERABLE TABLE (desplazamiento horizontal dentro del recuadro, nunca de la pagina) */}
-      <div
-        className="touch-scroll-x"
-        style={{
-          background: 'var(--b-card)',
-          border: '1px solid transparent',
-          borderRadius: 'var(--b-radius-card)',
-          overflowX: 'auto',
-          WebkitOverflowScrolling: 'touch',
-          maxWidth: '100%',
-        }}
-      >
-        <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' }}>
-          <thead>
-            <tr
+        <div data-testid="setlist-stage-card" style={{ background: 'var(--b-card)', borderRadius: 'var(--b-radius-card)', padding: '12px 16px' }}>
+          <div style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: mono }}>PARA EL ESCENARIO</div>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', marginTop: '6px', fontSize: '13px', lineHeight: 1.4 }}>
+            <Radio
+              size={18}
               style={{
-                borderBottom: '1px solid var(--b-border)',
-                background: 'var(--b-elevated)',
-                fontFamily: mono,
-                fontSize: '10px',
-                color: 'var(--b-muted)',
-                letterSpacing: '1px',
+                flexShrink: 0,
+                color: readiness.missing.length > 0 ? colors.danger : readiness.withoutSections.length > 0 ? colors.warning : colors.success,
               }}
-            >
-              <th style={{ padding: '12px 14px', width: '50px' }}>ORDEN</th>
-              <th style={{ padding: '12px 14px' }}>TÍTULO & ARTISTA</th>
-              <th style={{ padding: '12px 14px' }}>BPM SHOW</th>
-              <th style={{ padding: '12px 14px' }}>TONO SHOW (CAMELOT)</th>
-              <th style={{ padding: '12px 14px', minWidth: '250px' }}>ENTRADA / TRANSICIÓN</th>
-              <th style={{ padding: '12px 14px' }}>DURACIÓN</th>
-              <th style={{ padding: '12px 14px' }}>NOTAS DEL DIRECTOR</th>
-              <th style={{ padding: '12px 14px', textAlign: 'right', width: '120px' }}>ACCIONES</th>
-            </tr>
-          </thead>
-          <tbody>
-            {!activePlaylist || items.length === 0 ? (
-              <tr>
-                <td colSpan={8} style={{ padding: '40px', textAlign: 'center', color: 'var(--b-muted)', fontSize: '13px' }}>
-                  No hay canciones en este setlist. Pulsa [+ AÑADIR CANCIÓN] para elegirlas de la librería.
-                </td>
-              </tr>
-            ) : (
-              items.map((item, index) => {
-                const isFirst = index === 0
-                const isLast = index === items.length - 1
-                const song = songsById.get(item.songId)
-                const prevSong = index > 0 ? songsById.get(items[index - 1].songId) : null
-                const notice = transitionEntryNotice(index, item.transitionMode, prevSong)
-                const dur = itemDuration(item, song)
-                const usesCountIn = item.transitionMode !== 'gapless'
-
-                return (
-                  <tr
-                    key={item.id}
-                    data-testid="setlist-row"
-                    data-song-title={item.title}
-                    style={{
-                      borderBottom: '1px solid var(--b-hover)',
-                      background: index % 2 === 0 ? 'var(--b-card)' : 'var(--b-surface)',
-                      verticalAlign: 'top',
-                    }}
-                  >
-                    {/* ORDER # */}
-                    <td style={{ padding: '12px 14px', fontFamily: mono, fontWeight: 700 }}>
-                      <span style={{ color: 'var(--b-accent)' }}>#{String(index + 1).padStart(2, '0')}</span>
-                    </td>
-
-                    {/* TITLE + LIBRERIA */}
-                    <td
-                      style={{ padding: '12px 14px', minWidth: '160px', cursor: song ? 'pointer' : 'default' }}
-                      onClick={() => {
-                        if (song) setActiveSongId(song.id)
-                      }}
-                      title={song ? 'Fijar como canción activa transversal' : undefined}
-                    >
-                      <div style={{ fontWeight: 700, fontSize: '14px', color: 'var(--b-text)' }}>{song?.title ?? item.title}</div>
-                      <div style={{ fontSize: '11px', color: 'var(--b-muted)' }}>{song?.artist ?? item.artist}</div>
-                      <div style={{ fontSize: '10px', fontFamily: mono, marginTop: '3px' }}>
-                        {!song ? (
-                          <span style={{ color: colors.danger }}>NO ESTÁ EN LA LIBRERÍA</span>
-                        ) : song.sections.length > 0 ? (
-                          <span style={{ color: colors.muted }}>
-                            {song.sections.length} secc. · {totalBars(song.sections)} compases
-                          </span>
-                        ) : (
-                          <span style={{ color: colors.warning }}>SIN SECCIONES</span>
-                        )}
-                      </div>
-                    </td>
-
-                    {/* BPM DEL SHOW */}
-                    <td style={{ padding: '12px 14px', fontFamily: mono, fontSize: '13px', whiteSpace: 'nowrap' }}>
-                      <CommitInput
-                        ariaLabel={`BPM del show de ${item.title}`}
-                        testId="item-bpm"
-                        inputMode="decimal"
-                        width="60px"
-                        value={String(item.bpm)}
-                        onCommit={(text) => {
-                          const n = Number(text)
-                          if (!/^\d+(\.\d+)?$/.test(text.trim()) || n < BPM_MIN || n > BPM_MAX) return false
-                          updatePlaylistSong(item.id, { bpm: n })
-                          return true
-                        }}
-                        title={`${BPM_MIN} a ${BPM_MAX}`}
-                      />
-                      {song && song.bpm !== item.bpm && (
-                        <div style={{ fontSize: '10px', color: 'var(--b-muted)', marginTop: '3px' }}>orig. {song.bpm}</div>
-                      )}
-                    </td>
-
-                    {/* TONO DEL SHOW */}
-                    <td style={{ padding: '12px 14px', fontFamily: mono }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                        <CommitInput
-                          ariaLabel={`Tono del show de ${item.title}`}
-                          testId="item-showkey"
-                          width="54px"
-                          value={item.showKey}
-                          onCommit={(text) => {
-                            updatePlaylistSong(item.id, { showKey: text.trim() })
-                            return true
-                          }}
-                        />
-                        {item.camelot && (
-                          <span
-                            style={{
-                              background: 'var(--b-hover)',
-                              border: '1px solid var(--b-border-strong)',
-                              padding: '1px 6px',
-                              borderRadius: 'var(--b-radius-field)',
-                              fontSize: '10px',
-                              color: 'var(--b-text)',
-                            }}
-                          >
-                            {item.camelot}
-                          </span>
-                        )}
-                      </div>
-                      {(song?.key ?? item.key) && (song?.key ?? item.key) !== item.showKey && (
-                        <div style={{ fontSize: '10px', color: 'var(--b-muted)', marginTop: '3px' }}>orig. {song?.key ?? item.key}</div>
-                      )}
-                    </td>
-
-                    {/* TRANSICION, CONTEO Y PAUSA */}
-                    <td style={{ padding: '12px 14px', minWidth: '250px', maxWidth: '320px' }}>
-                      <select
-                        aria-label={`Transición de ${item.title}`}
-                        data-testid="item-transition"
-                        value={item.transitionMode}
-                        onChange={(e) => updatePlaylistSong(item.id, { transitionMode: e.target.value as TransitionMode })}
-                        style={{
-                          background: 'var(--b-elevated)',
-                          border: '1px solid var(--b-border)',
-                          borderRadius: 'var(--b-radius-field)',
-                          padding: '4px 8px',
-                          color: MODE_COLOR[item.transitionMode],
-                          fontFamily: mono,
-                          fontSize: '11px',
-                          fontWeight: 700,
-                          outlineOffset: '1px',
-                        }}
-                      >
-                        {TRANSITION_MODES.map((m) => (
-                          <option key={m} value={m}>
-                            [{TRANSITION_LABELS[m]}]
-                          </option>
-                        ))}
-                      </select>
-                      <div data-testid="item-transition-help" style={{ fontSize: '11px', color: 'var(--b-muted)', marginTop: '4px', lineHeight: 1.4 }}>
-                        {TRANSITION_EXPLANATIONS[item.transitionMode]}
-                      </div>
-
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 10px', marginTop: '6px', alignItems: 'center', fontSize: '11px', fontFamily: mono, color: 'var(--b-text-soft)' }}>
-                        {usesCountIn ? (
-                          <>
-                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                              CONTEO
-                              <select
-                                aria-label={`Compases de conteo de ${item.title}`}
-                                data-testid="item-countin"
-                                value={item.countInBars}
-                                onChange={(e) => updatePlaylistSong(item.id, { countInBars: Number(e.target.value) })}
-                                style={{ background: 'var(--b-elevated)', border: '1px solid var(--b-border)', borderRadius: 'var(--b-radius-field)', color: 'var(--b-text)', fontFamily: mono, fontSize: '11px', padding: '2px 4px' }}
-                              >
-                                {Array.from({ length: COUNT_IN_BARS_MAX + 1 }, (_, n) => (
-                                  <option key={n} value={n}>
-                                    {n} {n === 1 ? 'compás' : 'compases'}
-                                  </option>
-                                ))}
-                              </select>
-                            </label>
-                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', cursor: 'pointer' }}>
-                              <input
-                                type="checkbox"
-                                aria-label={`Conteo hablado de ${item.title}`}
-                                data-testid="item-countin-voice"
-                                checked={item.countInVoice}
-                                disabled={item.countInBars === 0}
-                                onChange={(e) => updatePlaylistSong(item.id, { countInVoice: e.target.checked })}
-                                style={{ accentColor: colors.orange }}
-                              />
-                              VOZ
-                            </label>
-                          </>
-                        ) : (
-                          <span style={{ color: 'var(--b-muted)' }}>Sin conteo.</span>
-                        )}
-                        {item.transitionMode === 'auto_count_in' && (
-                          <label style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
-                            PAUSA
-                            <CommitInput
-                              ariaLabel={`Pausa en segundos antes de ${item.title}`}
-                              testId="item-gap"
-                              inputMode="decimal"
-                              width="48px"
-                              value={String(item.gapSec)}
-                              onCommit={(text) => {
-                                const n = Number(text.replace(',', '.'))
-                                if (text.trim() === '' || !Number.isFinite(n) || n < 0 || n > GAP_SEC_MAX) return false
-                                updatePlaylistSong(item.id, { gapSec: n })
-                                return true
-                              }}
-                              title={`0 a ${GAP_SEC_MAX} segundos`}
-                            />
-                            s
-                          </label>
-                        )}
-                      </div>
-
-                      {notice && (
-                        <div
-                          data-testid={notice.level === 'warn' ? 'item-transition-warning' : 'item-transition-info'}
-                          style={{
-                            display: 'flex',
-                            gap: '5px',
-                            marginTop: '6px',
-                            fontSize: '11px',
-                            lineHeight: 1.4,
-                            color: notice.level === 'warn' ? colors.warning : 'var(--b-muted)',
-                          }}
-                        >
-                          {notice.level === 'warn' ? (
-                            <AlertTriangle size={12} style={{ flexShrink: 0, marginTop: '2px' }} />
-                          ) : (
-                            <Info size={12} style={{ flexShrink: 0, marginTop: '2px' }} />
-                          )}
-                          <span>{notice.text}</span>
-                        </div>
-                      )}
-                    </td>
-
-                    {/* DURATION */}
-                    <td style={{ padding: '12px 14px', fontFamily: mono, fontSize: '12px', whiteSpace: 'nowrap' }}>
-                      {formatDuration(dur.sec)}
-                      <div style={{ fontSize: '10px', color: 'var(--b-muted)' }}>{dur.byBars ? 'por compases' : 'estimada'}</div>
-                    </td>
-
-                    {/* NOTES */}
-                    <td style={{ padding: '12px 14px', fontSize: '12px', color: 'var(--b-muted)', maxWidth: '220px', minWidth: '140px' }}>
-                      <input
-                        type="text"
-                        aria-label={`Notas de ${item.title}`}
-                        value={item.notes || ''}
-                        onChange={(e) => updatePlaylistSong(item.id, { notes: e.target.value })}
-                        placeholder="Nota técnica..."
-                        style={{
-                          width: '100%',
-                          background: 'transparent',
-                          border: '1px solid transparent',
-                          borderRadius: 'var(--b-radius-field)',
-                          padding: '4px 6px',
-                          color: 'var(--b-text-soft)',
-                          fontSize: '11px',
-                        }}
-                        onFocus={(e) => (e.currentTarget.style.borderColor = 'var(--b-border)')}
-                        onBlur={(e) => (e.currentTarget.style.borderColor = 'transparent')}
-                      />
-                    </td>
-
-                    {/* ACTIONS */}
-                    <td style={{ padding: '12px 14px', textAlign: 'right' }}>
-                      <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '4px' }}>
-                        <button
-                          disabled={isFirst}
-                          onClick={() => reorderSongs(index, index - 1)}
-                          title="Mover arriba"
-                          aria-label={`Mover ${item.title} arriba`}
-                          style={{
-                            background: 'var(--b-elevated)',
-                            border: '1px solid transparent',
-                            color: isFirst ? 'var(--b-disabled)' : 'var(--b-text)',
-                            borderRadius: 'var(--b-radius-field)',
-                            padding: '4px 6px',
-                            cursor: isFirst ? 'not-allowed' : 'pointer',
-                          }}
-                        >
-                          <ArrowUp size={13} />
-                        </button>
-
-                        <button
-                          disabled={isLast}
-                          onClick={() => reorderSongs(index, index + 1)}
-                          title="Mover abajo"
-                          aria-label={`Mover ${item.title} abajo`}
-                          style={{
-                            background: 'var(--b-elevated)',
-                            border: '1px solid transparent',
-                            color: isLast ? 'var(--b-disabled)' : 'var(--b-text)',
-                            borderRadius: 'var(--b-radius-field)',
-                            padding: '4px 6px',
-                            cursor: isLast ? 'not-allowed' : 'pointer',
-                          }}
-                        >
-                          <ArrowDown size={13} />
-                        </button>
-
-                        <button
-                          onClick={() => removeSongFromPlaylist(item.id)}
-                          title="Quitar del setlist (la canción sigue en la librería)"
-                          aria-label={`Quitar ${item.title} del setlist`}
-                          style={{
-                            background: 'var(--b-elevated)',
-                            border: '1px solid transparent',
-                            color: 'var(--b-danger)',
-                            borderRadius: 'var(--b-radius-field)',
-                            padding: '4px 6px',
-                            cursor: 'pointer',
-                          }}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })
-            )}
-          </tbody>
-        </table>
+            />
+            <div data-testid="setlist-stage-status" style={{ minWidth: 0 }}>
+              {readiness.total === 0 ? (
+                <span style={{ color: 'var(--b-muted)' }}>Añade canciones para ver qué necesita el líder.</span>
+              ) : (
+                <>
+                  {readiness.missing.length > 0 && (
+                    <div style={{ color: 'var(--b-danger-text)' }}>{songCount(readiness.missing.length)} {readiness.missing.length === 1 ? 'ya no está' : 'ya no están'} en la librería.</div>
+                  )}
+                  {readiness.withoutSections.length > 0 && (
+                    <div style={{ color: 'var(--b-warning-text)' }}>
+                      {songCount(readiness.withoutSections.length)} sin secciones: el líder no conoce su final y entra a la siguiente con MANUAL CUE.
+                    </div>
+                  )}
+                  {readiness.missing.length === 0 && readiness.withoutSections.length === 0 && (
+                    <div style={{ color: 'var(--b-success-text)' }}>Todas tienen secciones: el líder respeta estas transiciones y conteos.</div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+          <div style={{ fontSize: '11px', color: 'var(--b-muted)', marginTop: '6px', lineHeight: 1.4 }}>
+            {localOnly
+              ? 'Este Hub guarda solo en este navegador: el líder no recibe el setlist hasta que el Hub sincronice con la nube.'
+              : 'El líder trae el setlist de la nube al arrancar con sesión iniciada o con «Sincronizar ahora»; sin red usa su última copia.'}
+          </div>
+        </div>
       </div>
 
-      {/* ADD SONG FROM LIBRARY */}
+      {/* LISTA DEL SETLIST: filas compactas en escritorio, tarjetas en pantallas angostas */}
+      <div ref={listRef} className={`sl-list-wrap${layout.cards ? ' is-cards' : ''}${layout.coarse ? ' is-coarse' : ''}`} data-testid="setlist-list">
+        {!activePlaylist || items.length === 0 ? (
+          <div style={{ padding: '40px 16px', textAlign: 'center', color: 'var(--b-muted)', fontSize: '13px' }}>
+            {playlists.length === 0
+              ? 'Todavía no hay setlists. Pulsa NUEVO SETLIST para crear el primero.'
+              : 'No hay canciones en este setlist. Pulsa AÑADIR CANCIÓN para elegirlas de la librería.'}
+          </div>
+        ) : (
+          <>
+            <div className="sl-head" aria-hidden="true">
+              <span />
+              <span>#</span>
+              <span>CANCIÓN</span>
+              <span>BPM SHOW</span>
+              <span>TONO SHOW</span>
+              <span>ENTRADA</span>
+              <span>DURACIÓN</span>
+              <span>ACCIONES</span>
+            </div>
+            <ol className="sl-list" aria-label={`Canciones de ${activePlaylist.name}`}>
+              {items.map((item, index) => (
+                <SetlistItemCard
+                  key={item.id}
+                  item={item}
+                  index={index}
+                  count={items.length}
+                  song={songsById.get(item.songId)}
+                  prevSong={index > 0 ? songsById.get(items[index - 1].songId) : null}
+                  canEdit={canEdit}
+                  expanded={expanded.has(item.id)}
+                  onToggle={() => toggleExpanded(item.id)}
+                  dragging={drag?.from === index}
+                  dropEdge={marker?.index === index ? marker.edge : null}
+                  rowRef={(el) => registerRow(index, el)}
+                  handleProps={handleProps(index)}
+                  onMove={(from, to, focus) => move(from, to, focus)}
+                  onHandleKeyDown={(e) => {
+                    const to = keyboardTarget(e.key, index, items.length)
+                    if (to === null) return
+                    e.preventDefault()
+                    move(index, to, 'handle')
+                  }}
+                  registerControl={(name, el) => {
+                    const k = `${item.id}:${name}`
+                    if (el) controls.current.set(k, el)
+                    else controls.current.delete(k)
+                  }}
+                  onUpdate={(updates) => updatePlaylistSong(item.id, updates)}
+                  onRemove={() => removeSongFromPlaylist(item.id)}
+                  onPickSong={(song) => setActiveSongId(song.id)}
+                  onCompleteSections={(song) => setEditingSong(song)}
+                />
+              ))}
+            </ol>
+          </>
+        )}
+      </div>
+      <div className="hub-sr-only" role="status" aria-live="polite">
+        {announcement}
+      </div>
+
+      {/* AÑADIR DESDE LA LIBRERIA */}
       {showAddSongModal && activePlaylist && (
         <SetlistAddSongModal
           songs={songs}
@@ -823,102 +508,51 @@ export const PlaylistsHubView: React.FC = () => {
         />
       )}
 
-      {/* CREATE NEW PLAYLIST MODAL */}
-      {showNewPlaylistModal && (
-        <div
-          style={{
-            position: 'fixed',
-            top: 0,
-            left: 0,
-            width: '100vw',
-            height: '100vh',
-            background: 'var(--b-overlay)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            zIndex: 9999,
-            padding: '16px',
-            boxSizing: 'border-box',
+      {/* COMPLETAR SECCIONES DE UNA CANCION DEL SETLIST, sin salir de Setlists */}
+      {editingSong && (
+        <SongEditorModal
+          initial={editingSong}
+          defaultArtist={activeBand?.name ?? ''}
+          onCancel={() => setEditingSong(null)}
+          onSave={(song) => {
+            saveSong(song)
+            setEditingSong(null)
           }}
-        >
-          <div
-            style={{
-              background: 'var(--b-modal)',
-              border: '1px solid transparent',
-              borderRadius: 'var(--b-radius-card)',
-              padding: 'clamp(16px, 4vw, 24px)',
-              width: '100%',
-              maxWidth: '420px',
-              maxHeight: '90dvh',
-              overflowY: 'auto',
-            }}
-          >
-            <h3 style={{ margin: '0 0 16px 0', fontFamily: mono, fontSize: '16px' }}>
-              NUEVO SETLIST PARA {activeBand?.name.toUpperCase()}
-            </h3>
-            <form onSubmit={handleCreateNewPlaylist} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
-              <div>
-                <label htmlFor="new-playlist-name" style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: mono }}>
-                  NOMBRE DEL SETLIST
-                </label>
-                <input
-                  id="new-playlist-name"
-                  type="text"
-                  value={newPlaylistName}
-                  onChange={(e) => setNewPlaylistName(e.target.value)}
-                  placeholder="Ej: Acústico Teatros 2026"
-                  required
-                  style={{
-                    width: '100%',
-                    background: 'var(--b-input)',
-                    border: '1px solid var(--b-border)',
-                    borderRadius: 'var(--b-radius-field)',
-                    padding: '10px',
-                    color: 'var(--b-text)',
-                    marginTop: '4px',
-                    boxSizing: 'border-box',
-                  }}
-                />
-              </div>
-
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
-                <button
-                  type="button"
-                  onClick={() => setShowNewPlaylistModal(false)}
-                  style={{
-                    background: 'var(--b-elevated)',
-                    border: '1px solid transparent',
-                    color: 'var(--b-muted)',
-                    padding: '8px 16px',
-                    borderRadius: 'var(--b-radius-field)',
-                    cursor: 'pointer',
-                  }}
-                >
-                  CANCELAR
-                </button>
-                <button
-                  type="submit"
-                  style={{
-                    background: 'var(--b-cobalt)',
-                    border: 'none',
-                    color: 'var(--b-on-strong)',
-                    padding: '8px 20px',
-                    borderRadius: 'var(--b-radius-field)',
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
-                >
-                  CREAR SETLIST
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
+        />
       )}
 
-      {showOptimizer && activePlaylist && (
-        <SetlistOptimizerModal playlist={activePlaylist} onClose={() => setShowOptimizer(false)} />
+      {/* NUEVO SETLIST */}
+      {showNewPlaylistModal && (
+        <HubModal title={`Nuevo setlist para ${activeBand?.name ?? 'la banda'}`} onClose={() => setShowNewPlaylistModal(false)} maxWidth="420px" testId="new-playlist-modal">
+          <form onSubmit={handleCreateNewPlaylist} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            <div>
+              <label htmlFor="new-playlist-name" style={labelStyle}>
+                NOMBRE DEL SETLIST
+              </label>
+              <input
+                id="new-playlist-name"
+                type="text"
+                value={newPlaylistName}
+                onChange={(e) => setNewPlaylistName(e.target.value)}
+                placeholder="Ej: Acústico Teatros 2026"
+                required
+                autoFocus
+                style={{ ...inputStyle, padding: '10px' }}
+              />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap' }}>
+              <button type="button" onClick={() => setShowNewPlaylistModal(false)} className="sl-btn hub-press" style={{ background: 'transparent', color: 'var(--b-muted)' }}>
+                CANCELAR
+              </button>
+              <button type="submit" className="hub-press sl-touch sl-primary" style={primaryButton()}>
+                CREAR SETLIST
+              </button>
+            </div>
+          </form>
+        </HubModal>
       )}
+
+      {showOptimizer && activePlaylist && <SetlistOptimizerModal playlist={activePlaylist} onClose={() => setShowOptimizer(false)} />}
 
       {showHistory && activePlaylist && (
         <EntityHistoryModal target={{ kind: 'playlist', entity: activePlaylist }} onClose={() => setShowHistory(false)} />

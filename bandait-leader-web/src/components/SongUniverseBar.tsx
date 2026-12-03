@@ -3,7 +3,8 @@ import { Disc3, Library, ListMusic, Mic, SlidersVertical, X } from 'lucide-react
 import { useHub } from '../context/hubContextCore'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import type { HubView, SongsSegment } from './shell/hubViews'
-import { colors, ghostButton, mono, radius } from './hubStyles'
+import { colors, mono } from './hubStyles'
+import '../styles/setlists.css'
 
 interface Props {
   currentView: HubView
@@ -16,123 +17,67 @@ interface Props {
  * Barra contextual transversal del Universo de la Canción:
  * Mantiene el tema elegido en foco y permite saltar en 1 clic entre Librería, Stems, Ensayo,
  * Estudio DAW y Setlists sin volver a buscar la canción.
+ *
+ * Siempre una sola fila: en el telefono los saltos se deslizan en horizontal (scroll-snap) entre
+ * el nombre de la cancion y el boton de cerrar, que quedan fijos. Con dedo cada pildora mide
+ * 44 px de alto; con raton queda compacta (28 px). Estilos en styles/setlists.css (.sub-*).
  */
 export const SongUniverseBar: React.FC<Props> = ({ currentView, currentSegment, studioEnabled, onNavigate }) => {
   const { activeSong, setActiveSongId } = useHub()
-  // Con dedo (movil o pantalla tactil) cada pildora llega a 44 px; con raton queda compacta.
   const touch = useMediaQuery('(max-width: 767px), (pointer: coarse)', false)
   if (!activeSong) return null
-  const target = touch ? '44px' : '28px'
 
-  const pill = (active: boolean): React.CSSProperties => ({
-    ...ghostButton,
-    padding: '4px 9px',
-    fontSize: '11px',
-    minHeight: target,
-    borderRadius: radius.control,
-    background: active ? 'var(--b-accent)' : 'var(--b-elevated)',
-    color: active ? 'var(--b-on-accent)' : colors.text,
-    border: active ? '1px solid var(--b-accent)' : '1px solid var(--b-border)',
-    fontWeight: active ? 700 : 600,
-  })
+  const jumps: Array<{ id: string; label: string; icon: React.ReactNode; active: boolean; go: () => void }> = [
+    { id: 'library', label: 'LIBRERÍA', icon: <Library size={12} />, active: currentView === 'songs' && currentSegment === 'library', go: () => onNavigate('songs', 'library') },
+    { id: 'stems', label: 'STEMS', icon: <Disc3 size={12} />, active: currentView === 'songs' && currentSegment === 'stems', go: () => onNavigate('songs', 'stems') },
+    { id: 'rehearsal', label: 'ENSAYO', icon: <Mic size={12} />, active: currentView === 'rehearsal', go: () => onNavigate('rehearsal') },
+    ...(studioEnabled
+      ? [{ id: 'studio', label: 'ESTUDIO', icon: <SlidersVertical size={12} />, active: currentView === 'studio', go: () => onNavigate('studio') }]
+      : []),
+    { id: 'setlists', label: 'SETLISTS', icon: <ListMusic size={12} />, active: currentView === 'setlists', go: () => onNavigate('setlists') },
+  ]
 
   return (
     <div
       role="region"
       aria-label="Canción activa en el universo Bandait"
       data-testid="song-universe-bar"
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        flexWrap: 'wrap',
-        gap: '8px',
-        padding: '6px 14px',
-        background: 'var(--b-surface)',
-        borderBottom: '1px solid var(--b-border-soft)',
-        fontSize: '12px',
-      }}
+      className={`sub-bar${touch ? ' sub-touch' : ''}`}
     >
-      <span
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '6px',
-          fontFamily: mono,
-          fontSize: '11px',
-          color: colors.muted,
-          minWidth: 0,
-        }}
-      >
+      <span className="sub-song" style={{ fontFamily: mono }}>
         <Disc3 size={14} style={{ color: 'var(--b-accent)', flexShrink: 0 }} />
-        <strong style={{ color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '200px' }}>
+        <strong className="hub-ellipsis" style={{ color: colors.text }} title={activeSong.title}>
           {activeSong.title}
         </strong>
-        <span>{activeSong.bpm} BPM</span>
-        {activeSong.key && <span style={{ color: colors.cobalt, fontWeight: 700 }}>{activeSong.key}</span>}
+        <span style={{ flexShrink: 0 }}>{activeSong.bpm} BPM</span>
+        {activeSong.key && <span style={{ color: colors.cobalt, fontWeight: 700, flexShrink: 0 }}>{activeSong.key}</span>}
       </span>
 
-      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '5px', marginLeft: 'auto' }}>
-        <button
-          type="button"
-          onClick={() => onNavigate('songs', 'library')}
-          style={pill(currentView === 'songs' && currentSegment === 'library')}
-          data-testid="universe-jump-library"
-        >
-          <Library size={12} /> LIBRERÍA
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigate('songs', 'stems')}
-          style={pill(currentView === 'songs' && currentSegment === 'stems')}
-          data-testid="universe-jump-stems"
-        >
-          <Disc3 size={12} /> STEMS
-        </button>
-        <button
-          type="button"
-          onClick={() => onNavigate('rehearsal')}
-          style={pill(currentView === 'rehearsal')}
-          data-testid="universe-jump-rehearsal"
-        >
-          <Mic size={12} /> ENSAYO
-        </button>
-        {studioEnabled && (
+      <nav className="sub-jumps" aria-label="Ir con la canción activa a">
+        {jumps.map((j) => (
           <button
+            key={j.id}
             type="button"
-            onClick={() => onNavigate('studio')}
-            style={pill(currentView === 'studio')}
-            data-testid="universe-jump-studio"
+            onClick={j.go}
+            className={`sub-pill hub-press${j.active ? ' is-active' : ''}`}
+            aria-current={j.active ? 'page' : undefined}
+            data-testid={`universe-jump-${j.id}`}
+            style={{ fontFamily: mono }}
           >
-            <SlidersVertical size={12} /> ESTUDIO
+            {j.icon} {j.label}
           </button>
-        )}
-        <button
-          type="button"
-          onClick={() => onNavigate('setlists')}
-          style={pill(currentView === 'setlists')}
-          data-testid="universe-jump-setlists"
-        >
-          <ListMusic size={12} /> SETLISTS
-        </button>
-        <button
-          type="button"
-          onClick={() => setActiveSongId(null)}
-          aria-label="Desfijar canción activa"
-          title="Ocultar barra de canción activa"
-          style={{
-            ...ghostButton,
-            padding: '4px 6px',
-            minHeight: target,
-            minWidth: target,
-            justifyContent: 'center',
-            borderRadius: radius.control,
-            background: 'transparent',
-            color: colors.muted,
-          }}
-        >
-          <X size={13} />
-        </button>
-      </div>
+        ))}
+      </nav>
+
+      <button
+        type="button"
+        onClick={() => setActiveSongId(null)}
+        aria-label="Desfijar canción activa"
+        title="Ocultar barra de canción activa"
+        className="sub-close hub-press"
+      >
+        <X size={13} />
+      </button>
     </div>
   )
 }

@@ -14,6 +14,7 @@ import {
 import { DEFAULT_SECTION_BARS, parseChordProSong, type ParsedSection } from '../services/chordpro'
 import { uuidv4 } from '../services/uuid'
 import { HubModal } from './HubModal'
+import { DiscardChangesDialog } from './DiscardChangesDialog'
 import { ChordProPreview } from './ChordProPreview'
 import { SongAnalysisPanel, type AcceptedDraft } from './SongAnalysisPanel'
 import {
@@ -105,6 +106,33 @@ export const SongEditorModal: React.FC<Props> = ({ initial, defaultArtist, onSav
   const duration = bpmValid && bpbValid ? estimateDurationSec(total, beatsPerBar, bpm) : null
 
   const parsedPaste = useMemo(() => (pasteText.trim() ? parseChordProSong(pasteText) : null), [pasteText])
+
+  // Cambios sin guardar: se compara lo editable del formulario con su estado al abrir (la vista
+  // previa de cada seccion no cuenta). Un ChordPro pegado y no aplicado tambien es trabajo.
+  const formKey = JSON.stringify([
+    title,
+    artist,
+    bpmText,
+    beatsPerBarText,
+    beatUnit,
+    key,
+    camelot,
+    notes,
+    sections.map((s) => [s.id, s.kind, s.label, s.barsText, s.chordpro, s.cueMode, s.cueCustom]),
+  ])
+  const [initialFormKey] = useState(formKey)
+  const dirty = formKey !== initialFormKey || pasteText.trim() !== ''
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
+
+  /** Esc, la X y CANCELAR: cierran solo si no hay cambios; si los hay, preguntan antes. */
+  const requestClose = () => {
+    if (confirmDiscard) {
+      setConfirmDiscard(false)
+      return
+    }
+    if (dirty) setConfirmDiscard(true)
+    else onCancel()
+  }
 
   const updateSection = (index: number, patch: Partial<SectionDraft>) => {
     setSections((prev) => prev.map((s, i) => (i === index ? { ...s, ...patch } : s)))
@@ -240,11 +268,10 @@ export const SongEditorModal: React.FC<Props> = ({ initial, defaultArtist, onSav
 
   return (
     <HubModal
-      title={initial ? `EDITAR CANCIÓN // ${initial.title.toUpperCase()}` : 'NUEVA CANCIÓN'}
-      onClose={onCancel}
+      title={initial ? `Editar canción · ${initial.title}` : 'Nueva canción'}
+      onClose={requestClose}
       maxWidth="860px"
       testId="song-editor"
-      closeOnEscape={false}
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', minWidth: 0 }}>
         {/* DATOS DE LA CANCION */}
@@ -398,12 +425,12 @@ export const SongEditorModal: React.FC<Props> = ({ initial, defaultArtist, onSav
             )}
             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
               {sections.length === 0 ? (
-                <button type="button" disabled={!parsedPaste?.sections.length} onClick={() => applyPaste('replace')} style={primaryButton(colors.cobalt)}>
+                <button type="button" disabled={!parsedPaste?.sections.length} onClick={() => applyPaste('replace')} className="hub-press sl-primary" style={primaryButton()}>
                   APLICAR SECCIONES
                 </button>
               ) : (
                 <>
-                  <button type="button" disabled={!parsedPaste?.sections.length} onClick={() => applyPaste('replace')} style={primaryButton(colors.cobalt)}>
+                  <button type="button" disabled={!parsedPaste?.sections.length} onClick={() => applyPaste('replace')} className="hub-press sl-primary" style={primaryButton()}>
                     REEMPLAZAR SECCIONES
                   </button>
                   <button type="button" disabled={!parsedPaste?.sections.length} onClick={() => applyPaste('append')} style={ghostButton}>
@@ -607,17 +634,31 @@ export const SongEditorModal: React.FC<Props> = ({ initial, defaultArtist, onSav
         )}
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap', borderTop: '1px solid var(--b-border-soft)', paddingTop: '12px' }}>
-          <button type="button" onClick={onCancel} style={{ ...ghostButton, background: 'transparent', color: colors.muted }}>
+          <button type="button" onClick={requestClose} className="hub-press sl-touch" style={{ ...ghostButton, background: 'transparent', color: colors.muted }}>
             CANCELAR
           </button>
-          <button type="button" onClick={handleSave} style={primaryButton()} data-testid="song-save">
+          <button type="button" onClick={handleSave} className="hub-press sl-touch sl-primary" style={primaryButton()} data-testid="song-save">
             GUARDAR CANCIÓN
           </button>
         </div>
-        <div style={{ fontSize: '11px', color: colors.disabled, fontFamily: mono }}>
-          Los cambios se guardan al pulsar GUARDAR CANCIÓN.
+        <div data-testid="song-editor-dirty" style={{ fontSize: '11px', color: dirty ? colors.warning : colors.muted, fontFamily: mono }}>
+          {dirty ? 'Hay cambios sin guardar: se guardan al pulsar GUARDAR CANCIÓN.' : 'Los cambios se guardan al pulsar GUARDAR CANCIÓN.'}
         </div>
       </div>
+      {confirmDiscard && (
+        <DiscardChangesDialog
+          title="¿Descartar los cambios?"
+          message={initial ? `Los cambios en "${initial.title}" no se han guardado y se perderán.` : 'La canción nueva no se ha guardado y se perderá.'}
+          cancelLabel="Seguir editando"
+          confirmLabel="Descartar"
+          testId="song-editor-discard"
+          onCancel={() => setConfirmDiscard(false)}
+          onConfirm={() => {
+            setConfirmDiscard(false)
+            onCancel()
+          }}
+        />
+      )}
     </HubModal>
   )
 }

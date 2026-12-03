@@ -28,7 +28,7 @@ test.describe('Web Admin Hub - Ola 3 (VCS, Optimizador IO, Universo Canción, DS
 
     // 2. Saltar a Setlists en 1 clic desde SongUniverseBar y abrir Optimizador IA/IO + LAB
     await page.getByTestId('universe-jump-setlists').click();
-    await expect(page.getByRole('heading', { name: /Programación de Setlists/ })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Setlists', exact: true })).toBeVisible();
 
     await page.getByTestId('open-setlist-optimizer').click();
     const optModal = page.getByTestId('setlist-optimizer-modal');

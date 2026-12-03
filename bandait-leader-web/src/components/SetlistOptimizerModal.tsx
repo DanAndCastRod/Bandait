@@ -71,7 +71,7 @@ export const SetlistOptimizerModal: React.FC<Props> = ({ playlist, onClose }) =>
   }
 
   return (
-    <HubModal title="OPTIMIZADOR DE SETLIST (IA / IO)" onClose={onClose} maxWidth="640px" testId="setlist-optimizer-modal">
+    <HubModal title="Optimizar el orden del setlist" onClose={onClose} maxWidth="640px" testId="setlist-optimizer-modal">
       <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', fontSize: '13px' }}>
         {/* Selector de perfil dramatico + LAB toggle */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
@@ -249,13 +249,14 @@ export const SetlistOptimizerModal: React.FC<Props> = ({ playlist, onClose }) =>
         </div>
 
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', flexWrap: 'wrap' }}>
-          <button type="button" onClick={onClose} style={ghostButton}>
+          <button type="button" onClick={onClose} className="hub-press sl-touch" style={ghostButton}>
             CANCELAR
           </button>
           <button
             type="button"
             disabled={!sharing.activeCanEdit || !orderChanged}
             onClick={handleApply}
+            className="hub-press sl-touch sl-primary"
             style={primaryButton()}
             data-testid="setlist-optimizer-apply"
           >
