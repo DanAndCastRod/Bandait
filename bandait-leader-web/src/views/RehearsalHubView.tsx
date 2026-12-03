@@ -1,5 +1,26 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AArrowDown, AArrowUp, ArrowRight, CloudDownload, Keyboard, Maximize2, Minimize2, Minus, Music, Pause, Pencil, Play, Plus, Repeat, SkipBack, SkipForward, Sliders } from 'lucide-react'
+import {
+  AArrowDown,
+  AArrowUp,
+  ArrowRight,
+  CloudDownload,
+  Grid3x3,
+  Keyboard,
+  Maximize2,
+  Mic,
+  MicOff,
+  Minimize2,
+  Minus,
+  Music,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  Repeat,
+  SkipBack,
+  SkipForward,
+  Sliders,
+} from 'lucide-react'
 import { useHub } from '../context/hubContextCore'
 import { useGlobalAudioEngine } from '../context/globalAudioContextCore'
 import { useSplitLocalSaved } from '../context/splitQueueContextCore'
@@ -29,12 +50,52 @@ import { stemSessionKey } from '../services/globalAudioCore'
 import { barAtTime, sectionIndexAtBar, sectionSpans, type SectionSpan } from '../services/stemTiming'
 import { useStemCloudTarget } from '../hooks/useStemCloudTarget'
 import { onCloudStemsChanged } from '../services/stemCloudEvents'
+import { buildQueue, entryAfterEnd, entryOnPlay, isNaturalEnd, nextPlayableIndex, previousPlayableIndex, resolveCurrent, transitionLabel, type QueueEntry } from '../services/rehearsalQueue'
+import { withoutMeMutedIds, withoutMeReason, withoutMeStatus } from '../services/rehearsalWithoutMe'
+import { parseChordDefines } from '../services/chordShapes'
 import type { Song } from '../types/hub'
 import type { SongFocusRequest } from '../components/shell/hubViews'
+import { SegmentedControl } from '../components/SegmentedControl'
+import { SetlistQueuePanel } from '../components/rehearsal/SetlistQueuePanel'
+import { SetlistCueBar, type EntryRequest, type SetlistCue } from '../components/rehearsal/SetlistCueBar'
+import { RehearsalChordPanel } from '../components/rehearsal/RehearsalChordPanel'
+import { readChordInstrument, readChordPanel, writeChordInstrument, writeChordPanel, type ChordInstrument } from '../components/rehearsal/chordInstrument'
 import { cardStyle, colors, labelStyle, mono, primaryButton, smallInputStyle, viewStyle } from '../components/hubStyles'
 import '../styles/audio.css'
+import '../styles/rehearsal.css'
 
 type PrompterMode = 'chords' | 'lyrics'
+type RehearsalMode = 'song' | 'setlist'
+
+const MODE_KEY = 'bandait_rehearsal_mode'
+const SETLIST_KEY = 'bandait_rehearsal_setlist'
+const WITHOUT_ME_KEY = 'bandait_rehearsal_without_me'
+
+function readPref(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writePref(key: string, value: string) {
+  try {
+    window.localStorage.setItem(key, value)
+  } catch {
+    // Sin localStorage (modo privado, bloqueado): la preferencia dura lo que dure la vista.
+  }
+}
+
+const MODE_OPTIONS = [
+  { id: 'song' as const, label: 'UNA CANCIÓN' },
+  { id: 'setlist' as const, label: 'SETLIST' },
+]
+
+function countHint(entry: Pick<QueueEntry, 'countInBars'> | null): string | null {
+  if (!entry || entry.countInBars <= 0) return null
+  return `Con conteo de ${entry.countInBars} ${entry.countInBars === 1 ? 'compás' : 'compases'}.`
+}
 
 interface Props {
   onOpenTracks: () => void
@@ -54,7 +115,7 @@ const MANIFEST_CONCURRENCY = 4
  * React cuando cambia la seccion. Descargar es lectura: cualquier integrante puede hacerlo.
  */
 export const RehearsalHubView: React.FC<Props> = ({ onOpenTracks, onEditSong, focusRequest = null }) => {
-  const { songs, activeSongId, setActiveSongId } = useHub()
+  const { songs, activeSongId, setActiveSongId, playlists, activePlaylist } = useHub()
   const { target, bandKey } = useStemCloudTarget()
   const audio = useGlobalAudioEngine()
   const [records, setRecords] = useState<Map<string, StemSongRecord> | null>(null)
@@ -63,11 +124,30 @@ export const RehearsalHubView: React.FC<Props> = ({ onOpenTracks, onEditSong, fo
   // a ENSAYO la retoma con su posicion, tempo y tono) y solo sin nada cargado, la activa.
   const [pickedId, setPickedId] = useState<string | null>(() => focusRequest?.songId ?? audio.currentStemSongId() ?? activeSongId)
   // Otro salto con la vista ya montada (patron "ajustar estado al cambiar una prop", sin efecto).
+  // Un salto explicito a una cancion vuelve al modo de una cancion.
+  const [mode, setModeState] = useState<RehearsalMode>(() => (!focusRequest && readPref(MODE_KEY) === 'setlist' ? 'setlist' : 'song'))
   const [seenFocus, setSeenFocus] = useState(focusRequest)
   if (focusRequest !== seenFocus) {
     setSeenFocus(focusRequest)
-    if (focusRequest) setPickedId(focusRequest.songId)
+    if (focusRequest) {
+      setPickedId(focusRequest.songId)
+      setModeState('song')
+    }
   }
+  // Modo Setlist: setlist elegido, posicion en la cola (-1 = la cancion que suena o la primera),
+  // items saltados a mano y el estado de la transicion en curso.
+  const [playlistPick, setPlaylistPick] = useState<string | null>(() => readPref(SETLIST_KEY))
+  const [queuePos, setQueuePos] = useState(-1)
+  const [skipped, setSkipped] = useState<Set<string>>(() => new Set())
+  const [waiting, setWaiting] = useState(false)
+  const [finished, setFinished] = useState(false)
+  const [entry, setEntry] = useState<EntryRequest | null>(null)
+  const tokenRef = useRef(0)
+  const [withoutMe, setWithoutMeState] = useState(() => readPref(WITHOUT_ME_KEY) === 'on')
+  const setWithoutMe = useCallback((on: boolean) => {
+    setWithoutMeState(on)
+    writePref(WITHOUT_ME_KEY, on ? 'on' : 'off')
+  }, [])
   /** Manifiestos de la nube por `${bandKey}:${songId}` (null = sin stems en la nube). */
   const [cloud, setCloud] = useState<Map<string, CloudManifest | null>>(() => new Map())
   const [cloudError, setCloudError] = useState<string | null>(null)
@@ -160,10 +240,127 @@ export const RehearsalHubView: React.FC<Props> = ({ onOpenTracks, onEditSong, fo
   const playingId = audio.currentStemSongId()
   const picked =
     options.find((o) => o.song.id === pickedId) ?? (playingId ? options.find((o) => o.song.id === playingId) : undefined) ?? options[0] ?? null
-  const song = picked?.song ?? null
+
+  // ---- modo Setlist: la cola manda la cancion ----
+  const setlistMode = mode === 'setlist'
+  const playlist = playlists.find((p) => p.id === playlistPick) ?? activePlaylist ?? playlists[0] ?? null
+  const songsById = useMemo(() => new Map(songs.map((s) => [s.id, s])), [songs])
+  const queue = useMemo(
+    () =>
+      playlist && records
+        ? buildQueue(playlist.songs, {
+            inLibrary: (id) => songsById.has(id),
+            local: (id) => records.has(id),
+            cloud: (id) => (cloud.get(cloudKey(id))?.stems.length ?? 0) > 0,
+            skipped,
+          })
+        : [],
+    [playlist, records, songsById, cloud, cloudKey, skipped]
+  )
+  const basePos = queuePos >= 0 ? queuePos : Math.max(0, queue.findIndex((e) => e.songId === playingId))
+  const currentIdx = resolveCurrent(queue, basePos)
+  // La posicion resuelta queda fija: bajar despues los stems de un tema anterior no mueve la cola
+  // (patron "ajustar estado al cambiar", converge en un paso porque el resuelto es tocable).
+  if (setlistMode && currentIdx >= 0 && currentIdx !== queuePos) setQueuePos(currentIdx)
+  const currentEntry = currentIdx >= 0 ? queue[currentIdx] : null
+  const nextIdx = currentIdx >= 0 ? nextPlayableIndex(queue, currentIdx) : -1
+  const prevIdx = currentIdx >= 0 ? previousPlayableIndex(queue, currentIdx) : -1
+
+  const song = setlistMode ? (currentEntry ? songsById.get(currentEntry.songId) ?? null : null) : picked?.song ?? null
   const record = song && records ? records.get(song.id) ?? null : null
   const manifest = song ? cloud.get(cloudKey(song.id)) ?? null : null
   const checkingCloud = pending.length > 0
+  const origin: 'local' | 'cloud' = setlistMode ? 'local' : picked?.where ?? 'local'
+
+  const resetFlow = () => {
+    setEntry(null)
+    setWaiting(false)
+    setFinished(false)
+  }
+  const setMode = (next: RehearsalMode) => {
+    if (next === mode) return
+    writePref(MODE_KEY, next)
+    resetFlow()
+    // Al volver a una cancion se queda en la que estaba sonando en la cola.
+    if (next === 'song' && song) setPickedId(song.id)
+    if (next === 'setlist') setQueuePos(-1)
+    setModeState(next)
+  }
+  const choosePlaylist = (id: string) => {
+    setPlaylistPick(id)
+    writePref(SETLIST_KEY, id)
+    setQueuePos(0)
+    setSkipped(new Set())
+    resetFlow()
+  }
+  const jumpTo = (index: number) => {
+    setQueuePos(index)
+    resetFlow()
+  }
+  const toggleSkip = (itemId: string) => {
+    setSkipped((prev) => {
+      const next = new Set(prev)
+      if (next.has(itemId)) next.delete(itemId)
+      else next.add(itemId)
+      return next
+    })
+    if (currentEntry?.itemId === itemId) resetFlow()
+  }
+  const newEntry = (plan: EntryRequest['plan']): EntryRequest => {
+    tokenRef.current += 1
+    return { token: tokenRef.current, plan, requestedAt: performance.now() }
+  }
+  // Fin natural de la cancion: se entra a la siguiente tocable con SU transicion.
+  const onSongEnded = () => {
+    if (!setlistMode || currentIdx < 0) return
+    const target = nextPlayableIndex(queue, currentIdx)
+    if (target < 0) {
+      setEntry(null)
+      setWaiting(false)
+      setFinished(true)
+      return
+    }
+    const plan = entryAfterEnd(queue[target])
+    setQueuePos(target)
+    setFinished(false)
+    if (plan.kind === 'wait') {
+      setEntry(null)
+      setWaiting(true)
+    } else {
+      setWaiting(false)
+      setEntry(newEntry(plan))
+    }
+  }
+  const onCueStart = () => {
+    if (finished) {
+      const first = nextPlayableIndex(queue, -1)
+      if (first < 0) return
+      setQueuePos(first)
+      setFinished(false)
+      setWaiting(false)
+      setEntry(newEntry(entryOnPlay(queue[first])))
+      return
+    }
+    if (!currentEntry) return
+    setWaiting(false)
+    setEntry(newEntry(entryOnPlay(currentEntry)))
+  }
+  const onEntryDone = useCallback((token: number) => setEntry((e) => (e && e.token === token ? null : e)), [])
+  const firstIdx = nextPlayableIndex(queue, -1)
+  const cue: SetlistCue | null =
+    setlistMode && currentEntry
+      ? {
+          position: `TEMA ${currentIdx + 1}/${queue.length}`,
+          entry,
+          waiting,
+          finished,
+          upNext: nextIdx >= 0 ? `Sigue: ${queue[nextIdx].title} · ${transitionLabel(queue[nextIdx])}` : null,
+          startLabel: finished ? 'EMPEZAR DE NUEVO' : waiting ? `CONTINUAR CON ${currentEntry.title.toUpperCase()}` : 'EMPEZAR',
+          startHint: countHint(finished ? (firstIdx >= 0 ? queue[firstIdx] : null) : currentEntry),
+          onStart: onCueStart,
+          onEntryDone,
+        }
+      : null
 
   const setRecord = (songId: string, next: StemSongRecord | null) =>
     setRecords((prev) => {
@@ -178,7 +375,7 @@ export const RehearsalHubView: React.FC<Props> = ({ onOpenTracks, onEditSong, fo
   const downloadSong = async (songId: string) => {
     if (!target || download) return
     setDownloadError(null)
-    setDownload({ songId, done: 0, total: manifest?.stems.length ?? 0 })
+    setDownload({ songId, done: 0, total: cloud.get(cloudKey(songId))?.stems.length ?? 0 })
     try {
       const { record: rec } = await downloadStems(target, songId, (done, total) => setDownload({ songId, done, total }))
       setRecord(songId, rec)
@@ -194,14 +391,16 @@ export const RehearsalHubView: React.FC<Props> = ({ onOpenTracks, onEditSong, fo
       <div className="rh-head">
         <div style={{ minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Music size={22} style={{ color: colors.cyan, flexShrink: 0 }} />
-            <h2 style={{ margin: 0, fontSize: '22px', fontWeight: 800, letterSpacing: '-0.5px' }}>Ensayo</h2>
+            <Mic size={22} style={{ color: colors.orange, flexShrink: 0 }} aria-hidden="true" />
+            <h2 style={{ margin: 0, fontSize: '22px', fontWeight: 800, letterSpacing: '-0.5px' }}>Ensayo y Prompter</h2>
           </div>
           <p data-testid="rehearsal-context" style={{ margin: '4px 0 0 0', fontSize: '13px', color: colors.muted, maxWidth: '62ch' }}>
-            Ensayo individual, en casa: toca encima de los stems y sigue la sección con sus acordes o su letra. En vivo manda el líder.
+            Ensayo individual, en casa: toca encima de los stems, una canción o un setlist en orden, y sigue la sección con sus acordes o su letra. En vivo manda el líder.
           </p>
         </div>
-        {song && (
+        <div className="rh-head-side">
+          <SegmentedControl ariaLabel="Qué ensayar" value={mode} options={MODE_OPTIONS} onChange={setMode} testIdPrefix="rehearsal-mode" />
+        {!setlistMode && song && (
           <div style={{ minWidth: 0 }}>
             <label htmlFor="rehearsal-song" style={labelStyle}>
               CANCIÓN
@@ -226,7 +425,26 @@ export const RehearsalHubView: React.FC<Props> = ({ onOpenTracks, onEditSong, fo
             </select>
           </div>
         )}
+        </div>
       </div>
+
+      {setlistMode && records !== null && (
+        <SetlistQueuePanel
+          playlists={playlists}
+          playlistId={playlist?.id ?? null}
+          onPlaylist={choosePlaylist}
+          queue={queue}
+          current={currentIdx}
+          onJump={jumpTo}
+          onPrev={prevIdx >= 0 ? () => jumpTo(prevIdx) : null}
+          onNext={nextIdx >= 0 ? () => jumpTo(nextIdx) : null}
+          onToggleSkip={toggleSkip}
+          onDownload={target ? (id) => void downloadSong(id) : null}
+          download={download}
+          downloadError={downloadError}
+          checkingCloud={checkingCloud}
+        />
+      )}
 
       {loadError && (
         <div role="alert" className="ga-alert">
@@ -242,7 +460,7 @@ export const RehearsalHubView: React.FC<Props> = ({ onOpenTracks, onEditSong, fo
       )}
       {cloudError && <div style={{ fontSize: '12px', color: colors.warning }}>{cloudError}</div>}
 
-      {records !== null && !checkingCloud && options.length === 0 && (
+      {!setlistMode && records !== null && !checkingCloud && options.length === 0 && (
         <div
           data-testid="rehearsal-empty"
           className="ga-panel"
@@ -260,7 +478,7 @@ export const RehearsalHubView: React.FC<Props> = ({ onOpenTracks, onEditSong, fo
         </div>
       )}
 
-      {song && !record && manifest && (
+      {!setlistMode && song && !record && manifest && (
         <div
           data-testid="rehearsal-cloud-only"
           className="ga-panel"
@@ -304,10 +522,14 @@ export const RehearsalHubView: React.FC<Props> = ({ onOpenTracks, onEditSong, fo
           key={`${song.id}:${record.tracks.map((t) => t.id).join(',')}`}
           song={song}
           record={record}
-          origin={picked?.where ?? 'local'}
+          origin={origin}
           onRecordChange={(next) => setRecord(song.id, next)}
           onEditSong={() => onEditSong(song.id)}
           onOpenTracks={onOpenTracks}
+          onEnded={setlistMode ? onSongEnded : undefined}
+          cue={cue}
+          withoutMe={withoutMe}
+          onWithoutMe={setWithoutMe}
         />
       )}
     </div>
@@ -321,7 +543,17 @@ interface SessionProps {
   onRecordChange: (record: StemSongRecord | null) => void
   onEditSong: () => void
   onOpenTracks: () => void
+  /** Modo Setlist: la cancion termino sola (no un STOP ni una pausa). */
+  onEnded?: () => void
+  /** Modo Setlist: barra de la cola y entrada pedida. */
+  cue: SetlistCue | null
+  /** "Sin mi parte" encendido (preferencia del navegador, vale para todas las canciones). */
+  withoutMe: boolean
+  onWithoutMe: (on: boolean) => void
 }
+
+/** Cada cuanto se muestrea la posicion aparte del rAF (que no corre con la pestana oculta). */
+const POSITION_SAMPLE_MS = 500
 
 /** Tamano base del prompter: legible a un metro del portatil y sin desbordar en el telefono. */
 const PROMPTER_SIZE = 'clamp(18px, 1rem + 1vw, 30px)'
@@ -380,8 +612,21 @@ type TransposeUpdate = number | ((current: number) => number)
  * Un solo rAF lee la posicion y escribe al DOM (compas, pulso, progreso); React solo vuelve a
  * pintar al cambiar de seccion o al entrar en los 2 ultimos compases de una.
  */
-const RehearsalSession: React.FC<SessionProps> = ({ song, record, origin, onRecordChange, onEditSong, onOpenTracks }) => {
+const RehearsalSession: React.FC<SessionProps> = ({ song, record, origin, onRecordChange, onEditSong, onOpenTracks, onEnded, cue, withoutMe, onWithoutMe }) => {
   const audio = useGlobalAudioEngine()
+  const { members, user } = useHub()
+  const withoutMeInfo = useMemo(() => withoutMeStatus(members, user, record.tracks), [members, user, record.tracks])
+  const forcedMuteIds = useMemo(() => withoutMeMutedIds(withoutMeInfo, withoutMe), [withoutMeInfo, withoutMe])
+  const [chordPanel, setChordPanelState] = useState(readChordPanel)
+  const [instrument, setInstrumentState] = useState<ChordInstrument>(readChordInstrument)
+  const setChordPanel = useCallback((on: boolean) => {
+    setChordPanelState(on)
+    writeChordPanel(on)
+  }, [])
+  const setInstrument = useCallback((value: ChordInstrument) => {
+    setInstrumentState(value)
+    writeChordInstrument(value)
+  }, [])
   const stemKey = stemSessionKey(song.id, record.tracks.map((t) => t.id))
   const [mode, setMode] = useState<PrompterMode>(() => audio.readStemView<PrompterMode>(stemKey, 'mode') ?? 'chords')
   const [current, setCurrent] = useState(-1)
@@ -421,14 +666,44 @@ const RehearsalSession: React.FC<SessionProps> = ({ song, record, origin, onReco
   const offsetMs = record.offsetMs
   const spans = useMemo(() => sectionSpans(song, offsetMs), [song, offsetMs])
   const beats = Math.max(1, Math.min(MAX_BEATS, Math.round(song.beatsPerBar) || 4))
+  // Fin natural de la cancion (modo Setlist): paso de playing a stopped con la ultima posicion vista
+  // cerca del final. La posicion se guarda en el rAF y, con la pestana oculta, con un temporizador.
+  const lastPosRef = useRef(0)
+  const onEndedRef = useRef(onEnded)
+  useEffect(() => {
+    onEndedRef.current = onEnded
+  }, [onEnded])
+  const unsubRef = useRef<(() => void) | null>(null)
   const onPlayer = useCallback((p: StemPlayer | null) => {
     playerRef.current = p
+    unsubRef.current?.()
+    unsubRef.current = null
+    if (!p) return
+    let prev: string = p.getState()
+    unsubRef.current = p.onStateChange((next) => {
+      const ended = isNaturalEnd(prev, next, lastPosRef.current, p.duration)
+      prev = next
+      if (ended) onEndedRef.current?.()
+    })
   }, [])
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const p = playerRef.current
+      if (p && p.getState() === 'playing') lastPosRef.current = p.position()
+    }, POSITION_SAMPLE_MS)
+    return () => {
+      window.clearInterval(id)
+      unsubRef.current?.()
+      unsubRef.current = null
+    }
+  }, [])
+  const rate = useCallback(() => playerRef.current?.getSpeed() ?? 1, [])
 
   useEffect(() => {
     let raf = 0
     const tick = () => {
       const pos = playerRef.current ? playerRef.current.position() : 0
+      if (playerRef.current?.getState() === 'playing') lastPosRef.current = pos
       const bar = barAtTime(pos, song.bpm, song.beatsPerBar, offsetMs)
       const idx = sectionIndexAtBar(spans, bar)
       if (idx !== currentRef.current) {
@@ -510,8 +785,21 @@ const RehearsalSession: React.FC<SessionProps> = ({ song, record, origin, onReco
       pitchLinked={tone.linked}
       onPitchLinkedChange={onLinked}
       pitchNote={pitchNote}
+      forcedMuteIds={forcedMuteIds}
+      forcedMuteLabel="SIN TU PARTE"
       stage={
         <RehearsalPrompter
+          cue={cue}
+          rate={rate}
+          withoutMeOn={withoutMe}
+          onWithoutMe={onWithoutMe}
+          withoutMeLabel={withoutMeInfo.kind === 'ok' || withoutMeInfo.kind === 'no_stem' ? withoutMeInfo.label : null}
+          withoutMeEnabled={withoutMeInfo.kind === 'ok' || withoutMeInfo.kind === 'no_stem'}
+          withoutMeReason={withoutMeReason(withoutMeInfo)}
+          chordPanel={chordPanel}
+          onChordPanel={setChordPanel}
+          instrument={instrument}
+          onInstrument={setInstrument}
           song={song}
           spans={spans}
           offsetMs={offsetMs}
@@ -569,6 +857,19 @@ interface PrompterProps {
   progressTextRef: React.RefObject<HTMLSpanElement | null>
   stageRef: React.RefObject<HTMLElement | null>
   onEditSong: () => void
+  cue: SetlistCue | null
+  rate: () => number
+  withoutMeOn: boolean
+  onWithoutMe: (on: boolean) => void
+  /** Parte del integrante ("Bajo"), o null si no se reconoce. */
+  withoutMeLabel: string | null
+  withoutMeEnabled: boolean
+  /** Por que no actua (sin parte, sin integrante, sin stem en esta cancion), o null. */
+  withoutMeReason: string | null
+  chordPanel: boolean
+  onChordPanel: (on: boolean) => void
+  instrument: ChordInstrument
+  onInstrument: (value: ChordInstrument) => void
 }
 
 /**
@@ -601,8 +902,21 @@ const RehearsalPrompter: React.FC<PrompterProps> = ({
   progressTextRef,
   stageRef,
   onEditSong,
+  cue,
+  rate,
+  withoutMeOn,
+  onWithoutMe,
+  withoutMeLabel,
+  withoutMeEnabled,
+  withoutMeReason,
+  chordPanel,
+  onChordPanel,
+  instrument,
+  onInstrument,
 }) => {
   const api = useStudioApi()
+  // Digitaciones {define} de la cancion (en su tono original: transpuesta, cae en la calculada).
+  const defines = useMemo(() => parseChordDefines(song.sections.map((s) => s.chordpro ?? '').join('\n')), [song.sections])
   const sections = song.sections
   const cur = current >= 0 && current < spans.length ? spans[current] : null
   const curSection = cur ? sections.find((s) => s.id === cur.id) ?? null : null
@@ -762,6 +1076,8 @@ const RehearsalPrompter: React.FC<PrompterProps> = ({
   }
 
   const keyLabel = song.key || null
+  // Sin parte o sin integrante: siempre se explica. Sin stem en esta cancion: solo si esta encendido.
+  const showReason = !!withoutMeReason && (!withoutMeEnabled || withoutMeOn)
 
   const toolbar = (
     <div className="rh-toolbar" role="toolbar" aria-label="Herramientas del prompter">
@@ -816,6 +1132,32 @@ const RehearsalPrompter: React.FC<PrompterProps> = ({
             {m === 'chords' ? 'ACORDES' : 'LETRA'}
           </button>
         ))}
+        <button
+          type="button"
+          className="stx-btn"
+          data-testid="rehearsal-diagrams"
+          aria-pressed={chordPanel}
+          title={chordPanel ? 'Ocultar los diagramas de acordes' : 'Mostrar los diagramas de acordes'}
+          onClick={() => onChordPanel(!chordPanel)}
+          style={chipStyle(chordPanel)}
+        >
+          <Grid3x3 size={12} aria-hidden="true" /> DIAGRAMAS
+        </button>
+      </div>
+      <div className="rh-toolgroup" role="group" aria-label="Sin mi parte">
+        <button
+          type="button"
+          className="stx-btn"
+          data-testid="rehearsal-without-me"
+          aria-pressed={withoutMeEnabled && withoutMeOn}
+          aria-describedby={showReason ? 'rehearsal-without-me-reason' : undefined}
+          disabled={!withoutMeEnabled}
+          title={withoutMeEnabled ? 'Silencia el stem de tu parte para tocar encima; la mezcla manual no cambia' : withoutMeReason ?? undefined}
+          onClick={() => onWithoutMe(!withoutMeOn)}
+          style={{ ...chipStyle(withoutMeEnabled && withoutMeOn), ...(withoutMeEnabled ? {} : { cursor: 'not-allowed', opacity: 0.55 }) }}
+        >
+          <MicOff size={12} aria-hidden="true" /> SIN MI PARTE{withoutMeLabel ? ` · ${withoutMeLabel.toUpperCase()}` : ''}
+        </button>
       </div>
       <div className="rh-toolgroup" style={{ marginLeft: 'auto' }}>
         <button
@@ -876,6 +1218,13 @@ const RehearsalPrompter: React.FC<PrompterProps> = ({
       </div>
 
       {toolbar}
+      {showReason && !focus && (
+        <p id="rehearsal-without-me-reason" className="rh-note" data-testid="rehearsal-without-me-reason">
+          {withoutMeReason}
+        </p>
+      )}
+
+      {cue && <SetlistCueBar cue={cue} bpm={song.bpm} beatsPerBar={song.beatsPerBar} offsetMs={offsetMs} rate={rate} />}
 
       {spans.length > 0 && (
         <div ref={railRef} className="rh-sections" role="list" aria-label="Secciones">
@@ -918,7 +1267,7 @@ const RehearsalPrompter: React.FC<PrompterProps> = ({
               ? 'Esta canción no tiene secciones con compases, así que no hay nada que seguir. Agrégalas en CANCIONES: a mano, pegando ChordPro o aceptando el borrador de ANALIZAR CON IA.'
               : 'El tempo o los compases de la canción no son válidos: revísalos en CANCIONES.'}
           </span>
-          <button type="button" className="stx-btn" data-testid="rehearsal-edit-song" onClick={onEditSong} style={{ ...primaryButton(colors.violet), color: colors.onAccent }}>
+          <button type="button" className="stx-btn" data-testid="rehearsal-edit-song" onClick={onEditSong} style={{ ...primaryButton(colors.orange), color: colors.onBrand }}>
             <Pencil size={13} /> ABRIR EN CANCIONES
           </button>
         </div>
@@ -926,6 +1275,7 @@ const RehearsalPrompter: React.FC<PrompterProps> = ({
 
       {status !== 'none' && (
         <div className="rh-stage-body" onPointerUp={onStagePointerUp}>
+          <div className="rh-now" data-chords={chordPanel ? 'true' : undefined}>
           <div
             key={current}
             data-testid="rehearsal-current"
@@ -969,6 +1319,22 @@ const RehearsalPrompter: React.FC<PrompterProps> = ({
               />
             )}
           </div>
+          {chordPanel && (
+            <RehearsalChordPanel
+              key={`${current}:${transpose}`}
+              currentBody={status === 'in' ? curBody : ''}
+              nextBody={nextBody}
+              span={status === 'in' ? cur : null}
+              bpm={song.bpm}
+              beatsPerBar={song.beatsPerBar}
+              offsetMs={offsetMs}
+              defines={defines}
+              instrument={instrument}
+              onInstrument={onInstrument}
+              focus={focus}
+            />
+          )}
+          </div>
 
           {next && (
             <div data-testid="rehearsal-next" data-label={next.label} data-warn={warn > 0 ? String(warn) : undefined} className="rh-next">
@@ -1002,7 +1368,7 @@ const RehearsalPrompter: React.FC<PrompterProps> = ({
             aria-label={api.playing ? 'Pausa' : 'Reproducir'}
             disabled={!api.ready}
             onClick={api.togglePlay}
-            style={{ ...primaryButton(colors.cobalt), color: colors.onAccent, padding: '10px 22px', minWidth: '120px' }}
+            style={{ ...primaryButton(colors.orange), color: colors.onBrand, padding: '10px 22px', minWidth: '120px' }}
           >
             {api.playing ? <Pause size={16} /> : <Play size={16} />}
             {api.playing ? 'PAUSA' : 'REPRODUCIR'}
