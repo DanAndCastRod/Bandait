@@ -74,15 +74,21 @@ async function enterDemo(page: Page) {
   await expect(page.getByTestId('hub-logo').first()).toBeVisible();
 }
 
-/** Carga dos stems de 20 s a "Medianoche en Pereira" en PISTAS y espera a que decodifiquen. */
+/**
+ * Carga dos stems de 20 s a "Medianoche en Pereira" en su ficha (STEMS Y PISTAS > SUBIR O SEPARAR)
+ * y la abre en ENSAYO, donde vive el reproductor; espera a que decodifiquen.
+ */
 async function loadStems(page: Page) {
   await goTo(page, 'PISTAS');
   await page.getByTestId('stem-song-select').selectOption({ label: 'Medianoche en Pereira' });
+  await page.getByTestId('stem-open-upload').click();
   await page.getByTestId('stem-file-input').setInputFiles([
     { name: 'Medianoche en Pereira_drums.wav', mimeType: 'audio/wav', buffer: wav(20, 110) },
     { name: 'Medianoche en Pereira (Bass).wav', mimeType: 'audio/wav', buffer: wav(20, 82) },
   ]);
   await page.getByTestId('stem-save').click();
+  await expect(page.getByTestId('song-detail').getByTestId('song-stem-row')).toHaveCount(2);
+  await page.getByTestId('song-detail-stems-rehearse').click();
   await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(2, { timeout: 15000 });
 }
 
@@ -117,37 +123,43 @@ test.describe('Web Admin Hub - audio global', () => {
     await page.waitForTimeout(1200);
     expect(await ctxStates(page)).toEqual(['running']);
 
-    // Volver: la misma cancion, sonando, mas adelante, con la velocidad y el mute de antes.
-    await goTo(page, 'PISTAS');
+    // Volver a ENSAYO: elige por defecto la cancion que suena y se reengancha al mismo reproductor
+    // (no crea otro): sonando, mas adelante, con la velocidad y el mute de antes.
+    await goTo(page, 'ENSAYO');
     await expect(page.getByTestId('stem-studio')).toHaveAttribute('data-state', 'playing');
-    await expect(page.getByTestId('stem-song-select').locator('option:checked')).toContainText('Medianoche en Pereira');
+    await expect(page.getByTestId('rehearsal-song-select').locator('option:checked')).toContainText('Medianoche en Pereira');
     // El reloj del AudioContext puede tardar en arrancar bajo automatizacion: se espera a que avance.
     await expect.poll(() => positionSec(page), { timeout: 5000 }).toBeGreaterThan(before + 0.3);
     await expect(page.getByTestId('stem-speed-exact')).toHaveValue('0,80x');
     await expect(drums.getByRole('button', { name: /^Silenciar/ })).toHaveAttribute('aria-pressed', 'true');
+    expect(await ctxStates(page)).toEqual(['running']);
 
-    // ENSAYO elige por defecto la cancion que suena y usa el mismo reproductor (no crea otro).
-    await goTo(page, 'ENSAYO');
-    await expect(page.getByTestId('rehearsal-song-select').locator('option:checked')).toContainText('Medianoche en Pereira');
-    await expect(page.getByTestId('stem-studio')).toHaveAttribute('data-state', 'playing');
-    await expect(page.getByTestId('stem-speed-exact')).toHaveValue('0,80x');
     // El tono de ENSAYO tambien vuelve al regresar.
     await page.getByRole('button', { name: 'Subir el tono del audio medio tono' }).click();
     await expect(page.getByTestId('stem-pitch-value')).toHaveText('+1 st');
     await page.getByTestId('stem-play').click();
     await expect(page.getByTestId('stem-studio')).toHaveAttribute('data-state', 'paused');
+    // Abrir la ficha de otra cancion la vuelve activa, pero ENSAYO retoma la que sono.
     await goTo(page, 'CANCIONES');
+    await page.getByTestId('song-card').filter({ hasText: 'Ruta del Café' }).getByTestId('song-open-detail').click();
+    await expect(page.getByTestId('song-detail-title')).toHaveText('Ruta del Café');
     await goTo(page, 'ENSAYO');
+    await expect(page.getByTestId('rehearsal-song-select').locator('option:checked')).toContainText('Medianoche en Pereira');
     await expect(page.getByTestId('stem-pitch-value')).toHaveText('+1 st');
     await expect(page.getByTestId('stem-studio')).toHaveAttribute('data-state', 'paused');
     expect(await ctxStates(page)).toEqual(['running']);
 
-    // Borrar los stems libera el reproductor y cierra su AudioContext.
+    // Borrar los stems (desde la ficha) libera el reproductor y cierra su AudioContext.
     await goTo(page, 'PISTAS');
+    await page.locator('[data-testid="stem-inventory-row"][data-song-title="Medianoche en Pereira"]').getByTestId('stem-row-open').click();
     await page.getByTestId('stem-delete-song').click();
     await page.getByTestId('stem-delete-confirm').getByRole('button', { name: 'BORRAR' }).click();
-    await expect(page.getByTestId('stem-studio')).toHaveCount(0);
+    await expect(page.getByTestId('song-stem-row')).toHaveCount(0);
     await expect.poll(() => ctxStates(page)).toEqual(['closed']);
+    // ENSAYO ya no la tiene.
+    await goTo(page, 'ENSAYO');
+    await expect(page.getByTestId('rehearsal-empty')).toBeVisible();
+    await expect(page.getByTestId('stem-studio')).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 
@@ -178,8 +190,8 @@ test.describe('Web Admin Hub - audio global', () => {
     await expect(page.getByTestId('studio-title')).toHaveValue('Audio global');
     await expect(page.getByTestId('studio-status')).toHaveText('REPRODUCIENDO');
 
-    // Arrancar los stems pausa el Estudio...
-    await goTo(page, 'PISTAS');
+    // Arrancar los stems (en ENSAYO) pausa el Estudio...
+    await goTo(page, 'ENSAYO');
     await page.getByTestId('stem-play').click();
     await expect(page.getByTestId('stem-studio')).toHaveAttribute('data-state', 'playing');
     await goTo(page, 'ESTUDIO');
@@ -187,7 +199,7 @@ test.describe('Web Admin Hub - audio global', () => {
     // ... y arrancar el Estudio pausa los stems.
     await page.getByTestId('studio-play').click();
     await expect(page.getByTestId('studio-status')).toHaveText('REPRODUCIENDO');
-    await goTo(page, 'PISTAS');
+    await goTo(page, 'ENSAYO');
     await expect(page.getByTestId('stem-studio')).toHaveAttribute('data-state', 'paused');
 
     // Cerrar la sesion explicitamente libera su motor (su AudioContext se cierra); los stems siguen.
@@ -196,7 +208,7 @@ test.describe('Web Admin Hub - audio global', () => {
     await page.getByTestId('studio-back').click();
     await expect(page.getByTestId('studio-home')).toBeVisible();
     await expect.poll(async () => (await ctxStates(page)).filter((s) => s === 'closed').length).toBeGreaterThan(closedBefore);
-    await goTo(page, 'PISTAS');
+    await goTo(page, 'ENSAYO');
     await expect(page.getByTestId('stem-studio')).toHaveAttribute('data-state', 'paused');
   });
 

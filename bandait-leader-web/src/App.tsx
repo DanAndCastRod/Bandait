@@ -256,7 +256,19 @@ const HubMainContent: React.FC = () => {
       */}
       {view === 'setlists' && <PlaylistsHubView />}
       {view === 'songs' && (
-        <SongsStemsHubView segment={songsSegment} onSegmentChange={changeSongsSegment} openSongId={editSongRequest} focusRequest={songFocus} />
+        <SongsStemsHubView
+          segment={songsSegment}
+          onSegmentChange={changeSongsSegment}
+          openSongId={editSongRequest}
+          focusRequest={songFocus}
+          onNavigateSong={(target, songId) => {
+            // Acciones de la ficha de la cancion: Ensayo la recibe como pedido explicito; el Estudio
+            // preselecciona la cancion activa (la ficha ya la fijo) para una sesion nueva.
+            setEditSongRequest(null)
+            setSongFocus(target === 'rehearsal' ? { songId, nonce: Date.now() } : null)
+            setView(target === 'studio' && !STUDIO_ENABLED ? 'songs' : target)
+          }}
+        />
       )}
       {view === 'rehearsal' && (
         <RehearsalHubView

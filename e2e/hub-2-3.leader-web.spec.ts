@@ -58,7 +58,8 @@ test.describe('Web Admin Hub 2.3 - navegacion', () => {
     await page.getByTestId('upload-audio-cta').click();
     await expect(page.getByTestId('tab-songs')).toHaveAttribute('aria-current', 'page');
     await expect(page.getByTestId('songs-segment-stems')).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByRole('heading', { name: 'Estudio de Stems' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Stems de la banda' })).toBeVisible();
+    await expect(page.getByTestId('stem-open-upload')).toBeVisible();
     await page.getByTestId('songs-segment-library').click();
     await expect(page.getByRole('heading', { name: 'Librería de Canciones' })).toBeVisible();
 
@@ -146,16 +147,17 @@ test.describe('Web Admin Hub 2.3 - ENSAYO', () => {
     await openView(page, 'rehearsal');
     await expect(page.getByTestId('rehearsal-empty')).toBeVisible();
     await page.getByTestId('rehearsal-empty').getByRole('button', { name: 'IR A STEMS Y PISTAS' }).click();
-    await expect(page.getByRole('heading', { name: 'Estudio de Stems' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Stems de la banda' })).toBeVisible();
 
     // Medianoche en Pereira: 124 BPM 4/4, Intro 4 compases (7.74 s) y Estrofa 1 de 8.
     await page.getByTestId('stem-song-select').selectOption({ label: 'Medianoche en Pereira' });
+    await page.getByTestId('stem-open-upload').click();
     await page.getByTestId('stem-file-input').setInputFiles([
       { name: 'Medianoche - Drums.wav', mimeType: 'audio/wav', buffer: wav(20, 110) },
       { name: 'Medianoche - Bass.wav', mimeType: 'audio/wav', buffer: wav(20, 82) },
     ]);
     await page.getByTestId('stem-save').click();
-    await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(2, { timeout: 15000 });
+    await expect(page.getByTestId('song-stem-row')).toHaveCount(2);
 
     await openView(page, 'rehearsal');
     await expect(page.getByTestId('rehearsal-song-select')).toHaveValue(/.+/);
@@ -209,7 +211,7 @@ test.describe('Web Admin Hub 2.3 - ENSAYO', () => {
     await expect(page.getByTestId('stem-loop-badge')).toHaveCount(0);
     await expect(page.getByTestId('stem-loop-select')).toHaveValue('none');
 
-    // Mezcla compacta en el panel lateral (abierta en escritorio): sin rol ni quitar, eso vive en PISTAS.
+    // Mezcla compacta en el panel lateral (abierta en escritorio): sin rol ni quitar, eso no es de Ensayo.
     const mixer = page.getByTestId('rehearsal-mixer');
     await expect(mixer).toHaveAttribute('open', '');
     await expect(mixer.getByRole('button', { name: 'Silenciar Bateria' })).toBeVisible();
@@ -231,9 +233,10 @@ test.describe('Web Admin Hub 2.3 - ENSAYO', () => {
 
     await openView(page, 'tracks');
     await page.getByTestId('stem-song-select').selectOption({ label: 'Medianoche en Pereira' });
+    await page.getByTestId('stem-open-upload').click();
     await page.getByTestId('stem-file-input').setInputFiles([{ name: 'Medianoche - Drums.wav', mimeType: 'audio/wav', buffer: wav(20, 110) }]);
     await page.getByTestId('stem-save').click();
-    await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(1, { timeout: 15000 });
+    await expect(page.getByTestId('song-stem-row')).toHaveCount(1);
 
     await openView(page, 'rehearsal');
     await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(1, { timeout: 15000 });
@@ -254,13 +257,15 @@ async function rehearseMedianoche(page: Page) {
   await enterDemo(page);
   await openView(page, 'tracks');
   await page.getByTestId('stem-song-select').selectOption({ label: 'Medianoche en Pereira' });
+  await page.getByTestId('stem-open-upload').click();
   await page.getByTestId('stem-file-input').setInputFiles([
     { name: 'Medianoche - Drums.wav', mimeType: 'audio/wav', buffer: wav(40, 110) },
     { name: 'Medianoche - Bass.wav', mimeType: 'audio/wav', buffer: wav(40, 82) },
   ]);
   await page.getByTestId('stem-save').click();
-  await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(2, { timeout: 15000 });
-  await openView(page, 'rehearsal');
+  await expect(page.getByTestId('song-stem-row')).toHaveCount(2);
+  // PRACTICAR EN ENSAYO: la ficha abre Ensayo con esta cancion.
+  await page.getByTestId('song-detail-stems-rehearse').click();
   await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(2, { timeout: 15000 });
 }
 
@@ -491,22 +496,37 @@ class FakeAnalysisWorker {
   }
 }
 
-/** Cuenta de nube (Owner de su workspace personal) con stems de "Tema A" en este equipo; abre su editor. */
+/**
+ * Cuenta de nube (Owner de su workspace personal) con stems de "Tema A" en este equipo; abre su editor.
+ * Los stems se importan en la ficha, cuyo propio panel de analisis tambien consulta el Worker (al
+ * abrirse y otra vez al cambiar los stems): mientras tanto responde "sin analisis" y, ya asentado,
+ * se limpian las llamadas y se ponen las respuestas que preparo la prueba para el editor.
+ */
 async function openEditorWithStems(page: Page, worker: FakeAnalysisWorker) {
+  const replies = worker.getReplies;
+  worker.getReplies = [{ status: 404, body: { error: 'no_analysis' } }];
   const fake = new FakeSupabase();
   fake.workspaces.push({ user_id: USER.id, workspace: workspaceWith('band_daniel_01', 'Banda de Daniel', ['Tema A']), updated_at: fake.now() });
   await worker.install(page);
   await signInWithFakeCloud(page, fake);
   await expect(page.getByTestId('band-switcher')).toContainText('Banda de Daniel');
   await openView(page, 'tracks');
-  await page.getByTestId('stem-file-input').setInputFiles([
+  await page.getByTestId('stem-open-upload').click();
+  const detail = page.getByTestId('song-detail');
+  await detail.getByTestId('stem-file-input').setInputFiles([
     { name: 'Tema A - Vocals.wav', mimeType: 'audio/wav', buffer: wav(3, 440) },
     { name: 'Tema A - Bass.wav', mimeType: 'audio/wav', buffer: wav(3, 110) },
     { name: 'click.wav', mimeType: 'audio/wav', buffer: wav(3, 1000) },
   ]);
-  await page.getByTestId('stem-save').click();
-  await expect(page.getByTestId('stem-cloud-status')).toHaveText(/EN LA NUBE/, { timeout: 15000 });
+  await detail.getByTestId('stem-save').click();
+  await expect(detail.getByTestId('stem-cloud-status')).toHaveText(/EN LA NUBE/, { timeout: 15000 });
+  // El panel de analisis de la ficha (montado de nuevo con los stems guardados) ya respondio.
+  await expect(detail.getByTestId('song-analysis')).toHaveAttribute('data-phase', 'none');
+  await expect(detail.getByTestId('song-analysis').getByTestId('split-upload')).toHaveCount(0);
+  worker.calls = [];
+  worker.getReplies = replies;
   await openView(page, 'songs');
+  await expect(detail).toHaveCount(0);
   await page.getByTestId('song-card').filter({ hasText: 'Tema A' }).getByRole('button', { name: 'EDITAR' }).click();
   const editor = page.getByTestId('song-editor');
   await expect(editor.getByTestId('song-analysis')).toBeVisible();
