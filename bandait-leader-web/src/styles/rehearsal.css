@@ -1,0 +1,439 @@
+/* ENSAYO: modo Setlist (cola y barra de entrada), "Sin mi parte" y diagramas de acordes del
+   prompter. Estilo Grafito: solo tokens --b-*; animaciones de transform y opacity. */
+
+.rh-head-side {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.ga-chip[data-tone='warning'] {
+  background: var(--b-warning);
+  color: var(--b-on-strong);
+}
+
+.rh-note {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--b-muted);
+  max-width: 70ch;
+}
+
+/* Botones de estas piezas: 36 px con raton, 44 px con el dedo. */
+.ga-pill.rh-touch {
+  height: 36px;
+  min-width: 36px;
+}
+.ga-pill.rh-touch[data-size='sm'] {
+  height: 32px;
+}
+.ga-pill.rh-touch:focus-visible,
+.rh-chords-pick:focus-visible,
+.rq-item-main:focus-visible {
+  outline: 2px solid var(--b-accent);
+  outline-offset: 2px;
+}
+.ga-pill.rh-touch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+@media (pointer: coarse) {
+  .ga-pill.rh-touch,
+  .ga-pill.rh-touch[data-size='sm'],
+  .rh-toolbar .stx-btn {
+    min-height: 44px;
+    min-width: 44px;
+  }
+}
+
+/* ---- cola del setlist (SetlistQueuePanel) ---- */
+.rq {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--b-border);
+  border-radius: var(--b-radius-card);
+  background: var(--b-card);
+  min-width: 0;
+}
+.rq-head {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.rq-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.rq-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  color: var(--b-muted);
+}
+.rq-select {
+  width: 100%;
+  min-height: 40px;
+  padding: 8px 10px;
+  font-size: 14px;
+  font-family: inherit;
+  border: 1px solid var(--b-border);
+  border-radius: var(--b-radius-field);
+  background: var(--b-input);
+  color: var(--b-text);
+}
+.rq-nav {
+  display: inline-flex;
+  gap: 6px;
+}
+.rq-summary,
+.rq-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--b-muted);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rq-error {
+  font-size: 12px;
+  color: var(--b-danger-text);
+}
+.rq-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 300px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.rq-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 4px 6px 4px 4px;
+  border-radius: var(--b-radius-field);
+  border: 1px solid transparent;
+  transition: opacity 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.rq-item[data-state='past'] {
+  opacity: 0.5;
+}
+.rq-item[data-state='current'] {
+  border-color: var(--b-accent);
+  background: var(--b-accent-soft);
+}
+.rq-item[data-playable='false'] .rq-title {
+  color: var(--b-muted);
+}
+.rq-item-main {
+  flex: 1 1 220px;
+  min-width: 0;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--b-radius-field);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.rq-item-main:hover:not(:disabled) {
+  opacity: 0.8;
+}
+.rq-item-main:active:not(:disabled) {
+  transform: scale(0.98);
+}
+.rq-item-main:disabled {
+  cursor: default;
+}
+.rq-num {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--b-disabled);
+  font-variant-numeric: tabular-nums;
+}
+.rq-item[data-state='current'] .rq-num {
+  color: var(--b-accent);
+}
+.rq-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.rq-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--b-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rq-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--b-muted);
+}
+.rq-now {
+  background: var(--b-accent);
+  color: var(--b-on-accent);
+}
+.rq-item-extra {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.rq-reason {
+  font-size: 12px;
+  color: var(--b-warning-text);
+}
+
+/* ---- barra de la cola dentro del prompter (SetlistCueBar) ---- */
+.rh-cue {
+  display: flex;
+  align-items: center;
+  gap: 10px 14px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  border-radius: var(--b-radius-field);
+  background: var(--b-surface);
+  border: 1px solid var(--b-border);
+}
+.rh-cue[data-state='entry'],
+.rh-cue[data-state='waiting'] {
+  border-color: var(--b-accent);
+}
+.rh-cue-pos {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--b-accent);
+  white-space: nowrap;
+}
+.rh-cue-main {
+  display: flex;
+  align-items: center;
+  gap: 8px 14px;
+  flex-wrap: wrap;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.rh-cue-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rh-cue-note {
+  font-size: 13px;
+  color: var(--b-muted);
+}
+.rh-cue-count {
+  font-family: var(--font-mono);
+  font-size: clamp(20px, 1rem + 1.6vw, 34px);
+  font-weight: 800;
+  color: var(--b-text);
+  font-variant-numeric: tabular-nums;
+  min-width: 6ch;
+}
+.ga-pill.rh-primary {
+  padding: 0 18px;
+}
+
+/* ---- seccion actual con diagramas al lado ---- */
+.rh-now {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+  min-width: 0;
+}
+@media (min-width: 720px) {
+  .rh-now[data-chords='true'] {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+
+.rh-chords {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  color: var(--b-text);
+}
+.rh-chords-seg {
+  display: inline-flex;
+  align-self: flex-start;
+  padding: 2px;
+  gap: 2px;
+  border-radius: var(--b-radius-control);
+  background: var(--b-elevated);
+}
+.rh-chords-pick {
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--b-radius-control);
+  background: transparent;
+  color: var(--b-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.rh-chords-pick:hover {
+  opacity: 0.8;
+}
+.rh-chords-pick:active {
+  transform: scale(0.96);
+}
+.rh-chords-pick[aria-pressed='true'] {
+  background: var(--b-accent);
+  color: var(--b-on-accent);
+}
+@media (pointer: coarse) {
+  .rh-chords-pick {
+    min-height: 44px;
+  }
+}
+.rh-chords-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rh-chord-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 12px 12px;
+  border-radius: var(--b-radius-field);
+  background: var(--b-elevated);
+  color: var(--b-text);
+}
+.rh-chord-card[data-now='true'] {
+  background: var(--b-text);
+  color: var(--b-bg);
+}
+.rh-chord-label {
+  align-self: flex-start;
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.7;
+}
+.rh-chord-name {
+  align-self: flex-start;
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+.rh-chords-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--b-muted);
+}
+
+/* SVG de ChordDiagram.tsx (clases del Estudio): con la tinta de la tarjeta, sirve en los dos temas. */
+.rh-chords .stu-chord-line {
+  stroke: currentColor;
+  stroke-width: 1.2;
+  opacity: 0.55;
+}
+.rh-chords .stu-chord-nut,
+.rh-chords .stu-chord-dot {
+  fill: currentColor;
+}
+.rh-chords .stu-chord-mark,
+.rh-chords .stu-chord-base {
+  fill: currentColor;
+  font-family: var(--font-ui);
+  font-size: 9px;
+  font-weight: 600;
+}
+.rh-chords .stu-chord-none {
+  font-size: 13px;
+  opacity: 0.7;
+  padding: 12px 0;
+}
+.rh-chords .stu-key-white {
+  fill: transparent;
+  stroke: currentColor;
+  stroke-opacity: 0.55;
+  stroke-width: 1;
+}
+.rh-chords .stu-key-black {
+  fill: currentColor;
+}
+.rh-chords .stu-key-on {
+  fill: var(--b-cobalt);
+}
+.rh-chords .stu-key-root {
+  fill: var(--b-accent);
+}
+
+/* Telefono: una fila compacta (Ahora y Sigue lado a lado, diagramas mas chicos). */
+@media (max-width: 719px) {
+  .rh-chords {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .rh-chords-seg {
+    flex-basis: 100%;
+  }
+  .rh-chords-cards {
+    flex-direction: row;
+    flex: 1;
+    min-width: 0;
+  }
+  .rh-chord-card {
+    flex: 1 1 0;
+    min-width: 0;
+    padding: 8px;
+  }
+  .rh-chord-card svg {
+    width: 100%;
+    max-width: 120px;
+    height: auto;
+  }
+  .rh-chord-name {
+    font-size: 18px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rq-item,
+  .rq-item-main,
+  .rh-chords-pick {
+    transition: none;
+  }
+}

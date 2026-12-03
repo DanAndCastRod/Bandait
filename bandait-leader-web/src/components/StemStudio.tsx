@@ -61,7 +61,16 @@ interface Props {
   onPitchLinkedChange?: (linked: boolean) => void
   /** Aviso del padre bajo el tono (acordes fuera de +-6: el audio suena en otra octava). */
   pitchNote?: string | null
+  /**
+   * Pistas que el padre silencia por encima de la mezcla ("Sin mi parte" de ENSAYO). Se suma al
+   * mute manual sin cambiarlo: al quitarlas, cada pista vuelve a su M/S de antes.
+   */
+  forcedMuteIds?: readonly string[]
+  /** Etiqueta junto a una pista silenciada por `forcedMuteIds`. */
+  forcedMuteLabel?: string
 }
+
+const NO_FORCED: readonly string[] = []
 
 const DB_MIN = -30
 const DB_MAX = 6
@@ -93,6 +102,8 @@ export const StemStudio: React.FC<Props> = ({
   pitchLinked,
   onPitchLinkedChange,
   pitchNote,
+  forcedMuteIds = NO_FORCED,
+  forcedMuteLabel = 'SILENCIADA',
 }) => {
   const rehearsal = layout === 'rehearsal'
   const audio = useGlobalAudioEngine()
@@ -181,14 +192,21 @@ export const StemStudio: React.FC<Props> = ({
   }, [playState, duration, paint])
 
   // Mezcla -> reproductor (sistema externo). Repetir los mismos valores al volver es inocuo.
+  // El silencio del padre (forcedMuteIds) se suma al mute manual sin tocar `mix`.
+  const forcedKey = forcedMuteIds.join('|')
+  const forced = useMemo(() => new Set(forcedKey ? forcedKey.split('|') : []), [forcedKey])
   useEffect(() => {
     if (duration <= 0) return
-    for (const [id, m] of Object.entries(mix)) {
+    // Todas las pistas (no solo las que tienen mezcla guardada): al quitar el silencio del padre,
+    // una pista sin entrada en `mix` tiene que volver a sonar.
+    const ids = new Set([...record.tracks.map((t) => t.id), ...Object.keys(mix)])
+    for (const id of ids) {
+      const m = mix[id] ?? { db: 0, muted: false, solo: false }
       player.setTrackVolume(id, m.db)
-      player.setTrackMute(id, m.muted)
+      player.setTrackMute(id, m.muted || forced.has(id))
       player.setTrackSolo(id, m.solo)
     }
-  }, [player, mix, duration])
+  }, [player, mix, duration, forced, record.tracks])
 
   useEffect(() => {
     player.setMasterVolume(masterDb)
@@ -714,13 +732,27 @@ export const StemStudio: React.FC<Props> = ({
 
     // ENSAYO: fila compacta de consola (nombre, M, S y volumen). Roles y quitar viven en PISTAS.
     if (rehearsal) {
+      const forcedOff = forced.has(t.id)
       return (
-        <div key={t.id} data-testid="stem-track" data-role={t.role} data-status={st.kind} className="rh-track ga-track" style={{ opacity: m.muted ? 0.6 : 1 }}>
+        <div
+          key={t.id}
+          data-testid="stem-track"
+          data-role={t.role}
+          data-status={st.kind}
+          data-forced-mute={forcedOff ? 'true' : undefined}
+          className="rh-track ga-track"
+          style={{ opacity: m.muted || forcedOff ? 0.6 : 1 }}
+        >
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>
             {codeBadge}
             <span style={{ flex: 1, minWidth: 0, fontSize: '13px', fontWeight: 600, color: colors.text, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={t.label}>
               {t.label}
             </span>
+            {forcedOff && (
+              <span className="ga-chip" data-tone="warning" data-testid="stem-track-forced" style={{ flexShrink: 0 }}>
+                {forcedMuteLabel}
+              </span>
+            )}
             {toggles}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', minWidth: 0 }}>

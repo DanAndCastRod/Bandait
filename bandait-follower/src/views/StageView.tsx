@@ -19,6 +19,8 @@ import EmergencySlide from '../components/EmergencySlide'
 import ChordProPrompter, { PrompterMode } from '../components/ChordProPrompter'
 import { useSectionIndex, useSongContent } from '../hooks/usePrompter'
 import { songContentStore } from '../services/songContent'
+import StageChordStrip from '../components/StageChordStrip'
+import { loadChordDiagrams, loadChordInstrument } from '../services/stageChords'
 import {
   LibraryIcon,
   SettingsIcon,
@@ -74,6 +76,9 @@ export default function StageView({ setlistId, onLibrary, onSettings, onExit }: 
   const [localSetlist, setLocalSetlist] = useState<StoredSetlist | null>(null)
   const [panicNote, setPanicNote] = useState<string | null>(null)
   const [prompterMode, setPrompterMode] = useState<PrompterMode>(loadPrompterMode)
+  // Read once per mount: Settings is another view, so coming back remounts the stage.
+  const [chordDiagrams] = useState(loadChordDiagrams)
+  const [chordInstrument] = useState(loadChordInstrument)
 
   const rootRef = useRef<HTMLDivElement>(null)
   const barRef = useRef<HTMLSpanElement>(null)
@@ -430,6 +435,12 @@ export default function StageView({ setlistId, onLibrary, onSettings, onExit }: 
             </div>
           )}
         </div>
+
+        {/* Opt-in (Settings). Musician view only: the singer view has no chords. Outside the
+            scrolling box so it stays in view. */}
+        {chordDiagrams && prompterMode === 'musician' && content && content.sections.length > 0 && (
+          <StageChordStrip clock={flywheelClock} content={content} sectionIndex={sectionIndex} pausedBar={pausedBar} instrument={chordInstrument} />
+        )}
 
         <div className="beat-indicator-strip" ref={pillsRef}>
           {Array.from({ length: beatsPerBar }, (_, i) => i + 1).map((n) => (
