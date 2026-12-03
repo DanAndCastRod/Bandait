@@ -20,7 +20,7 @@ bands           Band[]                  (sin cambios)
 activeBandId    string
 membersMap      { [bandId]: BandMember[] }    (sin cambios)
 playlistsMap    { [bandId]: Playlist[] }      (PlaylistSong amplía campos, ver 3)
-equipmentMap    { [bandId]: EquipmentItem[] } (sin cambios)
+equipmentMap    { [bandId]: EquipmentItem[] } (memberId y output opcionales desde 2026-12-03, ver 10)
 stemsMap        { [songId]: SongStems }       (sin cambios)
 songsMap        { [bandId]: Song[] }          NUEVO: librería de canciones por banda
 voiceMap        { [bandId]: VoiceConfig }     NUEVO: conteos y avisos de voz
@@ -304,3 +304,44 @@ EntityCommit<T> {
 - Un hub anterior a esta sección escribía hasta 48 commits por entidad sin tope en bytes; el
   primero que escribe con esta versión lo recorta. No hay migración aparte.
 - Es solo del hub: no viaja al líder ni a los followers.
+
+## 10. EquipmentItem (equipo y rider; campos opcionales desde 2026-12-03)
+
+```
+id              string
+bandId          string
+category        "interface" | "in_ear" | "mic" | "cabling" | "instrument"
+name            string
+model           string
+assignedTo      string    texto libre (histórico): puesto o persona
+channelRouting  string    texto libre: conectores y canales
+rfFrequency     string    opcional
+notes           string    opcional
+memberId        string    OPCIONAL: BandMember.id del integrante que usa el equipo
+output          string    OPCIONAL: salida del líder por la que recibe la señal
+```
+
+`output`:
+
+| Valor   | Significado                                                          |
+|---------|----------------------------------------------------------------------|
+| `pa`    | Salidas 1-2 de la interfaz: PA / FOH                                 |
+| `click` | Salida 3: clic (y voz con `VoiceConfig.output = "drummer"`) del baterista |
+| `aux`   | Auxiliar o monitor de la consola (in-ear de los demás)               |
+| `none`  | No recibe nada del líder (micrófono, DI, instrumento)                |
+
+- Ausentes = sin integrante / salida sin indicar. Los datos anteriores siguen válidos: el hub
+  muestra `assignedTo` cuando no hay `memberId`, o cuando el `memberId` ya no existe
+  (integrante quitado). Al elegir un integrante el hub escribe también su nombre en
+  `assignedTo`, para que un hub anterior lo siga mostrando.
+- En una banda compartida los integrantes vienen de `bandait_band_members` con id
+  `mem_<correo>` (sección 7). Al compartir una banda personal el hub reescribe cada `memberId`
+  a ese id; si el integrante no tiene correo (no queda invitado) quita `memberId` y deja su
+  nombre en `assignedTo`.
+- La parte del integrante (voz, batería, bajo...) no es un campo: se reconoce en el texto de
+  `BandMember.instrument` con las palabras clave de `fixtures/stem_names.json`
+  (`bandait-leader-web/src/services/memberRoles.ts`).
+- Un valor de `output` desconocido se conserva tal cual y el hub lo trata como "sin indicar".
+  Nunca es un error de `validateWorkspace`.
+- Es solo del hub: el líder de escritorio no lee `equipmentMap` (su ruteo ASIO, Out 1-2 PA y
+  Out 3 baterista, se configura en el propio líder).

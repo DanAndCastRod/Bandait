@@ -2,6 +2,14 @@ import { useState, useEffect } from 'react'
 import { SettingsIcon, ShieldIcon, FlywheelIcon, VolumeIcon } from '../components/Icons'
 import { flywheelClock } from '../services/flywheelClock'
 import { THEME_KEY, ThemeStyle, browserStorage, resolveTheme } from '../services/theme'
+import {
+  ChordInstrument,
+  loadChordDiagrams,
+  loadChordInstrument,
+  saveChordDiagrams,
+  saveChordInstrument,
+} from '../services/stageChords'
+import '../styles/chordDiagram.css'
 
 export type { ThemeStyle } from '../services/theme'
 
@@ -83,6 +91,17 @@ export default function SettingsView({ onBack }: Props) {
     }
     document.body.className = currentTheme
   }, [currentTheme])
+
+  const [chordDiagrams, setChordDiagrams] = useState<boolean>(loadChordDiagrams)
+  const [chordInstrument, setChordInstrument] = useState<ChordInstrument>(loadChordInstrument)
+  const changeChordDiagrams = (on: boolean) => {
+    setChordDiagrams(on)
+    saveChordDiagrams(on)
+  }
+  const changeChordInstrument = (value: ChordInstrument) => {
+    setChordInstrument(value)
+    saveChordInstrument(value)
+  }
 
   const handleThemeChange = (themeId: ThemeStyle) => {
     setCurrentTheme(themeId)
@@ -290,6 +309,48 @@ export default function SettingsView({ onBack }: Props) {
               onChange={(e) => handleVolumeChange('stems', parseFloat(e.target.value))}
               style={{ width: '100%', accentColor: 'var(--accent-active)', cursor: 'pointer' }}
             />
+          </div>
+        </div>
+      </div>
+
+      {/* SECCION: DIAGRAMAS DE ACORDES EN TARIMA (apagados por defecto) */}
+      <div>
+        <h3 style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '14px', letterSpacing: '1px', textTransform: 'uppercase' }}>
+          Diagramas de acordes en tarima
+        </h3>
+        <div className="set-chords" data-testid="settings-chord-diagrams">
+          <p className="set-chords-help">
+            Muestra el acorde actual y el siguiente en diagrama debajo de la letra, en la vista ACORDES. Vienen apagados para que la letra conserve todo el
+            alto de la pantalla.
+          </p>
+          <div className="set-chords-row" role="group" aria-label="Mostrar los diagramas">
+            {([false, true] as const).map((on) => (
+              <button
+                key={String(on)}
+                type="button"
+                className="set-chords-opt"
+                aria-pressed={chordDiagrams === on}
+                data-testid={on ? 'settings-chords-on' : 'settings-chords-off'}
+                onClick={() => changeChordDiagrams(on)}
+              >
+                {on ? 'MOSTRAR' : 'OCULTAR'}
+              </button>
+            ))}
+          </div>
+          <div className="set-chords-row" role="group" aria-label="Instrumento de los diagramas">
+            {(['guitar', 'keys'] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                className="set-chords-opt"
+                aria-pressed={chordInstrument === value}
+                disabled={!chordDiagrams}
+                data-testid={`settings-chords-${value}`}
+                onClick={() => changeChordInstrument(value)}
+              >
+                {value === 'guitar' ? 'GUITARRA' : 'TECLADO'}
+              </button>
+            ))}
           </div>
         </div>
       </div>

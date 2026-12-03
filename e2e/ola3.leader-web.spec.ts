@@ -12,13 +12,18 @@ test.describe('Web Admin Hub - Ola 3 (VCS, Optimizador IO, Universo Canción, DS
   test('Universo de la Canción + Versiones de Canción/Setlist + Optimizador Simulated Annealing con modo LAB', async ({ page }) => {
     await enterDemo(page);
 
-    // 1. Abrir Libreria de Canciones, fijar una cancion en SongUniverseBar y crear snapshot VCS
+    // 1. Abrir Libreria de Canciones, fijar una cancion en SongUniverseBar (tocar la tarjeta abre su
+    // ficha y la vuelve activa) y crear snapshot VCS desde VERSIONES de la ficha
     await openView(page, 'songs');
     const firstCard = page.getByTestId('song-card').first();
+    const firstTitle = await firstCard.getAttribute('data-song-title');
     await firstCard.click();
+    await expect(page.getByTestId('song-detail')).toBeVisible();
+    await expect(page.getByTestId('song-detail-title')).toHaveText(firstTitle as string);
+    await expect(page.getByTestId('song-card')).toHaveCount(0);
     await expect(page.getByTestId('song-universe-bar')).toBeVisible();
 
-    await firstCard.getByTestId('song-versions-btn').click();
+    await page.getByTestId('song-detail-versions').click();
     const historyModal = page.getByTestId('entity-history-modal');
     await expect(historyModal).toBeVisible();
     await historyModal.getByTestId('entity-vcs-message').fill('Arreglo original de estudio');
@@ -28,7 +33,7 @@ test.describe('Web Admin Hub - Ola 3 (VCS, Optimizador IO, Universo Canción, DS
 
     // 2. Saltar a Setlists en 1 clic desde SongUniverseBar y abrir Optimizador IA/IO + LAB
     await page.getByTestId('universe-jump-setlists').click();
-    await expect(page.getByRole('heading', { name: /Programación de Setlists/ })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Setlists', exact: true })).toBeVisible();
 
     await page.getByTestId('open-setlist-optimizer').click();
     const optModal = page.getByTestId('setlist-optimizer-modal');

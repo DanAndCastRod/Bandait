@@ -46,7 +46,7 @@ async function horizontalOverflow(page: Page): Promise<number> {
 }
 
 test.describe('Web Admin Hub 2.3 - navegacion', () => {
-  test('escritorio: rail con las 6 vistas de Web 3.0 en orden, CTA de audio, plegable y AJUSTES agrupa voz, equipos y apariencia', async ({ page }) => {
+  test('escritorio: rail con las 6 vistas de Web 3.0 en orden, CTA de audio, plegable; BANDA agrupa integrantes, equipo y voz; AJUSTES, estudio y apariencia', async ({ page }) => {
     await enterDemo(page);
     const nav = page.getByRole('navigation', { name: 'Vistas del hub' });
     await expect(nav.getByRole('button')).toHaveText(RAIL_VIEWS);
@@ -58,7 +58,8 @@ test.describe('Web Admin Hub 2.3 - navegacion', () => {
     await page.getByTestId('upload-audio-cta').click();
     await expect(page.getByTestId('tab-songs')).toHaveAttribute('aria-current', 'page');
     await expect(page.getByTestId('songs-segment-stems')).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByRole('heading', { name: 'Estudio de Stems' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Stems de la banda' })).toBeVisible();
+    await expect(page.getByTestId('stem-open-upload')).toBeVisible();
     await page.getByTestId('songs-segment-library').click();
     await expect(page.getByRole('heading', { name: 'Librería de Canciones' })).toBeVisible();
 
@@ -74,14 +75,20 @@ test.describe('Web Admin Hub 2.3 - navegacion', () => {
     await page.getByTestId('rail-toggle').click();
     await expect(page.getByTestId('rail-toggle')).toHaveAttribute('aria-expanded', 'true');
 
+    await openView(page, 'band');
+    await expect(page.getByRole('heading', { name: 'Banda', exact: true })).toBeVisible();
+    await expect(page.getByRole('tab')).toHaveText(['INTEGRANTES', 'EQUIPO Y RIDER', 'VOZ Y CONTEOS']);
+    await page.getByTestId('band-section-equipment').click();
+    await expect(page.getByTestId('band-section-equipment')).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByTestId('equipment-card').first()).toBeVisible();
+    await page.getByTestId('band-section-voice').click();
+    await expect(page.getByTestId('voice-note')).toBeVisible();
+
     await openView(page, 'settings');
     await expect(page.getByTestId('tab-settings')).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('heading', { name: 'Ajustes', exact: true })).toBeVisible();
     // ESTUDIO solo aparece con el interruptor del Estudio (encendido en esta compilacion de pruebas).
-    await expect(page.getByRole('tab')).toHaveText(['VOZ Y CONTEOS', 'EQUIPAMIENTO', 'ESTUDIO', 'APARIENCIA']);
-    await expect(page.getByRole('heading', { name: 'Voz y Conteos' })).toBeVisible();
-    await page.getByRole('tab', { name: 'EQUIPAMIENTO' }).click();
-    await expect(page.getByRole('tab', { name: 'EQUIPAMIENTO' })).toHaveAttribute('aria-selected', 'true');
-    await expect(page.getByRole('heading', { name: 'Rider Técnico & Ruteo de Equipos' })).toBeVisible();
+    await expect(page.getByRole('tab')).toHaveText(['ESTUDIO', 'APARIENCIA']);
   });
 
   test('movil 390 px: barra de 4 pildoras y hoja "Más" con el resto, sin scroll horizontal', async ({ page }) => {
@@ -108,8 +115,12 @@ test.describe('Web Admin Hub 2.3 - navegacion', () => {
     await expect(page.getByTestId('tab-more')).toHaveAttribute('aria-current', 'page');
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
 
+    await page.getByTestId('band-section-voice').click();
+    await expect(page.getByTestId('voice-routing')).toBeVisible();
+    expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
+
     await openView(page, 'settings');
-    await expect(page.getByRole('heading', { name: 'Voz y Conteos' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Ajustes', exact: true })).toBeVisible();
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
 
     await page.getByTestId('tab-more').click();
@@ -119,24 +130,36 @@ test.describe('Web Admin Hub 2.3 - navegacion', () => {
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
   });
 
-  test('AJUSTES > EQUIPAMIENTO: editar un equipo conserva su id y se guarda', async ({ page }) => {
+  test('BANDA > EQUIPO Y RIDER: editar un equipo conserva su id, asigna integrante y salida, y se guarda', async ({ page }) => {
     await enterDemo(page);
-    await openView(page, 'settings');
-    await page.getByRole('tab', { name: 'EQUIPAMIENTO' }).click();
+    await openView(page, 'band');
+    await page.getByTestId('band-section-equipment').click();
     const card = page.getByTestId('equipment-card').filter({ hasText: 'Interfaz ASIO FOH Master' });
     await card.getByRole('button', { name: 'Editar Interfaz ASIO FOH Master' }).click();
     const editor = page.getByTestId('equipment-editor');
     await expect(editor.getByLabel('NOMBRE DEL EQUIPO')).toHaveValue('Interfaz ASIO FOH Master');
     await editor.getByLabel('NOMBRE DEL EQUIPO').fill('Interfaz FOH Principal');
     await editor.getByLabel('FRECUENCIA RF (SI APLICA)').fill('600.000 MHz');
+    await editor.getByLabel('INTEGRANTE', { exact: true }).selectOption('mem_01');
+    await editor.getByLabel('SALIDA DEL LÍDER', { exact: true }).selectOption('aux');
     await editor.getByTestId('equipment-save').click();
-    await expect(page.getByTestId('equipment-card').filter({ hasText: 'Interfaz FOH Principal' })).toContainText('600.000 MHz');
+    const edited = page.getByTestId('equipment-card').filter({ hasText: 'Interfaz FOH Principal' });
+    await expect(edited).toContainText('600.000 MHz');
+    await expect(edited.getByTestId('equipment-assignee')).toHaveText('Carlos Mendoza');
+    await expect(edited.getByTestId('equipment-output')).toHaveText('Auxiliar / monitor');
     await expect(page.getByTestId('equipment-card')).toHaveCount(4);
     const stored = await page.evaluate(() => {
       const key = Object.keys(localStorage).find((k) => k.startsWith('bandait_workspace_'));
       return key ? JSON.parse(localStorage.getItem(key) as string).equipmentMap.band_01 : null;
     });
-    expect(stored.find((e: any) => e.id === 'eq_01')).toMatchObject({ name: 'Interfaz FOH Principal', rfFrequency: '600.000 MHz', bandId: 'band_01' });
+    expect(stored.find((e: any) => e.id === 'eq_01')).toMatchObject({
+      name: 'Interfaz FOH Principal',
+      rfFrequency: '600.000 MHz',
+      bandId: 'band_01',
+      memberId: 'mem_01',
+      output: 'aux',
+      assignedTo: 'Carlos Mendoza',
+    });
   });
 });
 
@@ -146,16 +169,17 @@ test.describe('Web Admin Hub 2.3 - ENSAYO', () => {
     await openView(page, 'rehearsal');
     await expect(page.getByTestId('rehearsal-empty')).toBeVisible();
     await page.getByTestId('rehearsal-empty').getByRole('button', { name: 'IR A STEMS Y PISTAS' }).click();
-    await expect(page.getByRole('heading', { name: 'Estudio de Stems' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Stems de la banda' })).toBeVisible();
 
     // Medianoche en Pereira: 124 BPM 4/4, Intro 4 compases (7.74 s) y Estrofa 1 de 8.
     await page.getByTestId('stem-song-select').selectOption({ label: 'Medianoche en Pereira' });
+    await page.getByTestId('stem-open-upload').click();
     await page.getByTestId('stem-file-input').setInputFiles([
       { name: 'Medianoche - Drums.wav', mimeType: 'audio/wav', buffer: wav(20, 110) },
       { name: 'Medianoche - Bass.wav', mimeType: 'audio/wav', buffer: wav(20, 82) },
     ]);
     await page.getByTestId('stem-save').click();
-    await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(2, { timeout: 15000 });
+    await expect(page.getByTestId('song-stem-row')).toHaveCount(2);
 
     await openView(page, 'rehearsal');
     await expect(page.getByTestId('rehearsal-song-select')).toHaveValue(/.+/);
@@ -209,7 +233,7 @@ test.describe('Web Admin Hub 2.3 - ENSAYO', () => {
     await expect(page.getByTestId('stem-loop-badge')).toHaveCount(0);
     await expect(page.getByTestId('stem-loop-select')).toHaveValue('none');
 
-    // Mezcla compacta en el panel lateral (abierta en escritorio): sin rol ni quitar, eso vive en PISTAS.
+    // Mezcla compacta en el panel lateral (abierta en escritorio): sin rol ni quitar, eso no es de Ensayo.
     const mixer = page.getByTestId('rehearsal-mixer');
     await expect(mixer).toHaveAttribute('open', '');
     await expect(mixer.getByRole('button', { name: 'Silenciar Bateria' })).toBeVisible();
@@ -231,9 +255,10 @@ test.describe('Web Admin Hub 2.3 - ENSAYO', () => {
 
     await openView(page, 'tracks');
     await page.getByTestId('stem-song-select').selectOption({ label: 'Medianoche en Pereira' });
+    await page.getByTestId('stem-open-upload').click();
     await page.getByTestId('stem-file-input').setInputFiles([{ name: 'Medianoche - Drums.wav', mimeType: 'audio/wav', buffer: wav(20, 110) }]);
     await page.getByTestId('stem-save').click();
-    await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(1, { timeout: 15000 });
+    await expect(page.getByTestId('song-stem-row')).toHaveCount(1);
 
     await openView(page, 'rehearsal');
     await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(1, { timeout: 15000 });
@@ -254,13 +279,15 @@ async function rehearseMedianoche(page: Page) {
   await enterDemo(page);
   await openView(page, 'tracks');
   await page.getByTestId('stem-song-select').selectOption({ label: 'Medianoche en Pereira' });
+  await page.getByTestId('stem-open-upload').click();
   await page.getByTestId('stem-file-input').setInputFiles([
     { name: 'Medianoche - Drums.wav', mimeType: 'audio/wav', buffer: wav(40, 110) },
     { name: 'Medianoche - Bass.wav', mimeType: 'audio/wav', buffer: wav(40, 82) },
   ]);
   await page.getByTestId('stem-save').click();
-  await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(2, { timeout: 15000 });
-  await openView(page, 'rehearsal');
+  await expect(page.getByTestId('song-stem-row')).toHaveCount(2);
+  // PRACTICAR EN ENSAYO: la ficha abre Ensayo con esta cancion.
+  await page.getByTestId('song-detail-stems-rehearse').click();
   await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(2, { timeout: 15000 });
 }
 
@@ -491,22 +518,37 @@ class FakeAnalysisWorker {
   }
 }
 
-/** Cuenta de nube (Owner de su workspace personal) con stems de "Tema A" en este equipo; abre su editor. */
+/**
+ * Cuenta de nube (Owner de su workspace personal) con stems de "Tema A" en este equipo; abre su editor.
+ * Los stems se importan en la ficha, cuyo propio panel de analisis tambien consulta el Worker (al
+ * abrirse y otra vez al cambiar los stems): mientras tanto responde "sin analisis" y, ya asentado,
+ * se limpian las llamadas y se ponen las respuestas que preparo la prueba para el editor.
+ */
 async function openEditorWithStems(page: Page, worker: FakeAnalysisWorker) {
+  const replies = worker.getReplies;
+  worker.getReplies = [{ status: 404, body: { error: 'no_analysis' } }];
   const fake = new FakeSupabase();
   fake.workspaces.push({ user_id: USER.id, workspace: workspaceWith('band_daniel_01', 'Banda de Daniel', ['Tema A']), updated_at: fake.now() });
   await worker.install(page);
   await signInWithFakeCloud(page, fake);
   await expect(page.getByTestId('band-switcher')).toContainText('Banda de Daniel');
   await openView(page, 'tracks');
-  await page.getByTestId('stem-file-input').setInputFiles([
+  await page.getByTestId('stem-open-upload').click();
+  const detail = page.getByTestId('song-detail');
+  await detail.getByTestId('stem-file-input').setInputFiles([
     { name: 'Tema A - Vocals.wav', mimeType: 'audio/wav', buffer: wav(3, 440) },
     { name: 'Tema A - Bass.wav', mimeType: 'audio/wav', buffer: wav(3, 110) },
     { name: 'click.wav', mimeType: 'audio/wav', buffer: wav(3, 1000) },
   ]);
-  await page.getByTestId('stem-save').click();
-  await expect(page.getByTestId('stem-cloud-status')).toHaveText(/EN LA NUBE/, { timeout: 15000 });
+  await detail.getByTestId('stem-save').click();
+  await expect(detail.getByTestId('stem-cloud-status')).toHaveText(/EN LA NUBE/, { timeout: 15000 });
+  // El panel de analisis de la ficha (montado de nuevo con los stems guardados) ya respondio.
+  await expect(detail.getByTestId('song-analysis')).toHaveAttribute('data-phase', 'none');
+  await expect(detail.getByTestId('song-analysis').getByTestId('split-upload')).toHaveCount(0);
+  worker.calls = [];
+  worker.getReplies = replies;
   await openView(page, 'songs');
+  await expect(detail).toHaveCount(0);
   await page.getByTestId('song-card').filter({ hasText: 'Tema A' }).getByRole('button', { name: 'EDITAR' }).click();
   const editor = page.getByTestId('song-editor');
   await expect(editor.getByTestId('song-analysis')).toBeVisible();

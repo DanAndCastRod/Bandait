@@ -44,7 +44,7 @@ export const SetlistAddSongModal: React.FC<Props> = ({ songs, inSetlist, default
   }
 
   return (
-    <HubModal title="AÑADIR CANCIÓN AL SETLIST" onClose={onClose} maxWidth="560px" testId="setlist-add-song">
+    <HubModal title="Añadir canción al setlist" onClose={onClose} maxWidth="560px" testId="setlist-add-song">
       <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', minWidth: 0 }}>
         <div style={{ position: 'relative' }}>
           <Search size={14} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-40%)', color: colors.muted }} />
@@ -93,6 +93,7 @@ export const SetlistAddSongModal: React.FC<Props> = ({ songs, inSetlist, default
                     setAdded(s.title)
                   }}
                   aria-label={`Añadir ${s.title}`}
+                  className="hub-press sl-touch sl-primary"
                   style={{ ...primaryButton(), padding: '6px 10px', fontSize: '11px', flexShrink: 0 }}
                 >
                   <Plus size={12} /> AÑADIR
@@ -139,10 +140,10 @@ export const SetlistAddSongModal: React.FC<Props> = ({ songs, inSetlist, default
           </div>
           {error && <div style={{ color: colors.danger, fontSize: '12px' }}>{error}</div>}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', flexWrap: 'wrap' }}>
-            <button type="button" onClick={onClose} style={{ ...ghostButton, background: 'transparent', color: colors.muted }}>
+            <button type="button" onClick={onClose} className="hub-press sl-touch" style={{ ...ghostButton, background: 'transparent', color: colors.muted }}>
               CERRAR
             </button>
-            <button type="submit" style={primaryButton(colors.cobalt)}>
+            <button type="submit" className="hub-press sl-touch sl-primary" style={primaryButton()}>
               CREAR Y AÑADIR
             </button>
           </div>

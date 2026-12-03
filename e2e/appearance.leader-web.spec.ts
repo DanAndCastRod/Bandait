@@ -74,7 +74,7 @@ test.describe('Web Admin Hub - apariencia', () => {
     expect(await theme(page)).toBe('dark-grafito');
     await openAppearance(page);
     // ESTUDIO solo aparece con el interruptor del Estudio (encendido en esta compilacion de pruebas).
-    await expect(page.getByRole('tab')).toHaveText(['VOZ Y CONTEOS', 'EQUIPAMIENTO', 'ESTUDIO', 'APARIENCIA']);
+    await expect(page.getByRole('tab')).toHaveText(['ESTUDIO', 'APARIENCIA']);
 
     // Tema
     await page.getByTestId('appearance-theme-light-estudio').click();
@@ -200,17 +200,21 @@ test.describe('Web Admin Hub - apariencia', () => {
       expect((await minButtonRadius(page)).offenders).toEqual([]);
     }
 
-    // Reproductor de stems (PISTAS): REPRODUCIR / STOP con forma de pildora (9999px) aunque la redondez sea 8.
+    // Reproductor de stems (ENSAYO): REPRODUCIR / STOP con forma de pildora (9999px) aunque la redondez sea 8.
+    // Los stems se cargan en la ficha (STEMS Y PISTAS > SUBIR O SEPARAR).
     await openView(page, 'settings');
     await page.getByRole('tab', { name: 'APARIENCIA' }).click();
     await radius.fill('8');
     await radius.press('Enter');
     await openView(page, 'tracks');
-    await expect(page.getByRole('heading', { name: 'Estudio de Stems' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Stems de la banda' })).toBeVisible();
     await page.getByTestId('stem-song-select').selectOption({ label: 'Medianoche en Pereira' });
+    await page.getByTestId('stem-open-upload').click();
     await page.getByTestId('stem-file-input').setInputFiles([{ name: 'Medianoche en Pereira_drums.wav', mimeType: 'audio/wav', buffer: wav(1, 110) }]);
     await expect(page.getByTestId('stem-candidate')).toHaveCount(1);
     await page.getByTestId('stem-save').click();
+    await expect(page.getByTestId('song-stem-row')).toHaveCount(1);
+    await page.getByTestId('song-detail-stems-rehearse').click();
     await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(1, { timeout: 15000 });
     expect(await radiusOf(page, 'stem-play')).toBe('9999px');
     expect(await radiusOf(page, 'stem-stop')).toBe('9999px');

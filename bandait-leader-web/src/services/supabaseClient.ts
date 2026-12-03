@@ -564,6 +564,25 @@ export async function updateBandMemberRole(client: SupabaseClient, bandId: strin
   }
 }
 
+/** Cambia el instrumento (y con el, la parte) de una invitacion. 0 filas = RLS: solo un Owner. */
+export async function updateBandMemberInstrument(client: SupabaseClient, bandId: string, email: string, instrument: string): Promise<CloudOpResult> {
+  try {
+    const { data, error, status } = await client
+      .from(MEMBERS_TABLE)
+      .update({ instrument: instrument.slice(0, 120) })
+      .eq('band_id', bandId)
+      .eq('email', email)
+      .select('email')
+    if (error) return { ok: false, error: schemaAwareError(error, status) }
+    if ((data ?? []).length === 0) {
+      return { ok: false, error: { kind: 'permission', message: 'Solo un Owner de la banda puede cambiar la parte de un integrante.', retryable: false } }
+    }
+    return { ok: true }
+  } catch (err) {
+    return { ok: false, error: thrown(err) }
+  }
+}
+
 /** Quita una invitacion (un Owner a cualquiera; cada quien a si mismo para salirse). */
 export async function deleteBandMember(client: SupabaseClient, bandId: string, email: string): Promise<CloudOpResult> {
   try {

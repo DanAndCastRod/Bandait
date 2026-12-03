@@ -10,6 +10,7 @@
  */
 import assert from 'node:assert/strict'
 import fixtureJson from '../../bandait-protocol/fixtures/workspace_v2.json' with { type: 'json' }
+import { currentMember, instrumentForStemRole, memberStemRole, memberStemRoleLabel } from '../src/services/memberRoles.ts'
 import {
   canEditRole,
   canInviteRole,
@@ -236,6 +237,27 @@ function main() {
     const fromId = personal.bands[0].id
     assert.equal(copyPlaylistToBand(personal, fromId, personal.playlistsMap[fromId][0].id, fromId, newId, ''), null)
     assert.equal(copyPlaylistToBand(personal, fromId, 'no-existe', SHARED_ID, newId, ''), null)
+  })
+
+  check('integrante <-> parte: el instrumento se reconoce como rol de stem; fijar la parte no pisa un texto que ya la dice', () => {
+    assert.equal(memberStemRole({ instrument: 'Batería Principal' }), 'drums')
+    assert.equal(memberStemRole({ instrument: 'Voz Líder' }), 'vocals')
+    assert.equal(memberStemRole({ instrument: 'Director / Teclados' }), 'keys')
+    assert.equal(memberStemRole({ instrument: 'Bajo Eléctrico' }), 'bass')
+    assert.equal(memberStemRole({ instrument: 'Ingeniero FOH & Monitores' }), null)
+    assert.equal(memberStemRole({ instrument: '' }), null)
+    assert.equal(instrumentForStemRole('Batería Principal', 'drums'), 'Batería Principal')
+    assert.equal(instrumentForStemRole('Director', 'keys'), 'Teclados · Director')
+    assert.equal(memberStemRole({ instrument: instrumentForStemRole('Director', 'keys') }), 'keys')
+    assert.equal(instrumentForStemRole('', 'guitar'), 'Guitarra')
+    assert.equal(memberStemRoleLabel('backing_vocals'), 'Coros')
+    const members = [
+      { id: 'm1', bandId: 'b', userId: 'u1', name: 'A', email: 'a@x.co', role: 'Owner', instrument: 'Voz', joinedAt: '' },
+      { id: 'm2', bandId: 'b', userId: '', name: 'B', email: 'B@X.co', role: 'Musician', instrument: 'Bajo', joinedAt: '' },
+    ] as BandMember[]
+    assert.equal(currentMember(members, { id: 'u1', email: 'otro@x.co' })?.id, 'm1')
+    assert.equal(currentMember(members, { id: 'nadie', email: 'b@x.co' })?.id, 'm2')
+    assert.equal(currentMember(members, null), null)
   })
 
   check('selector de bandas: dice si la banda es personal o compartida y de quien es', () => {

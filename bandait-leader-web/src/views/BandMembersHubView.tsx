@@ -1,9 +1,48 @@
 import React, { useState } from 'react'
 import { useHub, type HubActionResult } from '../context/hubContextCore'
 import type { MemberRole } from '../types/hub'
-import { Users, UserPlus, Shield, Mail, Phone, CheckCircle2, Share2, Copy, LogOut, UserMinus, Trash2 } from 'lucide-react'
+import { Users, UserPlus, Shield, Mail, Phone, CheckCircle2, Share2, Copy, LogOut, UserMinus, Trash2, Radio, Mic, Clock, CircleDashed } from 'lucide-react'
+import { SegmentedControl } from '../components/SegmentedControl'
+import { colors, primaryButton } from '../components/hubStyles'
+import { EquipmentHubView } from './EquipmentHubView'
+import { VoiceHubView } from './VoiceHubView'
+import { MEMBER_STEM_ROLES, instrumentForStemRole, memberStemRole, memberStemRoleLabel, type MemberStemRole } from '../services/memberRoles'
+import { INVITE_STATE_HINTS, INVITE_STATE_LABELS, memberInviteState, type MemberInviteState } from '../services/bandConnections'
 
 const MONO = 'var(--font-mono)'
+
+export type BandSection = 'members' | 'equipment' | 'voice'
+
+const SECTIONS: ReadonlyArray<{ id: BandSection; label: string; icon: React.ReactNode }> = [
+  { id: 'members', label: 'INTEGRANTES', icon: <Users size={14} aria-hidden /> },
+  { id: 'equipment', label: 'EQUIPO Y RIDER', icon: <Radio size={14} aria-hidden /> },
+  { id: 'voice', label: 'VOZ Y CONTEOS', icon: <Mic size={14} aria-hidden /> },
+]
+
+/**
+ * BANDA: todo lo que es de la banda (y se comparte con ella): integrantes, equipo y rider, voz y
+ * conteos. Lo que es de este equipo o de esta persona (Estudio, Apariencia) vive en AJUSTES.
+ */
+export const BandMembersHubView: React.FC = () => {
+  const [section, setSection] = useState<BandSection>('members')
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+      <div className="hub-view-head">
+        <h1 className="hub-view-title">Banda</h1>
+        <SegmentedControl ariaLabel="Secciones de la banda" value={section} options={SECTIONS} onChange={setSection} testIdPrefix="band-section" panelId="band-panel" />
+      </div>
+      <div id="band-panel" role="tabpanel" aria-label={SECTIONS.find((s) => s.id === section)?.label} style={{ minWidth: 0 }}>
+        {section === 'members' ? (
+          <MembersPanel />
+        ) : section === 'equipment' ? (
+          <EquipmentHubView />
+        ) : (
+          <VoiceHubView onOpenEquipment={() => setSection('equipment')} onOpenMembers={() => setSection('members')} />
+        )}
+      </div>
+    </div>
+  )
+}
 
 async function copyToClipboard(text: string): Promise<boolean> {
   try {
@@ -27,6 +66,7 @@ const InviteLinkBox: React.FC<{ link: string }> = ({ link }) => {
         style={{
           flex: '1 1 220px',
           minWidth: 0,
+          minHeight: '44px',
           background: 'var(--b-input)',
           border: '1px solid var(--b-border)',
           borderRadius: 'var(--b-radius-field)',
@@ -38,14 +78,16 @@ const InviteLinkBox: React.FC<{ link: string }> = ({ link }) => {
       />
       <button
         type="button"
+        className="stx-btn"
         onClick={() => void copyToClipboard(link).then(setCopied)}
         style={{
           display: 'flex',
           alignItems: 'center',
           gap: '6px',
+          minHeight: '44px',
           background: 'var(--b-elevated)',
           border: '1px solid transparent',
-          borderRadius: 'var(--b-radius-field)',
+          borderRadius: 'var(--b-radius-control)',
           padding: '8px 12px',
           color: copied ? 'var(--b-success)' : 'var(--b-text)',
           fontFamily: MONO,
@@ -59,6 +101,45 @@ const InviteLinkBox: React.FC<{ link: string }> = ({ link }) => {
       </button>
     </div>
   )
+}
+
+/** "Invitado": copiar el enlace de la banda para reenviarlo por el chat. */
+const ResendLinkButton: React.FC<{ link: string; name: string }> = ({ link, name }) => {
+  const [copied, setCopied] = useState<boolean | null>(null)
+  return (
+    <button
+      type="button"
+      className="stx-btn"
+      onClick={() => void copyToClipboard(link).then(setCopied)}
+      title={copied === false ? link : `Copia el enlace de la banda y mándaselo a ${name}`}
+      aria-label={`Copiar el enlace de invitación para ${name}`}
+      data-testid="member-resend-link"
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '4px',
+        minHeight: '44px',
+        background: 'var(--b-elevated)',
+        border: '1px solid transparent',
+        borderRadius: 'var(--b-radius-control)',
+        padding: '4px 10px',
+        color: copied ? 'var(--b-success)' : 'var(--b-text)',
+        fontFamily: MONO,
+        fontSize: '10px',
+        fontWeight: 700,
+        cursor: 'pointer',
+      }}
+    >
+      <Copy size={11} />
+      {copied === null ? 'COPIAR ENLACE' : copied ? 'COPIADO' : 'COPIA A MANO'}
+    </button>
+  )
+}
+
+const STATE_TONE: Record<MemberInviteState, { color: string; icon: React.ReactNode }> = {
+  active: { color: 'var(--b-success)', icon: <CheckCircle2 size={11} aria-hidden /> },
+  invited: { color: 'var(--b-cobalt)', icon: <Clock size={11} aria-hidden /> },
+  not_invited: { color: 'var(--b-muted)', icon: <CircleDashed size={11} aria-hidden /> },
 }
 
 const resultBox = (result: HubActionResult): React.CSSProperties => ({
@@ -83,12 +164,30 @@ const noteBox: React.CSSProperties = {
   lineHeight: 1.5,
 }
 
-export const BandMembersHubView: React.FC = () => {
+const tableSelect = (blocked: boolean, color: string): React.CSSProperties => ({
+  opacity: blocked ? 0.55 : 1,
+  minHeight: '44px',
+  background: 'var(--b-elevated)',
+  border: `1px solid ${color}`,
+  borderRadius: 'var(--b-radius-field)',
+  padding: '6px 10px',
+  color,
+  fontFamily: 'var(--font-mono)',
+  fontSize: '11px',
+  fontWeight: 700,
+  outlineOffset: '1px',
+  cursor: blocked ? 'not-allowed' : 'pointer',
+})
+
+/** BANDA > Integrantes: lista, parte de cada uno, roles, compartir e invitar. */
+const MembersPanel: React.FC = () => {
   const {
     activeBand,
     activeBandRole,
     members,
     updateMemberRole,
+    memberEditBlockReason,
+    updateMemberInstrument,
     inviteMember,
     removeMember,
     leaveActiveBand,
@@ -171,6 +270,11 @@ export const BandMembersHubView: React.FC = () => {
     setRoleError(result.ok ? null : result.reason || 'Cambio de rol no permitido.')
   }
 
+  const handlePartChange = (memberId: string, current: string, part: MemberStemRole) => {
+    const result = updateMemberInstrument(memberId, instrumentForStemRole(current, part))
+    setRoleError(result.ok ? null : result.message)
+  }
+
   const roleColors: Record<MemberRole, string> = {
     Owner: 'var(--b-danger)',
     MusicDirector: 'var(--b-accent)',
@@ -180,53 +284,20 @@ export const BandMembersHubView: React.FC = () => {
   }
 
   return (
-    <div style={{ padding: 'clamp(12px, 3vw, 24px)', display: 'flex', flexDirection: 'column', gap: '16px' }}>
-      {/* HEADER BAR */}
-      <div
-        style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          flexWrap: 'wrap',
-          gap: '16px',
-          borderBottom: 'none',
-          paddingBottom: '4px',
-        }}
-      >
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <Users size={22} style={{ color: 'var(--b-success)' }} />
-            <h2 style={{ margin: 0, fontSize: '22px', fontWeight: 800, letterSpacing: '-0.5px' }}>
-              Integrantes & Matriz de Roles
-            </h2>
-          </div>
-          <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: 'var(--b-muted)' }}>
-            Gestiona los miembros de {activeBand?.name}, asigna roles y permisos de acceso para ensayo y show en vivo.
-          </p>
-        </div>
-
+    <div style={{ padding: 'clamp(12px, 3vw, 24px) clamp(12px, 3vw, 32px)', display: 'flex', flexDirection: 'column', gap: '16px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '16px' }}>
+        <p style={{ margin: 0, fontSize: '13px', color: 'var(--b-muted)', maxWidth: '70ch' }}>
+          Quién toca qué en {activeBand?.name}, su parte en las canciones, su rol y si ya tiene acceso al Hub.
+        </p>
         <button
+          type="button"
+          className="stx-btn"
           onClick={openInvite}
           disabled={!canInvite}
           title={canInvite ? 'Invitar integrante' : 'Solo el Owner y el MusicDirector invitan'}
-          style={{
-            opacity: canInvite ? 1 : 0.5,
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            background: 'var(--b-success)',
-            border: 'none',
-            borderRadius: 'var(--b-radius-field)',
-            padding: '10px 18px',
-            color: 'var(--b-on-strong)',
-            fontFamily: 'var(--font-mono)',
-            fontSize: '12px',
-            fontWeight: 700,
-            cursor: canInvite ? 'pointer' : 'not-allowed',
-            boxShadow: '0 0 12px color-mix(in srgb, var(--b-success) 30%, transparent)',
-          }}
+          style={{ ...primaryButton(colors.orange), minHeight: '44px', padding: '10px 18px' }}
         >
-          <UserPlus size={16} />
+          <UserPlus size={16} aria-hidden />
           <span>INVITAR INTEGRANTE</span>
         </button>
       </div>
@@ -246,7 +317,7 @@ export const BandMembersHubView: React.FC = () => {
         }}
       >
         {isShared
-          ? 'REGLAS DE ROLES: Owner y MusicDirector editan canciones y setlists e invitan; solo un Owner cambia roles o quita integrantes. Lo hace cumplir el servidor (permisos por banda).'
+          ? 'REGLAS DE ROLES: Owner y MusicDirector editan canciones y setlists e invitan; solo un Owner cambia roles, la parte de cada integrante o quita integrantes. Lo hace cumplir el servidor (permisos por banda).'
           : 'REGLAS DE ROLES: solo un Owner cambia roles, nadie cambia su propio rol y siempre queda al menos un Owner. En una banda sin compartir es una validación de este navegador: compártela para que valga en el servidor.'}
       </div>
 
@@ -284,15 +355,17 @@ export const BandMembersHubView: React.FC = () => {
             {!isCreator && (
               <button
                 type="button"
+                className="stx-btn"
                 onClick={() => void handleLeave()}
                 style={{
                   alignSelf: 'flex-start',
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px',
+                  minHeight: '44px',
                   background: 'var(--b-elevated)',
                   border: '1px solid transparent',
-                  borderRadius: 'var(--b-radius-field)',
+                  borderRadius: 'var(--b-radius-control)',
                   padding: '6px 12px',
                   color: 'var(--b-muted)',
                   fontFamily: MONO,
@@ -312,6 +385,7 @@ export const BandMembersHubView: React.FC = () => {
             </p>
             <button
               type="button"
+              className="stx-btn"
               data-testid="share-band"
               onClick={() => void handleShare()}
               disabled={shareBusy || sharing.available === false}
@@ -321,16 +395,16 @@ export const BandMembersHubView: React.FC = () => {
                 display: 'flex',
                 alignItems: 'center',
                 gap: '6px',
+                minHeight: '44px',
                 background: 'var(--b-cobalt)',
                 border: 'none',
-                borderRadius: 'var(--b-radius-field)',
+                borderRadius: 'var(--b-radius-control)',
                 padding: '8px 14px',
                 color: 'var(--b-on-strong)',
                 fontFamily: MONO,
                 fontSize: '12px',
                 fontWeight: 700,
                 cursor: shareBusy || sharing.available === false ? 'not-allowed' : 'pointer',
-                opacity: shareBusy || sharing.available === false ? 0.6 : 1,
               }}
             >
               <Share2 size={14} /> {shareBusy ? 'COMPARTIENDO...' : 'COMPARTIR BANDA'}
@@ -399,7 +473,7 @@ export const BandMembersHubView: React.FC = () => {
               }}
             >
               <th style={{ padding: '12px 16px' }}>INTEGRANTE</th>
-              <th style={{ padding: '12px 16px' }}>INSTRUMENTO / FUNCIÓN</th>
+              <th style={{ padding: '12px 16px' }}>INSTRUMENTO Y PARTE</th>
               <th style={{ padding: '12px 16px' }}>CONTACTO</th>
               <th style={{ padding: '12px 16px' }}>ROL EN LA BANDA</th>
               <th style={{ padding: '12px 16px' }}>ESTADO</th>
@@ -408,118 +482,144 @@ export const BandMembersHubView: React.FC = () => {
           <tbody>
             {members.map((member, idx) => {
               const blockReason = roleEditBlockReason(member.id)
+              const part = memberStemRole(member)
+              const state = memberInviteState(member, { shared: isShared, currentUserId: user?.id })
+              const tone = STATE_TONE[state]
+              const partColor = part ? 'var(--b-text)' : 'var(--b-muted)'
               return (
-              <tr
-                key={member.id}
-                data-testid={`member-row-${member.id}`}
-                style={{
-                  borderBottom: '1px solid var(--b-hover)',
-                  background: idx % 2 === 0 ? 'var(--b-card)' : 'var(--b-surface)',
-                }}
-              >
-                {/* NAME */}
-                <td style={{ padding: '14px 16px' }}>
-                  <div style={{ fontWeight: 700, fontSize: '14px', color: 'var(--b-text)' }}>{member.name}</div>
-                  <div style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: 'var(--font-mono)' }}>
-                    {member.email}
-                  </div>
-                </td>
+                <tr
+                  key={member.id}
+                  data-testid={`member-row-${member.id}`}
+                  style={{
+                    borderBottom: '1px solid var(--b-hover)',
+                    background: idx % 2 === 0 ? 'var(--b-card)' : 'var(--b-surface)',
+                  }}
+                >
+                  {/* NAME */}
+                  <td style={{ padding: '14px 16px' }}>
+                    <div style={{ fontWeight: 700, fontSize: '14px', color: 'var(--b-text)' }}>
+                      {member.name}
+                      {user && member.userId === user.id && <span style={{ marginLeft: '6px', fontSize: '11px', fontWeight: 500, color: 'var(--b-muted)' }}>(tú)</span>}
+                    </div>
+                    <div style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: 'var(--font-mono)' }}>{member.email}</div>
+                  </td>
 
-                {/* INSTRUMENT */}
-                <td style={{ padding: '14px 16px', fontSize: '13px', color: 'var(--b-text)', fontWeight: 600 }}>
-                  {member.instrument}
-                </td>
-
-                {/* CONTACT */}
-                <td style={{ padding: '14px 16px', fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--b-muted)' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <Mail size={11} /> {member.email}
-                    </span>
-                    {member.phone && (
-                      <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                        <Phone size={11} /> {member.phone}
-                      </span>
-                    )}
-                  </div>
-                </td>
-
-                {/* ROLE SELECTOR */}
-                <td style={{ padding: '14px 16px' }}>
-                  <select
-                    value={member.role}
-                    onChange={(e) => handleRoleChange(member.id, e.target.value as MemberRole)}
-                    disabled={blockReason !== null}
-                    title={blockReason ?? 'Cambiar rol'}
-                    aria-label={`Rol de ${member.name}`}
-                    style={{
-                      opacity: blockReason ? 0.55 : 1,
-                      background: 'var(--b-elevated)',
-                      border: `1px solid ${roleColors[member.role] || 'var(--b-border)'}`,
-                      borderRadius: 'var(--b-radius-field)',
-                      padding: '6px 10px',
-                      color: roleColors[member.role] || 'var(--b-text)',
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      outlineOffset: '1px',
-                      cursor: blockReason ? 'not-allowed' : 'pointer',
-                    }}
-                  >
-                    <option value="Owner">Dueño (Owner)</option>
-                    <option value="MusicDirector">Director Musical</option>
-                    <option value="SoundEngineer">Ingeniero FOH</option>
-                    <option value="Musician">Músico</option>
-                    <option value="Substitute">Músico Suplente</option>
-                  </select>
-                </td>
-
-                {/* STATUS */}
-                <td style={{ padding: '14px 16px' }}>
-                  <div
-                    style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                      fontFamily: 'var(--font-mono)',
-                      fontSize: '10px',
-                      whiteSpace: 'nowrap',
-                      color: isShared ? 'var(--b-success)' : 'var(--b-muted)',
-                      background: isShared ? 'color-mix(in srgb, var(--b-success) 10%, transparent)' : 'transparent',
-                      border: `1px solid ${isShared ? 'color-mix(in srgb, var(--b-success) 30%, transparent)' : 'var(--b-border)'}`,
-                      padding: '2px 8px',
-                      borderRadius: 'var(--b-radius-field)',
-                    }}
-                  >
-                    {isShared && <CheckCircle2 size={11} />}
-                    <span>{isShared ? 'CON ACCESO' : 'SOLO EN LA LISTA'}</span>
-                  </div>
-                  {isShared && activeBandRole === 'Owner' && member.userId !== activeBand?.ownerId && (
-                    <button
-                      type="button"
-                      onClick={() => void handleRemove(member.id, member.name)}
-                      title={`Quitar a ${member.name}`}
-                      aria-label={`Quitar a ${member.name}`}
-                      style={{
-                        marginLeft: '8px',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px',
-                        background: 'var(--b-elevated)',
-                        border: '1px solid transparent',
-                        borderRadius: 'var(--b-radius-field)',
-                        padding: '2px 8px',
-                        color: 'var(--b-danger-text)',
-                        fontFamily: MONO,
-                        fontSize: '10px',
-                        cursor: 'pointer',
+                  {/* INSTRUMENT + PART */}
+                  <td style={{ padding: '14px 16px', minWidth: '200px' }}>
+                    <div style={{ fontSize: '13px', color: 'var(--b-text)', fontWeight: 600, marginBottom: '6px' }}>{member.instrument}</div>
+                    <select
+                      className="stx-field"
+                      value={part ?? ''}
+                      onChange={(e) => {
+                        if (e.target.value) handlePartChange(member.id, member.instrument, e.target.value as MemberStemRole)
                       }}
+                      disabled={memberEditBlockReason !== null}
+                      title={
+                        memberEditBlockReason ??
+                        (part ? 'Parte en las canciones (se reconoce por el instrumento)' : 'No se reconoce una parte en el instrumento: elige una para el Estudio y la voz')
+                      }
+                      aria-label={`Parte de ${member.name}`}
+                      data-testid={`member-part-${member.id}`}
+                      style={tableSelect(memberEditBlockReason !== null, partColor)}
                     >
-                      <UserMinus size={11} /> QUITAR
-                    </button>
-                  )}
-                </td>
-              </tr>
+                      {part === null && <option value="">Sin parte</option>}
+                      {MEMBER_STEM_ROLES.map((r) => (
+                        <option key={r} value={r}>
+                          {memberStemRoleLabel(r)}
+                        </option>
+                      ))}
+                    </select>
+                  </td>
+
+                  {/* CONTACT */}
+                  <td style={{ padding: '14px 16px', fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--b-muted)' }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                      {member.email && (
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          <Mail size={11} /> {member.email}
+                        </span>
+                      )}
+                      {member.phone && (
+                        <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                          <Phone size={11} /> {member.phone}
+                        </span>
+                      )}
+                    </div>
+                  </td>
+
+                  {/* ROLE SELECTOR */}
+                  <td style={{ padding: '14px 16px' }}>
+                    <select
+                      className="stx-field"
+                      value={member.role}
+                      onChange={(e) => handleRoleChange(member.id, e.target.value as MemberRole)}
+                      disabled={blockReason !== null}
+                      title={blockReason ?? 'Cambiar rol'}
+                      aria-label={`Rol de ${member.name}`}
+                      style={tableSelect(blockReason !== null, roleColors[member.role] || 'var(--b-text)')}
+                    >
+                      <option value="Owner">Dueño (Owner)</option>
+                      <option value="MusicDirector">Director Musical</option>
+                      <option value="SoundEngineer">Ingeniero FOH</option>
+                      <option value="Musician">Músico</option>
+                      <option value="Substitute">Músico Suplente</option>
+                    </select>
+                  </td>
+
+                  {/* STATUS */}
+                  <td style={{ padding: '14px 16px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <span
+                        data-testid={`member-state-${member.id}`}
+                        data-state={state}
+                        title={INVITE_STATE_HINTS[state]}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          fontFamily: 'var(--font-mono)',
+                          fontSize: '10px',
+                          fontWeight: 700,
+                          whiteSpace: 'nowrap',
+                          color: tone.color,
+                          background: state === 'not_invited' ? 'transparent' : `color-mix(in srgb, ${tone.color} 10%, transparent)`,
+                          border: `1px solid ${state === 'not_invited' ? 'var(--b-border)' : `color-mix(in srgb, ${tone.color} 30%, transparent)`}`,
+                          padding: '2px 8px',
+                          borderRadius: 'var(--b-radius-field)',
+                        }}
+                      >
+                        {tone.icon}
+                        <span>{INVITE_STATE_LABELS[state].toUpperCase()}</span>
+                      </span>
+                      {state === 'invited' && sharing.activeLink && <ResendLinkButton link={sharing.activeLink} name={member.name} />}
+                      {isShared && activeBandRole === 'Owner' && member.userId !== activeBand?.ownerId && (
+                        <button
+                          type="button"
+                          className="stx-btn"
+                          onClick={() => void handleRemove(member.id, member.name)}
+                          title={`Quitar a ${member.name}`}
+                          aria-label={`Quitar a ${member.name}`}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            minHeight: '44px',
+                            background: 'var(--b-elevated)',
+                            border: '1px solid transparent',
+                            borderRadius: 'var(--b-radius-control)',
+                            padding: '2px 10px',
+                            color: 'var(--b-danger-text)',
+                            fontFamily: MONO,
+                            fontSize: '10px',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <UserMinus size={11} /> QUITAR
+                        </button>
+                      )}
+                    </div>
+                  </td>
+                </tr>
               )
             })}
           </tbody>
@@ -537,15 +637,21 @@ export const BandMembersHubView: React.FC = () => {
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '12px' }}>
           <Shield size={16} style={{ color: 'var(--b-cobalt)' }} />
-          <h4 style={{ margin: 0, fontSize: '13px', fontFamily: 'var(--font-mono)', letterSpacing: '1px' }}>
-            MATRIZ DE PRIVILEGIOS POR ROL
-          </h4>
+          <h2 style={{ margin: 0, fontSize: '13px', fontFamily: 'var(--font-mono)', letterSpacing: '1px' }}>QUÉ PUEDE HACER CADA ROL</h2>
         </div>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px', fontSize: '11px', color: 'var(--b-muted)' }}>
-          <div>• <strong>Owner / Director:</strong> Control total, edición de setlist, ruteo multicanal y borrado.</div>
-          <div>• <strong>SoundEngineer:</strong> Ajuste de salidas ASIO, vúmetros y mezcla PA.</div>
-          <div>• <strong>Musician:</strong> Control de mezcla personal in-ear y lectura de acordes.</div>
-          <div>• <strong>Substitute:</strong> Acceso seguro a notas de canciones sin permisos de edición.</div>
+          <div>
+            <strong>Owner / Director:</strong> control total, edición de setlist, ruteo multicanal y borrado.
+          </div>
+          <div>
+            <strong>SoundEngineer:</strong> ajuste de salidas ASIO, vúmetros y mezcla PA.
+          </div>
+          <div>
+            <strong>Musician:</strong> control de mezcla personal in-ear y lectura de acordes.
+          </div>
+          <div>
+            <strong>Substitute:</strong> acceso seguro a notas de canciones sin permisos de edición.
+          </div>
         </div>
       </div>
 
@@ -571,6 +677,7 @@ export const BandMembersHubView: React.FC = () => {
           </p>
           <button
             type="button"
+            className="stx-btn"
             data-testid="delete-band"
             onClick={() => void handleDeleteBand()}
             disabled={deleteBusy}
@@ -579,16 +686,16 @@ export const BandMembersHubView: React.FC = () => {
               display: 'flex',
               alignItems: 'center',
               gap: '6px',
+              minHeight: '44px',
               background: 'transparent',
               border: '1px solid var(--b-danger)',
-              borderRadius: 'var(--b-radius-field)',
+              borderRadius: 'var(--b-radius-control)',
               padding: '8px 14px',
               color: 'var(--b-danger-text)',
               fontFamily: MONO,
               fontSize: '12px',
               fontWeight: 700,
               cursor: deleteBusy ? 'wait' : 'pointer',
-              opacity: deleteBusy ? 0.6 : 1,
             }}
           >
             <Trash2 size={14} /> {deleteBusy ? 'BORRANDO...' : 'BORRAR BANDA'}
@@ -620,6 +727,9 @@ export const BandMembersHubView: React.FC = () => {
           }}
         >
           <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Invitar integrante"
             style={{
               background: 'var(--b-modal)',
               border: '1px solid transparent',
@@ -631,22 +741,18 @@ export const BandMembersHubView: React.FC = () => {
               overflowY: 'auto',
             }}
           >
-            <h3 style={{ margin: '0 0 16px 0', fontFamily: 'var(--font-mono)', fontSize: '16px' }}>
-              INVITAR INTEGRANTE A {activeBand?.name.toUpperCase()}
-            </h3>
+            <h3 style={{ margin: '0 0 16px 0', fontFamily: 'var(--font-mono)', fontSize: '16px' }}>INVITAR INTEGRANTE A {activeBand?.name.toUpperCase()}</h3>
 
             <form onSubmit={(e) => void handleInviteSubmit(e)} style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               {!isShared && (
                 <div style={noteBox}>
                   {sharing.cloudSignedIn
-                    ? 'Esta banda aún no está compartida: la persona quedará solo en la lista. Usa COMPARTIR BANDA para que pueda entrar.'
+                    ? 'Esta banda aún no está compartida: la persona quedará "Sin invitar", solo en la lista. Usa COMPARTIR BANDA para que pueda entrar.'
                     : 'Perfil local: la persona quedará solo en la lista de este navegador.'}
                 </div>
               )}
               <div>
-                <label style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: 'var(--font-mono)' }}>
-                  NOMBRE COMPLETO
-                </label>
+                <label style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: 'var(--font-mono)' }}>NOMBRE COMPLETO</label>
                 <input
                   type="text"
                   value={inviteName}
@@ -667,9 +773,7 @@ export const BandMembersHubView: React.FC = () => {
               </div>
 
               <div>
-                <label style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: 'var(--font-mono)' }}>
-                  CORREO ELECTRÓNICO (GOOGLE ACCOUNT)
-                </label>
+                <label style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: 'var(--font-mono)' }}>CORREO ELECTRÓNICO (GOOGLE ACCOUNT)</label>
                 <input
                   type="email"
                   value={inviteEmail}
@@ -690,9 +794,7 @@ export const BandMembersHubView: React.FC = () => {
               </div>
 
               <div>
-                <label style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: 'var(--font-mono)' }}>
-                  INSTRUMENTO O FUNCIÓN
-                </label>
+                <label style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: 'var(--font-mono)' }}>INSTRUMENTO O FUNCIÓN</label>
                 <input
                   type="text"
                   value={inviteInstrument}
@@ -713,9 +815,7 @@ export const BandMembersHubView: React.FC = () => {
               </div>
 
               <div>
-                <label style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: 'var(--font-mono)' }}>
-                  ROL ASIGNADO
-                </label>
+                <label style={{ fontSize: '11px', color: 'var(--b-muted)', fontFamily: 'var(--font-mono)' }}>ROL ASIGNADO</label>
                 <select
                   value={inviteRole}
                   onChange={(e) => setInviteRole(e.target.value as MemberRole)}
@@ -749,35 +849,24 @@ export const BandMembersHubView: React.FC = () => {
                 </div>
               )}
 
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '10px' }}>
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '10px', marginTop: '10px', flexWrap: 'wrap' }}>
                 <button
                   type="button"
+                  className="stx-btn"
                   onClick={() => setShowInviteModal(false)}
                   style={{
+                    minHeight: '44px',
                     background: 'var(--b-elevated)',
                     border: '1px solid transparent',
                     color: 'var(--b-muted)',
                     padding: '8px 16px',
-                    borderRadius: 'var(--b-radius-field)',
+                    borderRadius: 'var(--b-radius-control)',
                     cursor: 'pointer',
                   }}
                 >
                   {inviteResult?.ok ? 'CERRAR' : 'CANCELAR'}
                 </button>
-                <button
-                  type="submit"
-                  disabled={inviteBusy}
-                  style={{
-                    background: 'var(--b-success)',
-                    border: 'none',
-                    color: 'var(--b-on-strong)',
-                    padding: '8px 20px',
-                    borderRadius: 'var(--b-radius-field)',
-                    fontWeight: 700,
-                    cursor: inviteBusy ? 'wait' : 'pointer',
-                    opacity: inviteBusy ? 0.6 : 1,
-                  }}
-                >
+                <button type="submit" className="stx-btn" disabled={inviteBusy} style={{ ...primaryButton(colors.orange), minHeight: '44px', padding: '8px 20px', cursor: inviteBusy ? 'wait' : 'pointer' }}>
                   {inviteBusy ? 'INVITANDO...' : isShared ? 'DAR ACCESO' : 'AGREGAR A LA LISTA'}
                 </button>
               </div>

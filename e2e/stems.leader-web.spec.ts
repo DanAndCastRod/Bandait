@@ -3,9 +3,11 @@ import { deflateRawSync } from 'node:zlib';
 import { openView } from './support/hubNav';
 
 /**
- * E2E del estudio de stems del hub (vista PISTAS). Los archivos se generan en la prueba (WAV
- * sinteticos de 3 s y un ZIP armado a mano, con entradas deflate como las de Moises): no hay binarios versionados. Todo corre en
- * MODO DEMO; el audio queda en IndexedDB del contexto aislado de Playwright.
+ * E2E de los stems del hub: se importan en la ficha de la cancion (Canciones y Stems > STEMS Y
+ * PISTAS > SUBIR O SEPARAR), se gestionan en el panel STEMS Y PISTAS y se practican en Ensayo.
+ * Los archivos se generan en la prueba (WAV sinteticos de 3 s y un ZIP armado a mano, con entradas
+ * deflate como las de Moises): no hay binarios versionados. Todo corre en MODO DEMO; el audio
+ * queda en IndexedDB del contexto aislado de Playwright.
  */
 
 const SAMPLE_RATE = 8000;
@@ -101,7 +103,35 @@ async function enterDemoStems(page: Page) {
   await page.getByTestId('demo-profiles').getByRole('button', { name: /Carlos Mendoza/ }).click();
   await expect(page.getByTestId('hub-logo')).toBeVisible();
   await openView(page, 'tracks');
-  await expect(page.getByRole('heading', { name: 'Estudio de Stems' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Stems de la banda' })).toBeVisible();
+}
+
+/** Desde el panel STEMS Y PISTAS abre la ficha de `title` en su seccion Stems, con el importador. */
+async function openSongStems(page: Page, title?: string) {
+  if (title) await page.getByTestId('stem-song-select').selectOption({ label: title });
+  await page.getByTestId('stem-open-upload').click();
+  const detail = page.getByTestId('song-detail');
+  await expect(detail).toBeVisible();
+  if (title) await expect(detail.getByTestId('song-detail-title')).toHaveText(title);
+  await expect(detail.getByTestId('stem-importer')).toBeVisible();
+  return detail;
+}
+
+/** Cuenta los archivos de audio que quedan en IndexedDB. */
+async function storedFiles(page: Page): Promise<number> {
+  return page.evaluate(
+    () =>
+      new Promise<number>((resolve, reject) => {
+        const req = indexedDB.open('bandait_stems');
+        req.onsuccess = () => {
+          const tx = req.result.transaction('files', 'readonly');
+          const count = tx.objectStore('files').count();
+          count.onsuccess = () => resolve(count.result);
+          count.onerror = () => reject(count.error);
+        };
+        req.onerror = () => reject(req.error);
+      })
+  );
 }
 
 function moisesZip(): Buffer {
@@ -118,15 +148,14 @@ async function horizontalOverflow(page: Page): Promise<number> {
   return page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
 }
 
-test.describe('Web Admin Hub - estudio de stems', () => {
-  test('importa ZIP y archivos sueltos, corrige el rol desconocido, reproduce, repite una sección y borra', async ({ page }) => {
+test.describe('Web Admin Hub - stems', () => {
+  test('importa ZIP y archivos sueltos en la ficha, corrige el rol desconocido, reproduce y repite una sección en Ensayo y borra', async ({ page }) => {
     const consoleErrors: string[] = [];
     page.on('pageerror', (err) => consoleErrors.push(err.message));
 
     await enterDemoStems(page);
-    await page.getByTestId('stem-song-select').selectOption({ label: 'Medianoche en Pereira' });
-    const importer = page.getByTestId('stem-importer');
-    await expect(importer).toBeVisible();
+    const detail = await openSongStems(page, 'Medianoche en Pereira');
+    const importer = detail.getByTestId('stem-importer');
 
     await page.getByTestId('stem-file-input').setInputFiles([
       { name: 'Medianoche Moises.zip', mimeType: 'application/zip', buffer: moisesZip() },
@@ -162,6 +191,16 @@ test.describe('Web Admin Hub - estudio de stems', () => {
     await expect(save).toBeEnabled();
     await save.click();
 
+    // La ficha lista los 6 stems guardados (no decodifica: eso lo hace el reproductor de Ensayo).
+    const rows = detail.getByTestId('song-stem-row');
+    await expect(rows).toHaveCount(6);
+    await expect(detail.locator('[data-testid="song-stem-row"][data-file="Track 7.wav"]')).toHaveAttribute('data-role', 'keys');
+    await expect(detail.getByTestId('song-detail-stems-summary')).toContainText('6 stems en este equipo');
+    await expect(importer).toHaveCount(0);
+
+    // PRACTICAR EN ENSAYO abre el reproductor con esta cancion.
+    await detail.getByTestId('song-detail-stems-rehearse').click();
+    await expect(page.getByTestId('tab-rehearsal')).toHaveAttribute('aria-current', 'page');
     const studio = page.getByTestId('stem-studio');
     await expect(studio).toBeVisible();
     const tracks = studio.getByTestId('stem-track');
@@ -200,36 +239,36 @@ test.describe('Web Admin Hub - estudio de stems', () => {
     await page.getByTestId('stem-play').click();
     await expect(studio).toHaveAttribute('data-state', 'paused');
 
-    // Persisten al recargar (IndexedDB) y se pueden borrar.
+    // Persisten al recargar (IndexedDB): el panel los cuenta y Ensayo los vuelve a cargar.
     await page.reload();
     await expect(page.getByTestId('hub-logo')).toBeVisible();
     await openView(page, 'tracks');
     await expect(page.getByTestId('stem-song-select')).toContainText('Medianoche en Pereira · 6 stems');
+    const row = page.locator('[data-testid="stem-inventory-row"][data-song-title="Medianoche en Pereira"]');
+    await expect(row).toHaveAttribute('data-local', '6');
+    await openView(page, 'rehearsal');
     await expect(page.getByTestId('stem-studio').getByTestId('stem-track')).toHaveCount(6);
 
-    await page.getByTestId('stem-delete-song').click();
+    // Se borran desde la ficha (ABRIR FICHA en el panel).
+    await openView(page, 'tracks');
+    await row.getByTestId('stem-row-open').click();
+    await expect(detail.getByTestId('song-stem-row')).toHaveCount(6);
+    await detail.getByTestId('stem-delete-song').click();
     await page.getByTestId('stem-delete-confirm').getByRole('button', { name: 'BORRAR' }).click();
+    await expect(page.getByTestId('stem-delete-confirm')).toHaveCount(0);
+    await expect(detail.getByTestId('song-stem-row')).toHaveCount(0);
+    await expect(detail.getByTestId('stem-importer')).toBeVisible();
+    expect(await storedFiles(page)).toBe(0);
+    // Ensayo ya no tiene canciones con stems.
+    await openView(page, 'rehearsal');
+    await expect(page.getByTestId('rehearsal-empty')).toBeVisible();
     await expect(page.getByTestId('stem-studio')).toHaveCount(0);
-    await expect(page.getByTestId('stem-importer')).toBeVisible();
-    const left = await page.evaluate(
-      () =>
-        new Promise<number>((resolve, reject) => {
-          const req = indexedDB.open('bandait_stems');
-          req.onsuccess = () => {
-            const tx = req.result.transaction('files', 'readonly');
-            const count = tx.objectStore('files').count();
-            count.onsuccess = () => resolve(count.result);
-            count.onerror = () => reject(count.error);
-          };
-          req.onerror = () => reject(req.error);
-        })
-    );
-    expect(left).toBe(0);
     expect(consoleErrors).toEqual([]);
   });
 
   test('un ZIP dañado muestra un error legible y la vista sigue funcionando', async ({ page }) => {
     await enterDemoStems(page);
+    await openSongStems(page);
     await page.getByTestId('stem-file-input').setInputFiles([
       { name: 'roto.zip', mimeType: 'application/zip', buffer: Buffer.from('PK esto no es un zip') },
       { name: 'click track.wav', mimeType: 'audio/wav', buffer: wav(1, 1000) },
@@ -239,7 +278,7 @@ test.describe('Web Admin Hub - estudio de stems', () => {
     await expect(page.getByTestId('stem-candidate')).toHaveAttribute('data-role', 'click');
   });
 
-  test('390 px: importador y estudio sin scroll horizontal; salir de la vista no corta el audio y borrar los stems cierra el AudioContext', async ({ page }) => {
+  test('390 px: importador y reproductor sin scroll horizontal; salir de Ensayo no corta el audio y borrar los stems cierra el AudioContext', async ({ page }) => {
     // Registra cada AudioContext que crea la pagina: el audio global lo mantiene al cambiar de vista.
     await page.addInitScript(() => {
       const Original = window.AudioContext;
@@ -254,7 +293,8 @@ test.describe('Web Admin Hub - estudio de stems', () => {
     });
     await page.setViewportSize({ width: 390, height: 844 });
     await enterDemoStems(page);
-    await page.getByTestId('stem-song-select').selectOption({ label: 'Medianoche en Pereira' });
+    expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
+    const detail = await openSongStems(page, 'Medianoche en Pereira');
     await page.getByTestId('stem-file-input').setInputFiles([
       { name: 'Medianoche Moises.zip', mimeType: 'application/zip', buffer: moisesZip() },
       { name: 'Track 7.wav', mimeType: 'audio/wav', buffer: wav(2, 660) },
@@ -263,6 +303,10 @@ test.describe('Web Admin Hub - estudio de stems', () => {
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
     await page.getByLabel('Rol de Track 7.wav').selectOption('click');
     await page.getByTestId('stem-save').click();
+    await expect(detail.getByTestId('song-stem-row')).toHaveCount(3);
+    expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
+
+    await detail.getByTestId('song-detail-stems-rehearse').click();
     await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(3, { timeout: 15000 });
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
 
@@ -274,17 +318,25 @@ test.describe('Web Admin Hub - estudio de stems', () => {
     await openView(page, 'setlists');
     await expect(page.getByTestId('stem-studio')).toHaveCount(0);
     const ctxStates = () => page.evaluate(() => (window as unknown as { __stemCtxs: AudioContext[] }).__stemCtxs.map((c) => c.state));
-    // Fuera de PISTAS el reproductor sigue sonando (audio global): un solo AudioContext, abierto.
+    // Fuera de Ensayo el reproductor sigue sonando (audio global): un solo AudioContext, abierto.
     await page.waitForTimeout(500);
     expect(await ctxStates()).toEqual(['running']);
-    // Al volver, la vista se reengancha al mismo reproductor, que sigue sonando.
-    await openView(page, 'tracks');
+    // Al volver, Ensayo se reengancha al mismo reproductor, que sigue sonando.
+    await openView(page, 'rehearsal');
     await expect(page.getByTestId('stem-studio')).toHaveAttribute('data-state', 'playing');
     expect(await ctxStates()).toEqual(['running']);
-    // Borrar los stems libera el reproductor y cierra su AudioContext.
-    await page.getByTestId('stem-delete-song').click();
+    // Borrar los stems desde el panel libera el reproductor y cierra su AudioContext.
+    await openView(page, 'tracks');
+    const row = page.locator('[data-testid="stem-inventory-row"][data-song-title="Medianoche en Pereira"]');
+    await expect(row).toHaveAttribute('data-local', '3');
+    expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
+    await row.getByTestId('stem-row-delete').click();
     await page.getByTestId('stem-delete-confirm').getByRole('button', { name: 'BORRAR' }).click();
-    await expect(page.getByTestId('stem-studio')).toHaveCount(0);
+    await expect(row).toHaveAttribute('data-local', '0');
+    await expect(row.getByTestId('stem-row-delete')).toBeDisabled();
     await expect.poll(ctxStates).toEqual(['closed']);
+    await openView(page, 'rehearsal');
+    await expect(page.getByTestId('rehearsal-empty')).toBeVisible();
+    await expect(page.getByTestId('stem-studio')).toHaveCount(0);
   });
 });

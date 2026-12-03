@@ -6,7 +6,8 @@ import { openView } from './support/hubNav';
  * E2E del Web Admin Hub (bandait-leader-web), la app publicada en /hub/.
  * Interfaz actual: pantalla de acceso (nube Supabase / Google perfil local / perfil local /
  * MODO DEMO) y 6 vistas con los nombres y el orden del lider 2.3 (SETLISTS, CANCIONES, ENSAYO,
- * PISTAS, BANDA, AJUSTES; AJUSTES agrupa VOZ Y CONTEOS y EQUIPAMIENTO). El workspace es v2
+ * PISTAS, BANDA, AJUSTES; BANDA agrupa INTEGRANTES, EQUIPO Y RIDER y VOZ Y CONTEOS; AJUSTES,
+ * ESTUDIO y APARIENCIA). El workspace es v2
  * (bandait-protocol/WORKSPACE_V2.md).
  *
  * No toca ningun proyecto Supabase ni Google real: cualquier peticion a *.supabase.co o a
@@ -34,7 +35,7 @@ async function enterLocal(page: Page, name: string, email: string) {
   await page.getByLabel('NOMBRE O ALIAS DE MÚSICO').fill(name);
   await page.getByLabel('CORREO (ETIQUETA, NO SE VERIFICA)').fill(email);
   await page.getByRole('button', { name: 'ENTRAR CON PERFIL LOCAL' }).click();
-  await expect(page.getByRole('heading', { name: 'Programación de Setlists & Transiciones' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Setlists', exact: true })).toBeVisible();
 }
 
 /** Workspace guardado en localStorage del perfil activo (el unico bandait_workspace_* de la prueba). */
@@ -103,7 +104,7 @@ test.describe('Web Admin Hub - acceso', () => {
     await page.getByLabel('CORREO (ETIQUETA, NO SE VERIFICA)').fill('daniel.prueba@example.com');
     await page.getByRole('button', { name: 'ENTRAR CON PERFIL LOCAL' }).click();
 
-    await expect(page.getByRole('heading', { name: 'Programación de Setlists & Transiciones' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Setlists', exact: true })).toBeVisible();
     const sync = page.getByTestId('sync-status');
     await expect(sync).toHaveAttribute('data-sync-state', 'local_only');
     await expect(sync).toContainText('SOLO LOCAL');
@@ -146,18 +147,21 @@ test.describe('Web Admin Hub - workspace (MODO DEMO)', () => {
     await expect(page.getByRole('heading', { name: 'Ensayo' })).toBeVisible();
 
     await openView(page, 'tracks');
-    await expect(page.getByRole('heading', { name: 'Estudio de Stems' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Stems de la banda' })).toBeVisible();
 
     await openView(page, 'band');
-    await expect(page.getByRole('heading', { name: 'Integrantes & Matriz de Roles' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Banda', exact: true })).toBeVisible();
+    await expect(page.getByTestId('band-section-members')).toHaveAttribute('aria-selected', 'true');
+    await page.getByTestId('band-section-voice').click();
+    await expect(page.getByTestId('voice-note')).toBeVisible();
+    await page.getByTestId('band-section-equipment').click();
+    await expect(page.getByTestId('equipment-card').first()).toBeVisible();
 
     await openView(page, 'settings');
-    await expect(page.getByRole('heading', { name: 'Voz y Conteos' })).toBeVisible();
-    await page.getByRole('tab', { name: 'EQUIPAMIENTO' }).click();
-    await expect(page.getByRole('heading', { name: 'Rider Técnico & Ruteo de Equipos' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Ajustes', exact: true })).toBeVisible();
 
     await openView(page, 'setlists');
-    await expect(page.getByRole('heading', { name: 'Programación de Setlists & Transiciones' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Setlists', exact: true })).toBeVisible();
   });
 
   test('roles: el Owner cambia el rol de otro integrante pero no el suyo', async ({ page }) => {
@@ -290,7 +294,7 @@ test.describe('Web Admin Hub - workspace (MODO DEMO)', () => {
     const bottom = page.locator('nav.hub-mobile-nav');
     await expect(bottom).toBeVisible();
     await openView(page, 'band');
-    await expect(page.getByRole('heading', { name: 'Integrantes & Matriz de Roles' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Banda', exact: true })).toBeVisible();
   });
 });
 
@@ -357,6 +361,9 @@ test.describe('Web Admin Hub - librería v2 (CANCIONES, setlist, VOZ)', () => {
     const row = page.getByTestId('setlist-row').filter({ hasText: 'Luz de Neón' });
     await expect(row).toHaveCount(1);
     await row.getByTestId('item-transition').selectOption('auto_count_in');
+    // Conteo, voz, pausa, notas y la explicacion de la entrada viven en el detalle desplegable.
+    await row.getByTestId('item-details-toggle').click();
+    await expect(row.getByTestId('item-details-toggle')).toHaveAttribute('aria-expanded', 'true');
     await expect(row.getByTestId('item-transition-help')).toContainText('arranca solo');
     await row.getByTestId('item-countin').selectOption('2');
     await row.getByTestId('item-gap').fill('3');
@@ -365,9 +372,11 @@ test.describe('Web Admin Hub - librería v2 (CANCIONES, setlist, VOZ)', () => {
     await expect(row.getByTestId('item-transition-warning')).toContainText('no tiene secciones');
 
     await page.reload();
-    await expect(page.getByRole('heading', { name: 'Programación de Setlists & Transiciones' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Setlists', exact: true })).toBeVisible();
     const after = page.getByTestId('setlist-row').filter({ hasText: 'Luz de Neón' });
     await expect(after.getByTestId('item-transition')).toHaveValue('auto_count_in');
+    await expect(after.getByTestId('item-entry-summary')).toHaveText('Conteo 2 · voz · pausa 3 s');
+    await after.getByTestId('item-details-toggle').click();
     await expect(after.getByTestId('item-countin')).toHaveValue('2');
     await expect(after.getByTestId('item-gap')).toHaveValue('3');
     await expect(after.getByTestId('item-bpm')).toHaveValue('100');
@@ -436,10 +445,14 @@ test.describe('Web Admin Hub - librería v2 (CANCIONES, setlist, VOZ)', () => {
     for (const it of ws.playlistsMap.band_01[0].songs) expect(ids.has(it.songId)).toBe(true);
   });
 
-  test('AJUSTES > VOZ Y CONTEOS guarda la configuración de la banda y avisa que el audio se genera antes del show', async ({ page }) => {
+  test('BANDA > VOZ Y CONTEOS guarda la configuración de la banda y avisa que el audio se genera antes del show', async ({ page }) => {
     const external = trackExternal(page);
     await enterDemo(page, /Carlos Mendoza/);
-    await openView(page, 'settings');
+    await openView(page, 'band');
+    await page.getByTestId('band-section-voice').click();
+    // Demo: el baterista (Mateo) tiene su cable de clic en la salida 3: sin avisos de coherencia.
+    await expect(page.getByTestId('voice-warnings')).toHaveCount(0);
+    await expect(page.getByTestId('voice-routing')).toContainText('Mateo Gómez');
     await expect(page.getByTestId('voice-note')).toContainText('antes del show');
     await expect(page.getByTestId('voice-note')).toContainText('versión posterior');
 
@@ -451,7 +464,8 @@ test.describe('Web Admin Hub - librería v2 (CANCIONES, setlist, VOZ)', () => {
     await page.getByLabel('Avisar cada sección').uncheck();
 
     await page.reload();
-    await openView(page, 'settings');
+    await openView(page, 'band');
+    await page.getByTestId('band-section-voice').click();
     await expect(page.getByLabel('Activar voz en el show')).toBeChecked();
     await expect(page.getByLabel('VOZ (AZURE, ES-CO)')).toHaveValue('es-CO-GonzaloNeural');
     const ws = await storedWorkspace(page);
@@ -531,12 +545,13 @@ test.describe('Web Admin Hub - librería v2 (CANCIONES, setlist, VOZ)', () => {
     await editor.getByRole('button', { name: 'CANCELAR' }).first().click();
     await editor.getByRole('button', { name: 'CANCELAR' }).click();
 
-    await openView(page, 'settings');
-    await expect(page.getByRole('heading', { name: 'Voz y Conteos' })).toBeVisible();
+    await openView(page, 'band');
+    await page.getByTestId('band-section-voice').click();
+    await expect(page.getByTestId('voice-note')).toBeVisible();
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
 
     await openView(page, 'setlists');
-    await expect(page.getByRole('heading', { name: 'Programación de Setlists & Transiciones' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Setlists', exact: true })).toBeVisible();
     expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
     await page.getByRole('button', { name: 'AÑADIR CANCIÓN', exact: true }).click();
     await expect(page.getByTestId('setlist-add-song')).toBeVisible();

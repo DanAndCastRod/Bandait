@@ -201,7 +201,7 @@ test.describe('Web Admin Hub - stems y borrador en la nube sin copia local', () 
     expect(await idbFileCount(page)).toBe(2);
   });
 
-  test('PISTAS: SUBIR CANCION Y SEPARAR confirma el reemplazo, sigue STARTED, IMPORTING 1/3 y 2/3, y ofrece descargar los nuevos', async ({ page }) => {
+  test('ficha (desde STEMS Y PISTAS): SUBIR CANCION Y SEPARAR confirma el reemplazo, sigue STARTED, IMPORTING 1/3 y 2/3, y ofrece descargar los nuevos', async ({ page }) => {
     test.setTimeout(90_000);
     const worker = new FakeWorker();
     worker.seedStems('me', SONG_A, [
@@ -224,14 +224,22 @@ test.describe('Web Admin Hub - stems y borrador en la nube sin copia local', () 
     };
     await signInOwner(page, worker);
     await openView(page, 'tracks');
-    const cloudStatus = page.getByTestId('stem-cloud-status');
+    await page.getByTestId('stem-open-upload').click();
+    const detail = page.getByTestId('song-detail');
+    const cloudStatus = detail.getByTestId('stem-cloud-status');
     await expect(cloudStatus).toContainText('2 STEMS');
     // Primero los stems viejos en este equipo: al terminar, el hub avisa que los de la nube son nuevos.
-    await page.getByTestId('stem-cloud-download').click();
-    await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(2, { timeout: 15000 });
-    await page.getByRole('button', { name: 'IMPORTAR MÁS' }).click();
+    await detail.getByTestId('stem-cloud-download').click();
+    await expect(detail.getByTestId('song-stem-row')).toHaveCount(2, { timeout: 15000 });
+    // Se llego pidiendo importar (SUBIR O SEPARAR): el importador y SEPARAR siguen abiertos.
+    await expect(detail.getByTestId('stem-import-more')).toHaveAttribute('aria-expanded', 'true');
+    // El panel de analisis de la ficha se monta de nuevo con los stems descargados y consulta el
+    // Worker: se espera su respuesta antes de preparar las de la separacion.
+    await expect(detail.getByTestId('song-analysis')).toHaveAttribute('data-phase', 'none');
+    // Un solo SEPARAR en la ficha: el del panel de analisis no se repite.
+    await expect(detail.getByTestId('song-analysis').getByTestId('split-upload')).toHaveCount(0);
 
-    const panel = page.getByTestId('split-upload');
+    const panel = detail.getByTestId('split-upload');
     await expect(panel).toContainText('Gasta créditos de Music AI y tarda unos minutos');
     worker.postReply = { status: 202, body: { status: 'STARTED', job_id: 'job-split', separate: true } };
     worker.analysis.set(`me/${SONG_A}`, [
@@ -263,10 +271,13 @@ test.describe('Web Admin Hub - stems y borrador en la nube sin copia local', () 
     await expect(cloudStatus).toHaveText(/LA NUBE TIENE OTRA VERSIÓN/);
     const note = panel.getByTestId('split-local-note');
     await expect(note).toContainText('No se borró nada');
-    await expect(page.locator('[data-testid="stem-track"]')).toHaveCount(2);
+    await expect(detail.getByTestId('song-stem-row')).toHaveCount(2);
     await note.getByTestId('split-download-new').click();
-    await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(3, { timeout: 15000 });
+    await expect(detail.getByTestId('song-stem-row')).toHaveCount(3, { timeout: 15000 });
     await expect(cloudStatus).toHaveText(/EN LA NUBE/);
+    // Los nuevos suenan en Ensayo.
+    await detail.getByTestId('song-detail-stems-rehearse').click();
+    await expect(page.locator('[data-testid="stem-track"][data-status="ok"]')).toHaveCount(3, { timeout: 15000 });
   });
 
   test('movil 390 px: la confirmacion de SEPARAR queda a la vista y la barra inferior no tapa sus botones', async ({ page }) => {
@@ -278,6 +289,8 @@ test.describe('Web Admin Hub - stems y borrador en la nube sin copia local', () 
     await signInOwner(page, worker);
     await page.setViewportSize({ width: 390, height: 844 });
     await openView(page, 'tracks');
+    await page.getByTestId('stem-open-upload').click();
+    await expect(page.getByTestId('stem-cloud-status')).toContainText('2 STEMS');
     const panel = page.getByTestId('split-upload');
     await expect(panel).toBeVisible();
     // La pagina arriba del todo: el panel queda bajo el borde y la confirmacion tiene que subir sola.

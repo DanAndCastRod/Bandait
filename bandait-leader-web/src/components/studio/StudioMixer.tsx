@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef } from 'react'
-import { Activity, ChevronDown, ChevronUp, Download, Power, RotateCcw, Sliders, Sparkles, Wand2 } from 'lucide-react'
+import { Activity, ChevronDown, ChevronUp, Download, HeadphoneOff, Power, RotateCcw, Sliders, Sparkles, Wand2 } from 'lucide-react'
 import { STEM_ROLE_CODES, stemRoleLabel } from '../../services/stemNames'
 import {
   defaultFx,
@@ -253,16 +253,25 @@ interface StripProps {
   selectedFx: StudioFxSelection | null
   /** Algun clip de la pista usa audio generado por IA. */
   generated: boolean
+  /** "Sin mi parte": la pista suena en silencio solo en este navegador (no es su mute). */
+  listenMuted: boolean
   registerMeter: RegisterMeter
   onEditFx: () => void
 }
 
-const TrackStrip: React.FC<StripProps> = React.memo(({ controller, track, index, sampleRate, selectedFx, generated, registerMeter, onEditFx }) => {
+const TrackStrip: React.FC<StripProps> = React.memo(({ controller, track, index, sampleRate, selectedFx, generated, listenMuted, registerMeter, onEditFx }) => {
   const eq = track.fx.find((item) => item.type === 'eq')
   const picked = selectedFx?.targetId === track.id ? selectedFx.type : null
   const palette = useStudioCanvasPalette()
   return (
-    <div className="stu-strip" role="group" aria-label={`Canal ${index + 1}: ${track.name}`} style={{ ['--stu-track' as string]: studioTrackColor(palette, trackColor(index, track.role)) }} data-testid={`studio-strip-${track.id}`}>
+    <div
+      className="stu-strip"
+      role="group"
+      aria-label={`Canal ${index + 1}: ${track.name}${listenMuted ? ' (sin tu parte: en silencio en este equipo)' : ''}`}
+      style={{ ['--stu-track' as string]: studioTrackColor(palette, trackColor(index, track.role)) }}
+      data-listen-muted={listenMuted ? 'true' : undefined}
+      data-testid={`studio-strip-${track.id}`}
+    >
       <div className="stu-strip-head">
         <span className="stu-strip-name" title={track.name}>
           {track.name}
@@ -275,6 +284,12 @@ const TrackStrip: React.FC<StripProps> = React.memo(({ controller, track, index,
             <span className="stu-badge" data-tone="warn" title="Esta pista tiene audio generado por IA" data-testid={`studio-strip-ai-${track.id}`}>
               <Sparkles size={10} aria-hidden="true" />
               IA
+            </span>
+          )}
+          {listenMuted && (
+            <span className="stu-badge" data-tone="warn" title="Sin mi parte: esta pista suena en silencio solo en este equipo; la sesión no cambia" data-testid={`studio-strip-listen-${track.id}`}>
+              <HeadphoneOff size={10} aria-hidden="true" />
+              SIN TI
             </span>
           )}
         </span>
@@ -606,6 +621,7 @@ export const StudioMixer: React.FC<Props> = ({ controller, onEditFx, onExport, o
                   sampleRate={session.sampleRate}
                   selectedFx={snap.selectedFx?.targetId === track.id ? snap.selectedFx : null}
                   generated={generatedTracks.has(track.id)}
+                  listenMuted={snap.listenWithout !== null && track.role === snap.listenWithout}
                   registerMeter={registerMeter}
                   onEditFx={onEditFx}
                 />
