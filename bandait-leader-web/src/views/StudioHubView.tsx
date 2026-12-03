@@ -50,6 +50,7 @@ import { StudioMobileQuickSurface } from '../components/studio/StudioMobileQuick
 import { StudioTimeline } from '../components/studio/StudioTimeline'
 import { StudioTransport } from '../components/studio/StudioTransport'
 import { StudioVersionPanel } from '../components/studio/StudioVersionPanel'
+import { clearStudioSession, peekStudioSession } from '../services/studio/openRequest'
 import {
   createSession,
   errorText,
@@ -1158,6 +1159,35 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
       setBusyId(null)
     }
   }
+
+  // Pedido de abrir una sesion concreta desde la ficha de la cancion (services/studio/openRequest).
+  // Se toma cuando ya esta la lista: si la sesion esta abierta no hace nada; si hay otra abierta, la
+  // cierra (guarda lo pendiente) y abre la pedida; si la sesion no aparece, se descarta.
+  const openEntryRef = useRef(openEntry)
+  const closeSessionRef = useRef(closeSession)
+  useEffect(() => {
+    openEntryRef.current = openEntry
+    closeSessionRef.current = closeSession
+  })
+  const requestBandId = activeBand?.id ?? null
+  useEffect(() => {
+    const req = peekStudioSession(requestBandId)
+    if (!req || busyId) return
+    if (controller) {
+      if (controller.sessionId === req.sessionId) clearStudioSession()
+      else closeSessionRef.current()
+      return
+    }
+    if (entries === null) return
+    const entry = entries.find((e) => e.id === req.sessionId)
+    if (entry) {
+      clearStudioSession()
+      void openEntryRef.current(entry)
+    } else if (!cloud || cloudChecked || cloudError) {
+      // Lista completa (o la nube no responde) y la sesion no esta: no se insiste.
+      clearStudioSession()
+    }
+  }, [requestBandId, controller, entries, busyId, cloud, cloudChecked, cloudError])
 
   const create = async (event: React.FormEvent) => {
     event.preventDefault()

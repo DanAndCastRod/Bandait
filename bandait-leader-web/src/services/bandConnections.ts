@@ -82,8 +82,8 @@ export const INVITE_STATE_LABELS: Record<MemberInviteState, string> = {
 
 export const INVITE_STATE_HINTS: Record<MemberInviteState, string> = {
   not_invited: 'Solo está en la lista: no tiene acceso al Hub.',
-  invited: 'Tiene acceso con su correo. Bandait no ve si ya entró: si no ve la banda, reenvíale el enlace.',
-  active: 'Ya entró al Hub con esta banda.',
+  invited: 'Tiene acceso con su correo pero todavía no ha entrado al Hub. Reenvíale el enlace.',
+  active: 'Ya entró al Hub con su correo.',
 }
 
 const EMAIL_LIKE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
@@ -91,18 +91,18 @@ const EMAIL_LIKE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 /**
  * Estado de invitacion de un integrante.
  * - Sin invitar: la banda no es compartida (la lista es de este navegador) o no tiene correo.
- * - Activo: es el usuario actual, o trae un id de cuenta real (quien creo la banda en su lista).
- * - Invitado: fila de invitacion de una banda compartida cuyo id es `email:<correo>`. La nube no
- *   expone ids de otras cuentas (sharedBands.membersFromRows), asi que desde el Hub no se puede
- *   saber si esa persona ya entro: "Invitado" significa "tiene acceso, sin confirmar que entro".
+ * - Activo: es el usuario actual, trae fecha de entrada al Hub (`hubJoinedAt`, columna joined_at
+ *   que marca bandait_mark_joined al entrar) o un id de cuenta real.
+ * - Invitado: fila de invitacion de una banda compartida (`email:<correo>`) sin fecha de entrada.
  */
 export function memberInviteState(
-  member: Pick<BandMember, 'userId' | 'email'>,
+  member: Pick<BandMember, 'userId' | 'email' | 'hubJoinedAt'>,
   ctx: { shared: boolean; currentUserId: string | null | undefined }
 ): MemberInviteState {
   if (ctx.currentUserId && member.userId === ctx.currentUserId) return 'active'
   if (!ctx.shared) return 'not_invited'
   if (!EMAIL_LIKE.test((member.email ?? '').trim())) return 'not_invited'
+  if (member.hubJoinedAt) return 'active'
   const id = member.userId ?? ''
   if (!id || id.startsWith('email:') || id.startsWith('usr_invited_')) return 'invited'
   return 'active'

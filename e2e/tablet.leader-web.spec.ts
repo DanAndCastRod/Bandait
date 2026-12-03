@@ -198,6 +198,29 @@ test.describe('Web Admin Hub - gestos en tablet', () => {
   });
 });
 
+test.describe('Web Admin Hub - sesion del Estudio desde la ficha de la cancion', () => {
+  test('tocar una sesion en la ficha la abre en el Estudio, aunque haya otra abierta', async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await enterDemo(page);
+    // Dos sesiones de la misma cancion: la primera se deja en la lista y la segunda queda abierta.
+    await createSongSession(page, 'Ficha A e2e');
+    await page.getByTestId('studio-back').click();
+    await expect(page.getByTestId('studio-home')).toBeVisible();
+    await createSongSession(page, 'Ficha B e2e');
+    await expect(page.getByTestId('studio-title')).toHaveValue('Ficha B e2e');
+
+    await openView(page, 'songs');
+    await page.getByTestId('song-card').filter({ hasText: 'Medianoche en Pereira' }).getByTestId('song-open-detail').click();
+    const sessions = page.getByTestId('song-detail-session');
+    await expect(sessions).toHaveCount(2);
+    await sessions.filter({ hasText: 'Ficha A e2e' }).click();
+
+    await expect(page.getByTestId('studio-workspace')).toBeVisible();
+    await expect(page.getByTestId('studio-title')).toHaveValue('Ficha A e2e');
+  });
+});
+
 test.describe('Web Admin Hub - selector de bandas y ajustes de tablet', () => {
   test('el selector dice que la banda es personal; AJUSTES > ESTUDIO guarda la interfaz en tablet', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });

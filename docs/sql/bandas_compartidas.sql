@@ -43,6 +43,10 @@ create table if not exists public.bandait_band_members (
 
 create index if not exists bandait_band_members_email_idx on public.bandait_band_members (email);
 
+-- Cuando la persona invitada entro por primera vez al Hub con su correo (Invitado / Activo).
+-- La pone solo bandait_mark_joined(); ningun cliente la escribe directo (no hay grant de update).
+alter table public.bandait_band_members add column if not exists joined_at timestamptz;
+
 -- Correo confirmado de quien llama, en minusculas. null sin sesion o sin confirmar.
 create or replace function public.bandait_current_email()
 returns text
@@ -75,10 +79,30 @@ as $$
   end
 $$;
 
+-- Marca como entradas las invitaciones de quien llama (solo las suyas, por su correo confirmado)
+-- que aun no tenian fecha. Devuelve cuantas marco. La llama el Hub al cargar las bandas.
+create or replace function public.bandait_mark_joined()
+returns integer
+language sql
+volatile
+security definer
+set search_path = ''
+as $$
+  with marked as (
+    update public.bandait_band_members m
+    set joined_at = now()
+    where m.email = public.bandait_current_email() and m.joined_at is null
+    returning 1
+  )
+  select count(*)::integer from marked
+$$;
+
 revoke all on function public.bandait_current_email() from public, anon;
 revoke all on function public.bandait_band_role(uuid) from public, anon;
+revoke all on function public.bandait_mark_joined() from public, anon;
 grant execute on function public.bandait_current_email() to authenticated;
 grant execute on function public.bandait_band_role(uuid) to authenticated;
+grant execute on function public.bandait_mark_joined() to authenticated;
 
 alter table public.bandait_bands enable row level security;
 alter table public.bandait_band_members enable row level security;

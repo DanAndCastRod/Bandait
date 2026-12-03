@@ -62,6 +62,28 @@ test.describe('Web Admin Hub - bandas compartidas (Supabase simulado)', () => {
     await expect(page.getByTestId('invite-link').locator('input').first()).toHaveValue(new RegExp(`banda=${shared.id}$`));
   });
 
+  test('invitados: Activo si ya entraron al Hub (joined_at), Invitado si no; entrar marca la propia invitacion', async ({ page }) => {
+    const fake = new FakeSupabase();
+    fake.workspaces.push({ user_id: USER.id, workspace: workspaceWith('band_bos', "B&O's", ['Dame tu aire']), updated_at: fake.now() });
+    await signInWithFakeCloud(page, fake);
+    await openView(page, 'band');
+    await page.getByTestId('share-band').click();
+    await expect.poll(() => fake.bands.length).toBe(1);
+    const bandId = fake.bands[0].id;
+    fake.members.push(
+      { band_id: bandId, email: 'entro@x.co', role: 'Musician', name: 'Entró', instrument: 'Bajo', created_at: fake.now(), joined_at: fake.now() },
+      { band_id: bandId, email: 'falta@x.co', role: 'Musician', name: 'Falta', instrument: 'Batería', created_at: fake.now() },
+      // La invitacion de esta misma cuenta en otra banda: entrar al Hub la marca.
+      { band_id: 'otra-banda', email: USER.email, role: 'Musician', name: 'Daniel', instrument: 'Voz', created_at: fake.now() },
+    );
+
+    await page.reload();
+    await openView(page, 'band');
+    await expect(page.getByTestId('member-state-mem_entro@x.co')).toHaveAttribute('data-state', 'active');
+    await expect(page.getByTestId('member-state-mem_falta@x.co')).toHaveAttribute('data-state', 'invited');
+    await expect.poll(() => fake.members.find((m) => m.band_id === 'otra-banda')?.joined_at ?? null).not.toBeNull();
+  });
+
   test('quien creó una banda compartida la borra para todos; borrar la última personal deja "Espacio personal"', async ({ page }) => {
     const fake = new FakeSupabase();
     const bos = workspaceWith('band_bos', "B&O's", ['Dame tu aire']);
