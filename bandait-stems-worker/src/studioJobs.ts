@@ -8,9 +8,10 @@
 // cada `GET` consulta el trabajo y, cuando termina, copia UN audio a R2 (patron de copyNextStem en
 // index.ts) o, en analyze, lee las salidas JSON y arma el analisis, para que ninguna peticion dure
 // mas de unos segundos.
-// generate, assist, compose y chat son sincronos: `POST` espera al proveedor y deja el trabajo ya
-// terminado; el primer `GET` devuelve SUCCEEDED o FAILED. La espera maxima de ese camino esta en
-// providers/lyria.ts (90 s) y providers/urit.ts (75 s).
+// generate, assist, compose, chat y brief son sincronos: `POST` espera al proveedor y deja el
+// trabajo ya terminado; el primer `GET` devuelve SUCCEEDED o FAILED. La espera maxima de ese camino
+// esta en providers/lyria.ts (90 s) y providers/urit.ts (75 s por llamada). brief hace varias
+// llamadas (studioBrief.ts): con 8 tramos, 3 a la vez, son hasta 4 rondas de 75 s en el peor caso.
 //
 // generate con Lyria pasa por URiT IA (POST /v1/music) desde el 2026-11-19: ya no usa la clave de
 // la Gemini API directa.
@@ -50,6 +51,8 @@ import {
 } from './studioV2.ts';
 import type { ListenAudio } from './studioV2.ts';
 import type { ChatToolCall, StudioAnalysis, V2JobRequest } from './studioV2.ts';
+import { runBrief, validateBrief } from './studioBrief.ts';
+import type { BriefRequest, StudioBrief } from './studioBrief.ts';
 import type { Env } from './types.ts';
 
 const JOB_BODY_LIMIT = 64 * 1024;
@@ -85,18 +88,27 @@ const HEADER_PROBE_BYTES = 64 * 1024;
  *   analyze:  USD 0,80 por minuto: el workflow por defecto (stems-workflow-releven-bandait) tambien
  *             separa stems, asi que se cobra como separate (0,50) mas el analisis (0,30). Con un
  *             workflow solo de analisis (MUSICAI_ANALYZE_WORKFLOW) conviene bajar la tarifa.
+ *   brief:    USD 0,01 por tramo escuchado (hasta 30 s de audio en una llamada de texto, mas que el
+ *             recargo del chat porque cada tramo es una llamada entera con su respuesta JSON) mas
+ *             USD 0,03 por la sintesis (STUDIO_V2.md 4.7). NO VERIFICADO contra la factura de URiT;
+ *             el costo real se ajusta con usage.estimated_usd cuando URiT lo informa.
  */
 export const DEFAULT_RATES = {
   masterPerMin: 0.2, separatePerMin: 0.5, lyriaClip: 0.04, lyriaSong: 0.08, assist: 0.05, compose: 0.05, analyzePerMin: 0.8,
-  chat: 0.03, chatPer32Kb: 0.015, chatListen: 0.002,
+  chat: 0.03, chatPer32Kb: 0.015, chatListen: 0.002, briefListen: 0.01, brief: 0.03,
 };
 
-/** STUDIO_V2.md 4.3.5: el chat solo escucha fragmentos con STUDIO_CHAT_LISTEN = "1". */
+/** STUDIO_V2.md 4.3.5: el chat solo escucha fragmentos con STUDIO_CHAT_LISTEN = "1". `brief` tambien. */
 export function listenEnabled(env: Env): boolean {
   return (env.STUDIO_CHAT_LISTEN || '').trim() === '1';
 }
 
-export type JobKind = 'master' | 'separate' | 'generate' | 'assist' | 'compose' | 'analyze' | 'chat';
+/** Tarifas de `brief`: por tramo escuchado y por la sintesis. */
+export function briefRates(env: Env): { listen: number; synth: number } {
+  return { listen: rate(env.STUDIO_RATE_BRIEF_LISTEN_USD, DEFAULT_RATES.briefListen), synth: rate(env.STUDIO_RATE_BRIEF_USD, DEFAULT_RATES.brief) };
+}
+
+export type JobKind = 'master' | 'separate' | 'generate' | 'assist' | 'compose' | 'analyze' | 'chat' | 'brief';
 
 export interface JobAsset {
   id: string; file: string; kind: 'master' | 'stem' | 'generated'; label: string; role: string | null; size: number;
@@ -128,6 +140,8 @@ interface JobRecord {
   analysis?: StudioAnalysis;
   /** chat (STUDIO_V2.md 4.3.4). */
   reply?: string | null; tool_calls?: ChatToolCall[];
+  /** brief (STUDIO_V2.md 4.7). */
+  brief?: StudioBrief;
   /**
    * Id de la llamada en URiT IA (`ai_...`, campo `id` de su respuesta o cabecera X-Request-Id):
    * correlaciona este trabajo con el registro de URiT (docs/PLAN_MCP_BANDAIT_URIT.md, 1.4).
@@ -154,7 +168,8 @@ type JobRequest =
   | { kind: 'separate'; asset_id: string; duration_s: number }
   | ({ kind: 'generate'; provider: 'lyria' | 'suno' } & GenerateRequest)
   | { kind: 'assist'; metrics: Metrics }
-  | V2JobRequest;
+  | V2JobRequest
+  | BriefRequest;
 
 const GENERATE_PROVIDERS: Record<'lyria' | 'suno', GenerateProvider> = { lyria, suno };
 const ASSIST_PROVIDERS: Record<string, AssistProvider> = { anthropic, gemini, urit };
@@ -272,6 +287,8 @@ export function validateJobRequest(raw: unknown): JobRequest {
     const o = obj(raw, ['kind', 'metrics']);
     return { kind, metrics: validateMetrics(o.metrics) };
   }
+  // brief (STUDIO_V2.md 4.7).
+  if (kind === 'brief') return validateBrief(raw as Raw);
   // compose, analyze y chat (STUDIO_V2.md 4).
   return validateV2JobRequest(raw as Raw) ?? bad();
 }
@@ -353,6 +370,12 @@ export function estimateCost(env: Env, request: JobRequest): { cost: number; sec
     return { cost: round4((request.duration_s / 60) * rate(env.STUDIO_RATE_ANALYZE_USD_PER_MIN, DEFAULT_RATES.analyzePerMin)), seconds: request.duration_s };
   }
   if (request.kind === 'compose') return { cost: round4(rate(env.STUDIO_RATE_COMPOSE_USD, DEFAULT_RATES.compose)), seconds: 0 };
+  if (request.kind === 'brief') {
+    // Un tramo = una llamada de escucha; mas la sintesis. `seconds`: lo que se escucha.
+    const rates = briefRates(env);
+    const seconds = request.listen.reduce((sum, l) => sum + l.duration_s, 0);
+    return { cost: round4(request.listen.length * rates.listen + rates.synth), seconds: Math.round(seconds * 1000) / 1000 };
+  }
   if (request.kind === 'chat') {
     const bytes = new TextEncoder().encode(JSON.stringify([request.messages, request.session_summary])).byteLength;
     const blocks = Math.floor(bytes / 32768);
@@ -581,6 +604,14 @@ function assertAvailable(env: Env, request: JobRequest): void {
       throw err;
     }
     textProvider(env).assertAvailable(env);
+  } else if (request.kind === 'brief') {
+    // brief siempre escucha: sin STUDIO_CHAT_LISTEN = "1" no hay trabajo (STUDIO_V2.md 4.7).
+    if (!listenEnabled(env)) {
+      const err = new ProviderError(503, 'provider_unavailable', 'brief y STUDIO_CHAT_LISTEN distinto de "1"');
+      err.publicDetail = 'listen_disabled';
+      throw err;
+    }
+    textProvider(env).assertAvailable(env);
   } else assistProvider(env).assertAvailable(env);
 }
 
@@ -601,6 +632,28 @@ async function findListenAsset(ctx: StudioContext, request: JobRequest): Promise
   throw new ApiError(404, 'no_asset');
 }
 
+/**
+ * Tramos que escucha `brief` (STUDIO_V2.md 4.7), en orden: cada uno `assets/<id>.wav` o `.mp3`.
+ * 404 no_asset si falta alguno; 400 bad_job si alguno pesa mas de 1 MiB. null si no es `brief`.
+ */
+async function findBriefAssets(ctx: StudioContext, request: JobRequest): Promise<{ file: string; size: number }[] | null> {
+  if (request.kind !== 'brief') return null;
+  const found: { file: string; size: number }[] = [];
+  for (const listen of request.listen) {
+    let hit: { file: string; size: number } | null = null;
+    for (const ext of ['wav', 'mp3'] as const) {
+      const head = await ctx.env.STEMS.head(`${ctx.sessionPrefix}assets/${listen.asset_id}.${ext}`);
+      if (!head) continue;
+      if (head.size > MAX_LISTEN_BYTES || head.size < 1) bad();
+      hit = { file: `${listen.asset_id}.${ext}`, size: head.size };
+      break;
+    }
+    if (!hit) throw new ApiError(404, 'no_asset');
+    found.push(hit);
+  }
+  return found;
+}
+
 /** Lee el fragmento de R2 y lo deja listo como parte `inline` (base64). */
 async function readListenAudio(ctx: StudioContext, input: { file: string; size: number }): Promise<ListenAudio> {
   const obj = await ctx.env.STEMS.get(`${ctx.sessionPrefix}assets/${input.file}`);
@@ -612,7 +665,7 @@ async function readListenAudio(ctx: StudioContext, input: { file: string; size: 
 
 function providerName(env: Env, request: JobRequest): string {
   if (request.kind === 'generate') return request.provider;
-  if (request.kind === 'assist' || request.kind === 'compose' || request.kind === 'chat') return textProviderName(env);
+  if (request.kind === 'assist' || request.kind === 'compose' || request.kind === 'chat' || request.kind === 'brief') return textProviderName(env);
   return 'musicai';
 }
 
@@ -797,6 +850,8 @@ export async function startJob(req: Request, ctx: StudioContext, estimate: boole
   }
   // `input`: el audio de assets/ que usa el trabajo (Music AI) o el fragmento que escucha el chat.
   const input = isMusicAiKind(parsed.kind) ? await findAsset(ctx, (parsed as { asset_id: string }).asset_id) : await findListenAsset(ctx, parsed);
+  // `brief`: los tramos a escuchar, todos comprobados antes de estimar o cobrar.
+  const briefInputs = await findBriefAssets(ctx, parsed);
   // master, separate y analyze se cobran por la duracion real del audio en R2, no por la que
   // declara el cliente: se toma la mayor de las dos (un cliente que declara de menos no baja el costo).
   const request: JobRequest = input && (parsed.kind === 'master' || parsed.kind === 'separate' || parsed.kind === 'analyze')
@@ -809,7 +864,8 @@ export async function startJob(req: Request, ctx: StudioContext, estimate: boole
     const [band, global] = await Promise.all([readUsage(ctx, slots.band), readUsage(ctx, slots.global)]);
     const allowed = fits(band.file.total_usd, cost, slots.band.budget) && fits(global.file.total_usd, cost, slots.global.budget);
     // `listen` (solo chat, STUDIO_V2.md 4.3): el Hub muestra ESCUCHAR FRAGMENTO solo si es true.
-    const extra = request.kind === 'chat' ? { listen: listenEnabled(env) } : {};
+    // En brief es siempre true: sin escucha, assertAvailable ya respondio 503 listen_disabled.
+    const extra = request.kind === 'chat' || request.kind === 'brief' ? { listen: listenEnabled(env) } : {};
     return json(200, { kind: request.kind, estimated_cost_usd: cost, spent_usd: band.file.total_usd, budget_usd: slots.band.budget, allowed, ...extra });
   }
 
@@ -874,7 +930,7 @@ export async function startJob(req: Request, ctx: StudioContext, estimate: boole
     await settleUsage(ctx, slots.global, jobId, real).catch(() => {});
     record.cost_usd = real;
   };
-  const work = runProvider(ctx, request, record, input, release, settle);
+  const work = runProvider(ctx, request, record, input, release, settle, briefInputs);
   ctx.deps.waitUntil?.(work.catch(() => {}));
   await work;
   // El contrato responde siempre STARTED: el estado real (tambien el de generate y assist, que ya
@@ -886,6 +942,7 @@ export async function startJob(req: Request, ctx: StudioContext, estimate: boole
 async function runProvider(
   ctx: StudioContext, request: JobRequest, record: JobRecord, input: { file: string; size: number } | null,
   release: () => Promise<void>, settle: (actual: number | null | undefined) => Promise<void>,
+  briefInputs: { file: string; size: number }[] | null = null,
 ): Promise<void> {
   const { env } = ctx;
   const jobId = record.job_id;
@@ -953,6 +1010,28 @@ async function runProvider(
         // Solo se cuentan: el Hub responde `failed` a estas llamadas (STUDIO_V2.md 4.3.4).
         const odd = done.tool_calls.filter((c) => classifyToolCall(c) !== 'ok').length;
         if (odd) console.warn(`studio chat: ${odd} llamada(s) fuera de la lista o con argumentos invalidos`);
+      }
+    } else if (request.kind === 'brief') {
+      // Escucha por tramos y sintesis (studioBrief.ts). Los tramos ya se comprobaron en startJob.
+      const provider = textProvider(env);
+      const rates = briefRates(env);
+      const outcome = await runBrief(request, {
+        json: (call) => provider.json(env, ctx.fetchFn, call),
+        readAudio: (index) => readListenAudio(ctx, briefInputs![index]),
+        listenRate: rates.listen,
+        synthRate: rates.synth,
+      });
+      // Ninguna llamada llego al modelo: es un rechazo del proveedor (sin costo ni registro).
+      if (outcome.kind === 'rejected') throw outcome.error;
+      keep(outcome.meta);
+      // Costo de lo que llego al modelo (puede ser menor que la reserva si un tramo fallo).
+      await settle(outcome.costUsd);
+      if (outcome.kind === 'failed') {
+        record.status = 'FAILED';
+        record.error = outcome.error;
+      } else {
+        record.status = 'SUCCEEDED';
+        record.brief = outcome.brief;
       }
     } else if (request.kind === 'master' || request.kind === 'separate') {
       const params: Record<string, unknown> = {};
@@ -1184,6 +1263,7 @@ function finalResponse(record: JobRecord): Response {
   }
   if (record.kind === 'analyze') return json(200, { ...base, analysis: record.analysis, cost_usd: record.cost_usd });
   if (record.kind === 'chat') return json(200, { ...base, reply: record.reply ?? null, tool_calls: record.tool_calls ?? [], cost_usd: record.cost_usd });
+  if (record.kind === 'brief') return json(200, { ...base, brief: record.brief, cost_usd: record.cost_usd });
   return json(200, { ...base, assets: record.assets ?? [], cost_usd: record.cost_usd });
 }
 

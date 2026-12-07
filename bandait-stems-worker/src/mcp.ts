@@ -32,7 +32,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const DATE = '^\\d{4}-\\d{2}-\\d{2}$';
 const MONTH = '^\\d{4}-\\d{2}$';
 /** `cleanup` / `r2`: limpieza de audios huerfanos (src/studioCleanup.ts). */
-const KINDS = ['master', 'separate', 'generate', 'assist', 'compose', 'analyze', 'chat', 'cleanup'];
+const KINDS = ['master', 'separate', 'generate', 'assist', 'compose', 'analyze', 'chat', 'brief', 'cleanup'];
 const PROVIDERS = ['musicai', 'lyria', 'suno', 'urit', 'gemini', 'anthropic', 'r2'];
 const STATUSES = ['SUCCEEDED', 'FAILED', 'REJECTED', 'TRANSIENT'];
 const TRUNCATED_NOTICE = 'Respuesta incompleta: se alcanzo el tope de operaciones de R2 de una invocacion (plan gratuito). Acota el pedido (banda, fechas, limite) y vuelve a preguntar.';
@@ -193,11 +193,11 @@ const CODES: Record<string, CodeInfo> = {
   bad_asset: { http: 400, donde: 'audios del Estudio', cuando: '{asset} no es <id>.<wav|flac|mp3>', secciones: ['STUDIO_V1.md 7'] },
   bad_vcs: { http: 400, donde: 'POST .../vcs y DELETE .../vcs/branches/{branch}', cuando: 'cuerpo VCS invalido (rama, mensaje vacio o parent_id mal formado) o nombre de rama invalido', secciones: ['STUDIO_V2.md 7.2'] },
   bad_commit: { http: 400, donde: 'GET .../commits/{commit}', cuando: '{commit} no cumple el patron de id', secciones: ['STUDIO_V2.md 7.2'] },
-  bad_job: { http: 400, donde: 'POST .../jobs', cuando: 'cuerpo de trabajo invalido (campo desconocido, ausente o fuera de rango), cuerpo de mas de 64 KB (192 KB en chat), o {job} sin el patron', secciones: ['STUDIO_V1.md 6.1', 'STUDIO_V2.md 3', 'STUDIO_V2.md 4'] },
+  bad_job: { http: 400, donde: 'POST .../jobs', cuando: 'cuerpo de trabajo invalido (campo desconocido, ausente o fuera de rango), cuerpo de mas de 64 KB (192 KB en chat), o {job} sin el patron; en chat y brief, un audio a escuchar de mas de 1 MiB, de mas de 30 s, o (brief) tramos repetidos o fuera de orden', secciones: ['STUDIO_V1.md 6.1', 'STUDIO_V2.md 3', 'STUDIO_V2.md 4', 'STUDIO_V2.md 4.7'] },
   empty_body: { http: 400, donde: 'subidas', cuando: 'subida sin bytes', secciones: ['STUDIO_V1.md 7'] },
   incomplete_upload: { http: 400, donde: 'subidas', cuando: 'llegaron menos bytes que Content-Length', secciones: ['STUDIO_V1.md 7'] },
   no_session: { http: 404, donde: 'Estudio', cuando: 'la sesion no existe (en el Hub, el mismo texto con 401 es "no hay sesion de nube")', secciones: ['STUDIO_V1.md 7'] },
-  no_asset: { http: 404, donde: 'Estudio', cuando: 'el audio no existe (tambien el asset_id de un trabajo)', secciones: ['STUDIO_V1.md 7'] },
+  no_asset: { http: 404, donde: 'Estudio', cuando: 'el audio no existe (tambien el asset_id de un trabajo, el fragmento del chat o cualquier tramo de brief)', secciones: ['STUDIO_V1.md 7', 'STUDIO_V2.md 4.7'] },
   no_commit: { http: 404, donde: 'GET .../commits/{commit}', cuando: 'el snapshot inmutable del commit no existe en R2', secciones: ['STUDIO_V2.md 7.2'] },
   no_branch: { http: 404, donde: 'DELETE .../vcs/branches/{branch}', cuando: 'la rama no existe en vcs.json', secciones: ['STUDIO_V2.md 7.2'] },
   no_job: { http: 404, donde: 'GET .../jobs/{job}', cuando: 'el trabajo no existe (o el proveedor lo rechazo al lanzarlo: no queda registro)', secciones: ['STUDIO_V1.md 7', 'STUDIO_V1.md 6.1'] },
@@ -218,8 +218,8 @@ const CODES: Record<string, CodeInfo> = {
   bad_range: { http: 416, donde: 'GET .../assets', cuando: 'Range imposible o con mas de un rango', secciones: ['STUDIO_V1.md 5.2'] },
   precondition_required: { http: 428, donde: 'PUT .../session', cuando: 'sin If-Match ni If-None-Match: *', secciones: ['STUDIO_V1.md 4.2'] },
   quota_exceeded: { http: 429, donde: 'POST .../jobs', cuando: 'el trabajo pasaria el tope mensual de la banda (STUDIO_MONTHLY_BUDGET_USD) o el global (STUDIO_GLOBAL_MONTHLY_BUDGET_USD); ver bandait_gasto', secciones: ['STUDIO_V1.md 6.7', 'STUDIO_V2.md 4.4'] },
-  provider_unavailable: { http: 503, donde: 'POST .../jobs', cuando: 'falta el secreto o el workflow del proveedor, o URiT IA responde 401/403/503 o 422 model_not_allowed; 501 con suno (sin API)', secciones: ['STUDIO_V1.md 7', 'STUDIO_V2.md 4', 'STUDIO_V2.md 4.6', 'STUDIO_V2.md 5'] },
-  provider_failed: { http: 502, donde: 'POST .../jobs', cuando: 'el proveedor rechazo o fallo al lanzar el trabajo (red, 400, 413, 5xx, 502 provider_error); nada se cobra ni queda registro. El evento REJECTED tiene el http y el codigo reales', secciones: ['STUDIO_V1.md 7', 'STUDIO_V2.md 4.6'] },
+  provider_unavailable: { http: 503, donde: 'POST .../jobs', cuando: 'falta el secreto o el workflow del proveedor, o URiT IA responde 401/403/503 o 422 model_not_allowed; 501 con suno (sin API); detail listen_disabled: chat con audio o brief con STUDIO_CHAT_LISTEN distinto de "1"', secciones: ['STUDIO_V1.md 7', 'STUDIO_V2.md 4', 'STUDIO_V2.md 4.6', 'STUDIO_V2.md 4.7', 'STUDIO_V2.md 5'] },
+  provider_failed: { http: 502, donde: 'POST .../jobs', cuando: 'el proveedor rechazo o fallo al lanzar el trabajo (red, 400, 413, 5xx, 502 provider_error); nada se cobra ni queda registro. El evento REJECTED tiene el http y el codigo reales. En brief solo si ninguna llamada llego al modelo; si alguna llego, el trabajo queda FAILED con el costo de esas', secciones: ['STUDIO_V1.md 7', 'STUDIO_V2.md 4.6', 'STUDIO_V2.md 4.7'] },
   usage_busy: { http: 503, donde: 'POST .../jobs', cuando: 'el contador de gasto no se pudo actualizar tras varios intentos; se reintenta', secciones: ['STUDIO_V1.md 6.7'] },
   asset_copy_failed: { http: 502, donde: 'GET .../jobs/{job} (y generate)', cuando: 'fallo la copia de un audio del proveedor a R2; se reintenta con el siguiente GET. En eventos: TRANSIENT', secciones: ['STUDIO_V1.md 6.5'] },
   // StudioSessionError (validacion en el Hub, STUDIO_V2.md 2.8)
@@ -316,6 +316,8 @@ const TOOLS: Tool[] = [
           analyze_por_min: effectiveRate(env.STUDIO_RATE_ANALYZE_USD_PER_MIN, DEFAULT_RATES.analyzePerMin),
           chat: effectiveRate(env.STUDIO_RATE_CHAT_USD, DEFAULT_RATES.chat),
           chat_por_32kb: effectiveRate(env.STUDIO_RATE_CHAT_USD_PER_32KB, DEFAULT_RATES.chatPer32Kb),
+          brief_por_tramo: effectiveRate(env.STUDIO_RATE_BRIEF_LISTEN_USD, DEFAULT_RATES.briefListen),
+          brief_sintesis: effectiveRate(env.STUDIO_RATE_BRIEF_USD, DEFAULT_RATES.brief),
         },
         quien_gasta: spenders ? `${spenders} uuid en STUDIO_SPENDER_UIDS` : 'cualquier editor (STUDIO_SPENDER_UIDS vacia)',
         max_file_mb: Number((env.MAX_FILE_MB || '').trim()) || 200,

@@ -135,7 +135,7 @@ test('documento: el fixture v2 valida y vuelve identico; el v1 se guarda como v1
   assert.equal(v1.version, 1);
   assert.ok(!('markers' in v1));
   assert.ok(!('kind' in v1.tracks[0]));
-  assert.equal(VERSION, '1.6.0');
+  assert.equal(VERSION, '1.7.0');
 
   // Tolerancias: markers ausente es [], parametros ausentes toman el valor de la tabla, las notas y
   // las marcas salen ordenadas.
@@ -930,5 +930,272 @@ test('documento v2 extendido: saturator, stereo_imager, de_esser, phase_invert, 
   assert.ok(!('phase_invert' in cleaned.tracks[0].clips![0]));
   assert.ok(!('fade_shape' in cleaned.tracks[0].clips![0]));
   assert.ok(!('analog_drift' in (cleaned.tracks[1].instrument as { params: Record<string, unknown> }).params));
+});
+
+// --------------------------------------------------------------------------- brief (STUDIO_V2.md 4.7)
+
+/** WAV de 1 s, 16 kHz mono 16 bit, con contenido distinto por `seed` (para reconocer cada tramo). */
+function briefWav(seed: number): Uint8Array {
+  const data = 16000 * 2;
+  const out = new Uint8Array(44 + data);
+  out.set(wavHeader(16000, data), 0);
+  for (let i = 44; i < out.length; i++) out[i] = (i * (seed + 3)) % 251;
+  return out;
+}
+
+const BRIEF = {
+  kind: 'brief', prompt: '  Un pad cálido que llene el coro  ', bpm: 92, key: 'Em', beats_per_bar: 4, start_bar: 9, bars: 16, instrumental: true,
+  tracks: [{ name: 'Bateria', role: 'drums' }, { name: 'Bajo', role: 'bass' }],
+  metrics: { lufs: -16.2, true_peak_db: -1.4, bands: { low_db: -3.1, low_mid_db: -6.5, high_mid_db: -9.2, high_db: -15 } },
+  listen: [
+    { asset_id: 'ast_b1', duration_s: 30, offset_s: 20.87 },
+    { asset_id: 'ast_b2', duration_s: 30, offset_s: 50.87 },
+    { asset_id: 'ast_b3', duration_s: 1.74, offset_s: 80.87 },
+  ],
+};
+
+const LISTEN_NOTES = (n: number) => ({
+  key: 'E minor', tempo_feel: `straight eighths ${n}`, intensity: 5 + n, energy_curve: 'steady', style: 'indie rock',
+  instruments: ['drums', 'electric bass', 'Drums'], register_space: 'mids and highs free', harmony: 'Em C G D',
+});
+
+function seedBrief(bucket: FakeR2, count = 3): Uint8Array[] {
+  return Array.from({ length: count }, (_, i) => {
+    const bytes = briefWav(i);
+    bucket.seed(`${prefix}ses_a/assets/ast_b${i + 1}.wav`, bytes.byteLength, bytes);
+    return bytes;
+  });
+}
+
+/** URiT falso: responde las escuchas por el audio que trae y la sintesis por su task. */
+function briefUrit(audios: Uint8Array[], synth: Record<string, unknown>, extra: { listenUsd?: string; synthUsd?: string } = {}) {
+  const b64 = audios.map((a) => Buffer.from(a).toString('base64'));
+  return (body: Record<string, unknown>) => {
+    const parts = (body.messages as { parts: Record<string, unknown>[] }[])[0].parts;
+    if (body.task === 'studio_brief_listen') {
+      const inline = parts[1].inline as { data: string };
+      const n = b64.indexOf(inline.data) + 1;
+      return Response.json({ output: { json: LISTEN_NOTES(n) }, finish_reason: 'stop', ...(extra.listenUsd ? { usage: { estimated_usd: extra.listenUsd } } : {}) });
+    }
+    return Response.json({ output: { json: synth }, finish_reason: 'stop', ...(extra.synthUsd ? { usage: { estimated_usd: extra.synthUsd } } : {}) });
+  };
+}
+
+const SYNTH_OUT = {
+  lyria_prompt: 'Warm analog synth pad with slow attack, sustained chords in the upper mids,\nTempo: 140 BPM.\nKey: C.\nno drums, no bass, gentle swells that follow the energy of the chorus.',
+  summary_es: 'Escuché batería y bajo en Mi menor con corcheas rectas e intensidad media. Pedí un pad en medios altos, que es lo que queda libre.',
+  key: 'G', bpm: 140, intensity: 14, style: 'indie rock',
+  instruments_present: ['drums', 'bass'], instruments_to_add: ['synth pad'], instruments_to_avoid: ['drums', 'bass', 'drums'],
+};
+
+test('brief: sin STUDIO_CHAT_LISTEN=1 es 503 listen_disabled al lanzar y al estimar, sin llegar a URiT', async () => {
+  const { post, bucket, external } = setup({ URIT_AI_TOKEN: 't' });
+  seedBrief(bucket);
+  for (const path of ['/ses_a/jobs', '/ses_a/jobs?estimate=1']) {
+    const res = await post(path, BRIEF);
+    assert.equal(res.status, 503);
+    assert.deepEqual(await res.json(), { error: 'provider_unavailable', detail: 'listen_disabled' });
+  }
+  assert.equal(external().length, 0);
+  assert.equal([...bucket.objects.keys()].filter((k) => k.includes('/jobs/')).length, 0);
+});
+
+test('brief: validacion del cuerpo (400 bad_job), tramos que faltan (404) y de mas de 1 MiB (400)', async () => {
+  const { post, bucket, external } = setup({ URIT_AI_TOKEN: 't', STUDIO_CHAT_LISTEN: '1' });
+  assert.deepEqual(await errorOf(await post('/ses_a/jobs', BRIEF)), [404, 'no_asset'], 'sin los tramos en assets/');
+  seedBrief(bucket);
+  const seg = (i: number, over: Record<string, unknown> = {}) => ({ asset_id: `ast_b${i}`, duration_s: 10, offset_s: i * 10, ...over });
+  const cases: Record<string, unknown>[] = [
+    { ...BRIEF, prompt: '   ' },
+    { ...BRIEF, prompt: 'x'.repeat(1001) },
+    { ...BRIEF, bpm: 30 },
+    { ...BRIEF, key: '' },
+    { ...BRIEF, beats_per_bar: 0 },
+    { ...BRIEF, start_bar: 0 },
+    { ...BRIEF, bars: 1.5 },
+    { ...BRIEF, instrumental: 'si' },
+    { ...BRIEF, tracks: [] },
+    { ...BRIEF, tracks: [{ name: 'x'.repeat(25), role: 'drums' }] },
+    { ...BRIEF, tracks: [{ name: 'Bajo', role: 'tuba' }] },
+    { ...BRIEF, tracks: [{ name: 'Bajo', role: 'bass', id: 'trk_1' }] },
+    { ...BRIEF, listen: [] },
+    { ...BRIEF, listen: Array.from({ length: 9 }, (_, i) => seg(i + 1)) },
+    { ...BRIEF, listen: [seg(1, { duration_s: 31 })] },
+    { ...BRIEF, listen: [seg(1, { duration_s: 0 })] },
+    { ...BRIEF, listen: [seg(2), seg(1)] },
+    { ...BRIEF, listen: [seg(1), seg(1, { offset_s: 30 })] },
+    { ...BRIEF, listen: [seg(1, { asset_id: 'ast_b1.wav' })] },
+    { ...BRIEF, metrics: { lufs: -14, true_peak_db: -1 } },
+    { ...BRIEF, metrics: { lufs: -14, true_peak_db: -1, bands: { low_db: 3, low_mid_db: 0, high_mid_db: 0, high_db: 0 } } },
+    { ...BRIEF, extra: true },
+  ];
+  for (const body of cases) assert.deepEqual(await errorOf(await post('/ses_a/jobs?estimate=1', body)), [400, 'bad_job'], JSON.stringify(body).slice(0, 160));
+  // metrics es opcional (null u omitido).
+  const { metrics: _omit, ...noMetrics } = BRIEF;
+  assert.equal((await post('/ses_a/jobs?estimate=1', noMetrics)).status, 200);
+  assert.equal((await post('/ses_a/jobs?estimate=1', { ...BRIEF, metrics: null })).status, 200);
+  bucket.seed(`${prefix}ses_a/assets/ast_b2.wav`, 1048577);
+  assert.deepEqual(await errorOf(await post('/ses_a/jobs', BRIEF)), [400, 'bad_job'], 'un tramo de mas de 1 MiB');
+  assert.equal(external().length, 0);
+});
+
+test('brief: cotizacion por tramo mas la sintesis, configurable por variables', async () => {
+  const base = setup({ URIT_AI_TOKEN: 't', STUDIO_CHAT_LISTEN: '1' });
+  seedBrief(base.bucket);
+  assert.deepEqual(await (await base.post('/ses_a/jobs?estimate=1', BRIEF)).json(), {
+    kind: 'brief', estimated_cost_usd: 0.06, spent_usd: 0, budget_usd: null, allowed: true, listen: true,
+  });
+  const custom = setup({ URIT_AI_TOKEN: 't', STUDIO_CHAT_LISTEN: '1', STUDIO_RATE_BRIEF_LISTEN_USD: '0.005', STUDIO_RATE_BRIEF_USD: '0.02' });
+  seedBrief(custom.bucket);
+  assert.equal((await (await custom.post('/ses_a/jobs?estimate=1', BRIEF)).json()).estimated_cost_usd, 0.035);
+  const capped = setup({ URIT_AI_TOKEN: 't', STUDIO_CHAT_LISTEN: '1', STUDIO_MONTHLY_BUDGET_USD: '0.05' });
+  seedBrief(capped.bucket);
+  assert.deepEqual(await errorOf(await capped.post('/ses_a/jobs', BRIEF)), [429, 'quota_exceeded']);
+  assert.equal(capped.external().length, 0);
+});
+
+test('brief: escucha cada tramo con su audio, sintetiza y devuelve el prompt; la sesion manda en bpm y tonalidad', async () => {
+  const { post, get, bucket, external, world, usage } = setup({ URIT_AI_TOKEN: 't', STUDIO_CHAT_LISTEN: '1' });
+  const audios = seedBrief(bucket);
+  world.urit = briefUrit(audios, SYNTH_OUT, { listenUsd: '0.004', synthUsd: '0.011' });
+  assert.equal((await post('/ses_a/jobs', BRIEF)).status, 202);
+
+  const sent = external().map((c) => JSON.parse(String(c.body)));
+  assert.equal(sent.length, 4, 'tres escuchas y una sintesis');
+  const listens = sent.slice(0, 3);
+  for (const [i, body] of listens.entries()) {
+    assert.equal(body.task, 'studio_brief_listen');
+    const parts = body.messages[0].parts;
+    assert.equal(parts.length, 2);
+    assert.deepEqual(parts[1], { inline: { mime_type: 'audio/wav', data: Buffer.from(audios[i]).toString('base64') } });
+    const data = JSON.parse(parts[0].text.replace(/^[^\n]*\n/, ''));
+    assert.deepEqual([data.segment, data.segments, data.offset_s, data.session.bpm, data.session.key], [i + 1, 3, BRIEF.listen[i].offset_s, 92, 'Em']);
+    assert.ok(!JSON.stringify(body.output.schema).includes('minimum'),'el esquema va sin los limites que Gemini rechaza');
+  }
+  const synth = sent[3];
+  assert.equal(synth.task, 'studio_brief');
+  assert.equal(synth.messages[0].parts.length, 1, 'la sintesis va solo con texto');
+  const pedido = JSON.parse(synth.messages[0].parts[0].text.replace(/^Pedido:\n/, ''));
+  assert.equal(pedido.musician_request, 'Un pad cálido que llene el coro');
+  assert.deepEqual(pedido.session, { bpm: 92, beats_per_bar: 4, key: 'Em', start_bar: 9, bars: 16, length_s: 41.7, instrumental: true });
+  assert.deepEqual(pedido.mix_metrics, BRIEF.metrics);
+  assert.deepEqual(pedido.listening.map((l: { segment: number; tempo_feel: string }) => [l.segment, l.tempo_feel]), [[1, 'straight eighths 1'], [2, 'straight eighths 2'], [3, 'straight eighths 3']], 'en orden');
+  assert.deepEqual(pedido.listening[0].instruments, ['drums', 'electric bass'], 'listas sin repetidos');
+
+  const done = await get('job_t1');
+  assert.equal(done.status, 'SUCCEEDED');
+  assert.equal(done.kind, 'brief');
+  assert.equal(done.brief.lyria_prompt, 'Warm analog synth pad with slow attack, sustained chords in the upper mids,\nno drums, no bass, gentle swells that follow the energy of the chorus.', 'sin las lineas que agrega generate');
+  assert.equal(done.brief.key, 'Em', 'la tonalidad de la sesion manda');
+  assert.equal(done.brief.bpm, 92, 'el tempo de la sesion manda');
+  assert.equal(done.brief.intensity, 10, 'acotada a 0..10');
+  assert.deepEqual(done.brief.instruments_to_avoid, ['drums', 'bass']);
+  assert.match(done.brief.summary_es, /Mi menor/);
+  // Costo real: 3 * 0.004 + 0.011 (usage.estimated_usd de cada llamada).
+  assert.equal(done.cost_usd, 0.023);
+  assert.equal(usage().total_usd, 0.023);
+  assert.deepEqual([usage().entries[0].kind, usage().entries[0].provider, usage().entries[0].seconds], ['brief', 'urit', 61.74]);
+
+  // Sin tonalidad en la sesion: la que se oyo.
+  world.urit = briefUrit(audios, { ...SYNTH_OUT, key: '' });
+  await post('/ses_a/jobs', { ...BRIEF, key: null });
+  assert.equal((await get('job_t2')).brief.key, 'E minor');
+});
+
+test('brief: a lo sumo 3 escuchas a la vez, y la sintesis espera a todas', async () => {
+  const { post, get, bucket, world } = setup({ URIT_AI_TOKEN: 't', STUDIO_CHAT_LISTEN: '1' });
+  const audios = Array.from({ length: 7 }, (_, i) => {
+    const bytes = briefWav(i);
+    bucket.seed(`${prefix}ses_a/assets/ast_c${i + 1}.wav`, bytes.byteLength, bytes);
+    return bytes;
+  });
+  const inner = briefUrit(audios, SYNTH_OUT);
+  let inFlight = 0;
+  let peak = 0;
+  let listened = 0;
+  let synthAfter = -1;
+  world.urit = ((body: Record<string, unknown>) => {
+    if (body.task === 'studio_brief') {
+      synthAfter = listened;
+      return inner(body);
+    }
+    inFlight++;
+    peak = Math.max(peak, inFlight);
+    return new Promise<Response>((resolve) => setTimeout(() => {
+      inFlight--;
+      listened++;
+      resolve(inner(body));
+    }, 5));
+  }) as unknown as (body: Record<string, unknown>) => Response;
+  const listen = audios.map((_, i) => ({ asset_id: `ast_c${i + 1}`, duration_s: 30, offset_s: i * 30 }));
+  await post('/ses_a/jobs', { ...BRIEF, listen });
+  assert.equal(peak, 3);
+  assert.equal(synthAfter, 7);
+  assert.equal((await get('job_t1')).status, 'SUCCEEDED');
+});
+
+test('brief: un tramo que falla deja el trabajo FAILED con el tramo en el mensaje y cobra solo lo que llego al modelo', async () => {
+  const { post, get, bucket, external, world, usage } = setup({ URIT_AI_TOKEN: 't', STUDIO_CHAT_LISTEN: '1' });
+  const audios = seedBrief(bucket);
+  const ok = briefUrit(audios, SYNTH_OUT);
+  const second = Buffer.from(audios[1]).toString('base64');
+  const isSecond = (body: Record<string, unknown>) => JSON.stringify(body.messages).includes(second);
+
+  // El modelo bloquea el tramo 2: las escuchas que llegaron se cobran (tarifa: URiT no informo costo).
+  world.urit = (body) => (isSecond(body) ? Response.json({ error: 'blocked' }, { status: 502 }) : ok(body));
+  assert.equal((await post('/ses_a/jobs', BRIEF)).status, 202);
+  const blocked = await get('job_t1');
+  assert.equal(blocked.status, 'FAILED');
+  assert.match(blocked.error, /tramo 2 de 3/);
+  assert.match(blocked.error, /no pudo responder/);
+  assert.equal(external().filter((c) => JSON.parse(String(c.body)).task === 'studio_brief').length, 0, 'sin sintesis');
+  assert.equal(usage().total_usd, 0.03, 'tres escuchas de 0.01, sin la sintesis');
+
+  // El proveedor rechaza el tramo 2 (5xx, no cobra): FAILED con el costo de los otros dos.
+  world.urit = (body) => (isSecond(body) ? Response.json({ error: 'provider_error' }, { status: 500 }) : ok(body));
+  await post('/ses_a/jobs', BRIEF);
+  const rejected = await get('job_t2');
+  assert.equal(rejected.status, 'FAILED');
+  assert.match(rejected.error, /rechazó la escucha del tramo 2 de 3/);
+  assert.equal(usage().total_usd, 0.05);
+
+  // La sintesis no devuelve un prompt: FAILED, con las escuchas y la sintesis cobradas.
+  world.urit = briefUrit(audios, { ...SYNTH_OUT, lyria_prompt: 'Tempo: 92 BPM.\nKey: Em.' });
+  await post('/ses_a/jobs', BRIEF);
+  assert.match((await get('job_t3')).error, /no devolvió un prompt/);
+  assert.equal(usage().total_usd, 0.11);
+
+  // La sintesis rechazada por el proveedor: FAILED, solo la escucha.
+  world.urit = (body) => (body.task === 'studio_brief' ? Response.json({ error: 'provider_error' }, { status: 502 }) : ok(body));
+  await post('/ses_a/jobs', BRIEF);
+  assert.match((await get('job_t4')).error, /rechazó la escritura del prompt/);
+  assert.equal(usage().total_usd, 0.14);
+});
+
+test('brief: si ninguna llamada llega al modelo es un rechazo del proveedor: sin costo ni registro', async () => {
+  const { post, bucket, world, usage } = setup({ URIT_AI_TOKEN: 't', STUDIO_CHAT_LISTEN: '1' });
+  seedBrief(bucket);
+  world.urit = () => Response.json({ error: 'unauthorized' }, { status: 401 });
+  assert.deepEqual(await errorOf(await post('/ses_a/jobs', BRIEF)), [503, 'provider_unavailable']);
+  world.urit = () => Response.json({ error: 'provider_error' }, { status: 502 });
+  assert.deepEqual(await errorOf(await post('/ses_a/jobs', BRIEF)), [502, 'provider_failed']);
+  assert.equal(usage().total_usd, 0);
+  assert.equal([...bucket.objects.keys()].filter((k) => k.includes('/jobs/')).length, 0);
+});
+
+test('brief con gemini directo: el audio va como inlineData en la escucha', async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const { post, get, bucket, world } = setup({ GEMINI_API_KEY: 'g', ASSIST_PROVIDER: 'gemini', STUDIO_CHAT_LISTEN: '1' });
+  const audios = seedBrief(bucket, 1);
+  world.gemini = (body) => {
+    bodies.push(body);
+    const listen = JSON.stringify(body).includes('inlineData');
+    const json = listen ? LISTEN_NOTES(1) : SYNTH_OUT;
+    return Response.json({ candidates: [{ content: { parts: [{ text: JSON.stringify(json) }] }, finishReason: 'STOP' }] });
+  };
+  await post('/ses_a/jobs', { ...BRIEF, listen: [BRIEF.listen[0]] });
+  const parts = (bodies[0].contents as { parts: Record<string, unknown>[] }[])[0].parts;
+  assert.deepEqual(parts[1], { inlineData: { mimeType: 'audio/wav', data: Buffer.from(audios[0]).toString('base64') } });
+  assert.equal((await get('job_t1')).status, 'SUCCEEDED');
 });
 
