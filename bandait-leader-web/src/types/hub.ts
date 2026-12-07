@@ -108,6 +108,9 @@ export interface SongSection {
   cueText?: string | null
 }
 
+export type SongOrigin = 'original' | 'cover'
+export type SongStage = 'idea' | 'maqueta' | 'ensayo' | 'grabada' | 'publicada'
+
 /** Cancion de la libreria de una banda. El lider usa `id` (y el de cada seccion) como clave estable. */
 export interface Song {
   id: string
@@ -122,6 +125,12 @@ export interface Song {
   durationSec?: number
   sections: SongSection[]
   notes?: string
+  origin?: SongOrigin
+  stage?: SongStage
+  tuning?: string
+  demoAudioUrl?: string
+  spotifyUrl?: string
+  hasStems?: boolean
   updatedAt: string
 }
 

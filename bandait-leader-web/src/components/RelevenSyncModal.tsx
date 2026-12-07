@@ -1,0 +1,257 @@
+import React, { useRef, useState } from 'react'
+import { ArrowDownToLine, ArrowUpFromLine, Check, FileJson, RefreshCw } from 'lucide-react'
+import { HubModal } from './HubModal'
+import { cardStyle, colors, ghostButton, inputStyle, mono, primaryButton } from './hubStyles'
+import type { Song } from '../types/hub'
+import {
+  diffRelevenImport,
+  fetchRelevenCatalog,
+  pushBandaitCatalogToReleven,
+  type RelevenImportDiff,
+  type RelevenPushResponse,
+  type RelevenSyncPayload,
+} from '../services/relevenSync'
+
+interface Props {
+  bandName: string
+  songs: readonly Song[]
+  onSaveSongs: (songs: readonly Song[]) => void
+  onClose: () => void
+}
+
+const STORAGE_URL_KEY = 'bandait.releven.apiBaseUrl'
+const STORAGE_SLUG_KEY = 'bandait.releven.bandSlug'
+const SESSION_TOKEN_KEY = 'bandait.releven.authToken'
+
+function readStorage(store: Storage, key: string, fallback: string): string {
+  try {
+    return store.getItem(key) || fallback
+  } catch {
+    return fallback
+  }
+}
+
+export const RelevenSyncModal: React.FC<Props> = ({ bandName, songs, onSaveSongs, onClose }) => {
+  const [apiBaseUrl, setApiBaseUrl] = useState(() => readStorage(localStorage, STORAGE_URL_KEY, 'https://api.releven.cc'))
+  const [bandSlug, setBandSlug] = useState(() => readStorage(localStorage, STORAGE_SLUG_KEY, 'sic'))
+  const [authToken, setAuthToken] = useState(() => readStorage(sessionStorage, SESSION_TOKEN_KEY, ''))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [statusMsg, setStatusMsg] = useState<string | null>(null)
+  const [importPreview, setImportPreview] = useState<RelevenImportDiff | null>(null)
+  const [pushPreview, setPushPreview] = useState<RelevenPushResponse | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+
+  const persistConfig = () => {
+    try {
+      localStorage.setItem(STORAGE_URL_KEY, apiBaseUrl.trim())
+      localStorage.setItem(STORAGE_SLUG_KEY, bandSlug.trim())
+      sessionStorage.setItem(SESSION_TOKEN_KEY, authToken.trim())
+    } catch {
+      // Ignore storage quota / private mode errors
+    }
+  }
+
+  const handlePullPreview = async () => {
+    persistConfig()
+    setBusy(true)
+    setError(null)
+    setStatusMsg(null)
+    setPushPreview(null)
+    try {
+      const data = await fetchRelevenCatalog({ apiBaseUrl, bandSlug, authToken })
+      const diff = diffRelevenImport(songs, data.songs ?? [])
+      setImportPreview(diff)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo consultar Releven.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setError(null)
+    setStatusMsg(null)
+    setPushPreview(null)
+    try {
+      const text = await file.text()
+      const parsed = JSON.parse(text) as RelevenSyncPayload
+      if (!Array.isArray(parsed.songs)) {
+        throw new Error('El archivo JSON no contiene un arreglo "songs".')
+      }
+      const diff = diffRelevenImport(songs, parsed.songs)
+      setImportPreview(diff)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo leer el archivo JSON maestro.')
+    }
+  }
+
+  const handleApplyImport = () => {
+    if (!importPreview) return
+    const toSave = importPreview.items.filter((it) => it.changeType !== 'unchanged').map((it) => it.mergedSong)
+    onSaveSongs(toSave)
+    setStatusMsg(`Importadas ${toSave.length} canciones en la librería de Bandait (${importPreview.added} nuevas, ${importPreview.updated} actualizadas).`)
+    setImportPreview(null)
+  }
+
+  const handlePushDryRun = async () => {
+    persistConfig()
+    setBusy(true)
+    setError(null)
+    setStatusMsg(null)
+    setImportPreview(null)
+    try {
+      const preview = await pushBandaitCatalogToReleven({ apiBaseUrl, bandSlug, authToken }, songs, {
+        dryRun: true,
+        bandName,
+      })
+      setPushPreview(preview)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo previsualizar el envío a Releven.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleConfirmPush = async () => {
+    persistConfig()
+    setBusy(true)
+    setError(null)
+    try {
+      const result = await pushBandaitCatalogToReleven({ apiBaseUrl, bandSlug, authToken }, songs, {
+        dryRun: false,
+        bandName,
+      })
+      setStatusMsg(
+        `Sincronizado con Releven: ${result.summary.added} nuevas, ${result.summary.updated} actualizadas, ${result.summary.unchanged} sin cambios.`,
+      )
+      setPushPreview(null)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Error al enviar el catálogo a Releven.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <HubModal title="SINCRONIZAR CON RELEVEN" onClose={onClose} maxWidth="580px" testId="releven-sync-modal">
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', fontSize: '13px', color: colors.text }}>
+        <p style={{ margin: 0, color: colors.muted, lineHeight: 1.45 }}>
+          Conecta el catálogo de <strong>{bandName}</strong> con <code>/api/core/tracks/bandait-sync/</code> (originales, maquetas sin grabar, covers,
+          ChordPro y enlaces de Spotify) o importa un JSON maestro con Diff Preview.
+        </p>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 130px', gap: '8px' }}>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px', color: colors.muted, fontFamily: mono }}>
+            API RELEVEN
+            <input value={apiBaseUrl} onChange={(e) => setApiBaseUrl(e.target.value)} placeholder="https://api.releven.cc" style={inputStyle} />
+          </label>
+          <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px', color: colors.muted, fontFamily: mono }}>
+            BAND SLUG
+            <input value={bandSlug} onChange={(e) => setBandSlug(e.target.value)} placeholder="sic" style={inputStyle} />
+          </label>
+        </div>
+
+        <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px', color: colors.muted, fontFamily: mono }}>
+          BEARER TOKEN (solo sesión actual)
+          <input
+            type="password"
+            value={authToken}
+            onChange={(e) => setAuthToken(e.target.value)}
+            placeholder="JWT de Releven (requerido para API remota)"
+            style={inputStyle}
+          />
+        </label>
+
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
+          <button type="button" disabled={busy} onClick={handlePullPreview} style={primaryButton()}>
+            <ArrowDownToLine size={14} /> TRAER DE RELEVEN
+          </button>
+          <button type="button" disabled={busy || songs.length === 0} onClick={handlePushDryRun} style={ghostButton}>
+            <ArrowUpFromLine size={14} /> ENVIAR A RELEVEN ({songs.length})
+          </button>
+          <button type="button" disabled={busy} onClick={() => fileRef.current?.click()} style={ghostButton}>
+            <FileJson size={14} /> IMPORTAR JSON MAESTRO
+          </button>
+          <input ref={fileRef} type="file" accept=".json,application/json" style={{ display: 'none' }} onChange={handleFileImport} />
+        </div>
+
+        {busy && (
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontFamily: mono, fontSize: '12px', color: colors.muted }}>
+            <RefreshCw size={13} /> Consultando...
+          </div>
+        )}
+
+        {error && (
+          <div style={{ ...cardStyle, borderColor: colors.danger, color: colors.danger, padding: '10px', fontSize: '12px' }}>
+            {error}
+          </div>
+        )}
+
+        {statusMsg && (
+          <div style={{ ...cardStyle, borderColor: colors.success, color: colors.success, padding: '10px', fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <Check size={14} /> {statusMsg}
+          </div>
+        )}
+
+        {importPreview && (
+          <div style={{ ...cardStyle, padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ fontFamily: mono, fontSize: '12px', fontWeight: 700 }}>
+              DIFF PREVIEW (IMPORTAR A BANDAIT): +{importPreview.added} nuevas · ~{importPreview.updated} actualizadas · ={importPreview.unchanged} sin cambios
+            </div>
+            <div style={{ maxHeight: '180px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px', fontFamily: mono, fontSize: '11px' }}>
+              {importPreview.items
+                .filter((it) => it.changeType !== 'unchanged')
+                .slice(0, 40)
+                .map((it) => (
+                  <div key={it.songId} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', color: it.changeType === 'added' ? colors.success : colors.warning }}>
+                    <span>
+                      [{it.changeType === 'added' ? '+' : '~'}] {it.title} ({it.origin}/{it.stage})
+                    </span>
+                    {it.changedFields.length > 0 && <span style={{ color: colors.muted }}>{it.changedFields.join(', ')}</span>}
+                  </div>
+                ))}
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button type="button" onClick={() => setImportPreview(null)} style={ghostButton}>
+                DESCARTAR
+              </button>
+              <button
+                type="button"
+                disabled={importPreview.added + importPreview.updated === 0}
+                onClick={handleApplyImport}
+                style={primaryButton()}
+              >
+                APLICAR EN BANDAIT ({importPreview.added + importPreview.updated})
+              </button>
+            </div>
+          </div>
+        )}
+
+        {pushPreview && (
+          <div style={{ ...cardStyle, padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div style={{ fontFamily: mono, fontSize: '12px', fontWeight: 700 }}>
+              DIFF PREVIEW (ENVIAR A RELEVEN): +{pushPreview.summary.added} nuevas · ~{pushPreview.summary.updated} actualizadas · ={pushPreview.summary.unchanged} sin cambios
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
+              <button type="button" onClick={() => setPushPreview(null)} style={ghostButton}>
+                CANCELAR
+              </button>
+              <button
+                type="button"
+                disabled={busy || pushPreview.summary.added + pushPreview.summary.updated === 0}
+                onClick={handleConfirmPush}
+                style={primaryButton()}
+              >
+                CONFIRMAR ENVÍO ({pushPreview.summary.added + pushPreview.summary.updated})
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+    </HubModal>
+  )
+}
