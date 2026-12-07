@@ -83,9 +83,13 @@ import {
   watchJob,
   watchJobV2,
 } from './studioCloud.ts'
+import { isStemRole } from '../stemNames.ts'
 import type {
   AnalyzeJobRequest,
   BandEnergies,
+  BriefJobRequest,
+  BriefListenSegment,
+  BriefMixMetrics,
   ChatJobRequest,
   CommandContext,
   ComposeContextTrack,
@@ -511,6 +515,11 @@ export interface GenerateInput {
   bars?: number
   durationS?: number
   instrumental: boolean
+  /**
+   * Tonalidad cuando la sesion no tiene (la que oyo Gemini en ESCUCHAR Y ESCRIBIR PROMPT). La de
+   * la sesion siempre gana.
+   */
+  fallbackKey?: string | null
 }
 
 /**
@@ -526,9 +535,14 @@ export function generateRequestForSession(session: StudioSession, input: Generat
     prompt: input.prompt.trim(),
     durationS: Math.round(durationS * 1000) / 1000,
     bpm: session.bpm,
-    key: session.key,
+    key: session.key ?? validFallbackKey(input.fallbackKey),
     instrumental: input.instrumental,
   }
+}
+
+function validFallbackKey(key: string | null | undefined): string | null {
+  const text = typeof key === 'string' ? key.trim() : ''
+  return text.length >= 1 && text.length <= STUDIO_MAX_KEY ? text : null
 }
 
 // ---------------------------------------------------------------------------
@@ -689,6 +703,7 @@ const KIND_LABELS_V2: Record<StudioJobKindV2, string> = {
   compose: 'Componer MIDI',
   analyze: 'Analizar audio',
   chat: 'Asistente del Estudio',
+  brief: 'Escuchar y escribir prompt',
 }
 
 const STARTED_TEXT_V2: Record<StudioJobKindV2, string> = {
@@ -696,6 +711,7 @@ const STARTED_TEXT_V2: Record<StudioJobKindV2, string> = {
   compose: 'COMPONIENDO...',
   analyze: 'ANALIZANDO EN MUSIC AI...',
   chat: 'EL ASISTENTE ESTÁ PENSANDO...',
+  brief: 'GEMINI ESTÁ ESCUCHANDO LAS PISTAS...',
 }
 
 const FAILED_TEXT_V2: Record<StudioJobKindV2, string> = {
@@ -703,6 +719,7 @@ const FAILED_TEXT_V2: Record<StudioJobKindV2, string> = {
   compose: 'LA COMPOSICIÓN FALLÓ',
   analyze: 'EL ANÁLISIS FALLÓ',
   chat: 'EL ASISTENTE FALLÓ',
+  brief: 'LA ESCUCHA FALLÓ',
 }
 
 /**
@@ -710,7 +727,7 @@ const FAILED_TEXT_V2: Record<StudioJobKindV2, string> = {
  * el POST ya terminaron, asi que se consultan sin esperar un intervalo (el chat no paga 3 s de
  * espera por vuelta).
  */
-const SYNC_KINDS_V2: ReadonlySet<StudioJobKindV2> = new Set<StudioJobKindV2>(['generate', 'assist', 'compose', 'chat'])
+const SYNC_KINDS_V2: ReadonlySet<StudioJobKindV2> = new Set<StudioJobKindV2>(['generate', 'assist', 'compose', 'chat', 'brief'])
 
 export function jobKindLabelV2(kind: StudioJobKindV2): string {
   return KIND_LABELS_V2[kind]
@@ -735,6 +752,8 @@ export function jobStatusTextV2(state: StudioJobStateV2): string {
       const n = state.toolCalls.length
       return n === 0 ? 'LISTO: RESPUESTA DEL ASISTENTE' : n === 1 ? 'LISTO: 1 CAMBIO PROPUESTO' : `LISTO: ${n} CAMBIOS PROPUESTOS`
     }
+    case 'brief':
+      return 'LISTO: PROMPT PARA LYRIA'
     default:
       return jobStatusText(state)
   }
@@ -855,6 +874,8 @@ export function jobRequestProblemV2(req: StudioJobRequestV2): string | null {
       return analyzeRequestProblem(req)
     case 'chat':
       return chatRequestProblem(req)
+    case 'brief':
+      return briefRequestProblem(req)
     default:
       return jobRequestProblem(req)
   }
@@ -1372,4 +1393,190 @@ export function chatRequestForSession(messages: readonly StudioChatMessage[], su
   const fits = (candidate: readonly StudioChatMessage[]) =>
     jobRequestV2Bytes({ kind: 'chat', messages: [...candidate], sessionSummary: summary, toolMode }) <= STUDIO_CHAT_BODY_MAX_BYTES
   return { kind: 'chat', messages: trimChatMessages(messages, fits), sessionSummary: summary, toolMode }
+}
+
+// ---------------------------------------------------------------------------
+// v2 · brief: ESCUCHAR Y ESCRIBIR PROMPT (STUDIO_V2.md 4.7)
+// ---------------------------------------------------------------------------
+//
+// Gemini escucha las pistas elegidas y escribe un prompt para Lyria. URiT IA acepta UN audio de
+// hasta 30 s por llamada: el Hub renderiza solo las pistas elegidas, parte el tramo en pedazos de
+// hasta 30 s (WAV 16 kHz mono 16 bit) y los sube a assets/ como el fragmento del chat.
+
+/** Tramos por trabajo y largo de cada uno (STUDIO_V2.md 4.7). */
+export const BRIEF_MAX_SEGMENTS = 8
+export const BRIEF_SEGMENT_MAX_SECONDS = CHAT_LISTEN_MAX_SECONDS
+/** Lo maximo que se escucha: el largo maximo de un `generate`. */
+export const BRIEF_MAX_LISTEN_SECONDS = BRIEF_MAX_SEGMENTS * BRIEF_SEGMENT_MAX_SECONDS
+export const BRIEF_MAX_TRACK_NAME = 24
+export const BRIEF_MAX_START_BAR = 9999
+export const BRIEF_MAX_BARS = 512
+
+export interface BriefListenRange {
+  startS: number
+  endS: number
+  /**
+   * true: el tramo pedido no tenia audio de las pistas elegidas y se escucha desde el inicio de
+   * esas pistas.
+   */
+  fallback: boolean
+}
+
+function round3(value: number): number {
+  return Math.round(value * 1000) / 1000
+}
+
+/** Donde suenan las pistas elegidas: clips de audio activos y clips MIDI no silenciados, en segundos. */
+function materialSpans(session: StudioSession, trackIds: readonly string[]): Array<[number, number]> {
+  const chosen = new Set(trackIds)
+  const spans: Array<[number, number]> = []
+  for (const track of session.tracks) {
+    if (!chosen.has(track.id)) continue
+    for (const clip of track.clips) if (clip.active && clip.lengthS > 0) spans.push([clip.startS, clip.startS + clip.lengthS])
+    for (const clip of track.midiClips ?? []) {
+      if (clip.muted || !(clip.lengthBeats > 0)) continue
+      spans.push([beatsToSeconds(clip.startBeat, session.bpm), beatsToSeconds(clip.startBeat + clip.lengthBeats, session.bpm)])
+    }
+  }
+  return spans.sort((a, b) => a[0] - b[0])
+}
+
+/**
+ * Tramo que escucha Gemini: el pedido ([compas de inicio, + compases]) recortado a donde suenan
+ * las pistas elegidas. Si ahi no suenan, desde el inicio de esas pistas. Nunca mas de 240 s.
+ * null si las pistas elegidas no tienen nada que suene.
+ */
+export function briefListenRange(session: StudioSession, trackIds: readonly string[], startBar: number, bars: number): BriefListenRange | null {
+  const spans = materialSpans(session, trackIds)
+  if (!spans.length) return null
+  const wantedStart = barsToSeconds(session, Math.max(1, Math.round(startBar)) - 1)
+  const wantedEnd = wantedStart + barsToSeconds(session, Math.max(1, Math.round(bars)))
+  const eps = 1e-6
+  const inside = spans.filter(([s, e]) => s < wantedEnd - eps && e > wantedStart + eps)
+  const pick = (startS: number, endS: number, fallback: boolean): BriefListenRange | null => {
+    const end = Math.min(endS, startS + BRIEF_MAX_LISTEN_SECONDS)
+    return end - startS > 0.001 ? { startS: round3(startS), endS: round3(end), fallback } : null
+  }
+  if (inside.length) {
+    const start = Math.max(wantedStart, Math.min(...inside.map(([s]) => s)))
+    const end = Math.min(wantedEnd, Math.max(...inside.map(([, e]) => e)))
+    return pick(start, end, false)
+  }
+  return pick(spans[0][0], Math.max(...spans.map(([, e]) => e)), true)
+}
+
+/**
+ * Parte [startS, endS) en tramos iguales de hasta 30 s (a lo sumo 8): 61 s son 3 de 20,33 s, sin
+ * un ultimo pedazo de un segundo que no se puede escuchar. Duraciones redondeadas hacia abajo al
+ * milisegundo (nunca pasan de 30 s).
+ */
+export function partitionListen(startS: number, endS: number): Array<{ offsetS: number; durationS: number }> {
+  const total = Math.min(endS - startS, BRIEF_MAX_LISTEN_SECONDS)
+  if (!(total > 0.001)) return []
+  const n = Math.min(BRIEF_MAX_SEGMENTS, Math.max(1, Math.ceil(total / BRIEF_SEGMENT_MAX_SECONDS - 1e-9)))
+  const size = total / n
+  const out: Array<{ offsetS: number; durationS: number }> = []
+  for (let i = 0; i < n; i++) {
+    const from = startS + i * size
+    const to = i === n - 1 ? startS + total : startS + (i + 1) * size
+    const durationS = Math.min(BRIEF_SEGMENT_MAX_SECONDS, Math.floor((to - from) * 1000) / 1000)
+    if (durationS > 0) out.push({ offsetS: round3(from), durationS })
+  }
+  return out
+}
+
+/**
+ * La sesion con solo las pistas elegidas, sin mute ni solo (se eligieron para escucharlas) y con
+ * el master como esta: lo que se renderiza para que Gemini escuche.
+ */
+export function listenSessionForTracks(session: StudioSession, trackIds: readonly string[]): StudioSession {
+  const chosen = new Set(trackIds)
+  return { ...session, tracks: session.tracks.filter((t) => chosen.has(t.id)).map((t) => ({ ...t, mute: false, solo: false })) }
+}
+
+/**
+ * Medicion de la mezcla escuchada para la sintesis: LUFS integrado y pico real (los de
+ * buildMixMetrics) y energia por banda relativa al total. Silencio: todo null.
+ */
+export function listenedMixMetrics(channels: Float32Array[], sampleRate: number): BriefMixMetrics {
+  const mix = buildMixMetrics({ master: { channels, sampleRate }, tracks: [] })
+  const silent = mix.master.truePeakDb === null
+  return { lufs: mix.master.lufs, truePeakDb: mix.master.truePeakDb, bands: silent ? null : roundBands(bandEnergiesDb(channels, sampleRate)) }
+}
+
+export interface BriefInput {
+  prompt: string
+  trackIds: readonly string[]
+  startBar: number
+  bars: number
+  instrumental: boolean
+  metrics: BriefMixMetrics | null
+  listen: BriefListenSegment[]
+}
+
+/**
+ * Lo que decide que escucha Gemini: pistas, compas de inicio y largo. Si cambia despues de
+ * escuchar, el prompt de Gemini queda desactualizado.
+ */
+export function briefInputKey(input: Pick<BriefInput, 'trackIds' | 'startBar' | 'bars'>): string {
+  return `${[...input.trackIds].sort().join(',')}|${Math.round(input.startBar)}|${Math.round(input.bars)}`
+}
+
+/** Peticion `brief` con el tempo, el compas y la tonalidad de la sesion. */
+export function briefRequestForSession(session: StudioSession, input: BriefInput): BriefJobRequest {
+  const chosen = new Set(input.trackIds)
+  const tracks = session.tracks
+    .filter((t) => chosen.has(t.id))
+    .slice(0, STUDIO_MAX_TRACKS)
+    .map((t) => ({ name: promptTrackName(t.name).slice(0, BRIEF_MAX_TRACK_NAME) || 'Pista', role: t.role }))
+  return {
+    kind: 'brief',
+    prompt: input.prompt.trim(),
+    bpm: session.bpm,
+    key: session.key,
+    beatsPerBar: session.beatsPerBar,
+    startBar: Math.max(1, Math.round(input.startBar)),
+    bars: Math.max(1, Math.round(input.bars)),
+    instrumental: input.instrumental,
+    tracks,
+    metrics: input.metrics,
+    listen: input.listen.map((l) => ({ ...l })),
+  }
+}
+
+/** STUDIO_V2.md 4.7: lo mismo que revisa el Worker, con un texto que sirva al musico. */
+export function briefRequestProblem(req: BriefJobRequest): string | null {
+  const prompt = typeof req.prompt === 'string' ? req.prompt.trim() : ''
+  if (prompt.length < 1) return 'Escribe qué quieres generar antes de pedir el prompt a Gemini.'
+  if (prompt.length > STUDIO_MAX_PROMPT) return `La descripción admite hasta ${STUDIO_MAX_PROMPT} caracteres.`
+  if (!between(req.bpm, STUDIO_BPM_MIN, STUDIO_BPM_MAX)) return `El tempo debe estar entre ${STUDIO_BPM_MIN} y ${STUDIO_BPM_MAX} BPM.`
+  if (req.key !== null && (typeof req.key !== 'string' || req.key.length < 1 || req.key.length > STUDIO_MAX_KEY)) return 'La tonalidad no es válida.'
+  if (!isInteger(req.beatsPerBar, STUDIO_BEATS_PER_BAR_MIN, STUDIO_BEATS_PER_BAR_MAX)) return 'El compás de la sesión no es válido.'
+  if (!isInteger(req.startBar, 1, BRIEF_MAX_START_BAR)) return `El compás de inicio debe estar entre 1 y ${BRIEF_MAX_START_BAR}.`
+  if (!isInteger(req.bars, 1, BRIEF_MAX_BARS)) return `El largo debe estar entre 1 y ${BRIEF_MAX_BARS} compases.`
+  if (typeof req.instrumental !== 'boolean') return 'Falta indicar si es instrumental.'
+  if (!Array.isArray(req.tracks) || req.tracks.length < 1) return 'Marca al menos una pista para que Gemini la escuche.'
+  if (req.tracks.length > STUDIO_MAX_TRACKS) return `Gemini escucha hasta ${STUDIO_MAX_TRACKS} pistas.`
+  for (const t of req.tracks) {
+    if (typeof t.name !== 'string' || t.name.trim().length < 1 || t.name.length > BRIEF_MAX_TRACK_NAME) return 'Una pista no tiene un nombre válido.'
+    if (!isStemRole(t.role)) return 'Una pista tiene un rol no válido.'
+  }
+  if (req.metrics !== null) {
+    const m = req.metrics
+    const okLevel = (v: number | null) => v === null || between(v, -200, 50)
+    if (!okLevel(m.lufs) || !okLevel(m.truePeakDb)) return 'La medición de la mezcla no es válida.'
+    if (m.bands !== null && ![m.bands.lowDb, m.bands.lowMidDb, m.bands.highMidDb, m.bands.highDb].every((v) => between(v, -120, 0.01))) return 'La medición de la mezcla no es válida.'
+  }
+  if (!Array.isArray(req.listen) || req.listen.length < 1) return 'No hay audio de las pistas elegidas para escuchar.'
+  if (req.listen.length > BRIEF_MAX_SEGMENTS) return `Se escuchan hasta ${BRIEF_MAX_SEGMENTS} tramos de ${BRIEF_SEGMENT_MAX_SECONDS} s.`
+  const ids = new Set<string>()
+  let prev = -1
+  for (const l of req.listen) {
+    if (!isStudioId(l.assetId) || ids.has(l.assetId)) return 'Un tramo de escucha no tiene un id válido.'
+    ids.add(l.assetId)
+    if (!(l.durationS > 0) || l.durationS > BRIEF_SEGMENT_MAX_SECONDS) return `Cada tramo de escucha dura hasta ${BRIEF_SEGMENT_MAX_SECONDS} s.`
+    if (!between(l.offsetS, 0, STUDIO_MAX_SESSION_SECONDS) || l.offsetS <= prev) return 'Los tramos de escucha no están en orden.'
+    prev = l.offsetS
+  }
+  return null
 }

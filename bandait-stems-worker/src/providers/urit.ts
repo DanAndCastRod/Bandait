@@ -217,7 +217,7 @@ export const uritText: TextProvider = {
     const result = await postText(env, fetchFn, {
       task: call.task,
       system: call.system,
-      messages: [{ role: 'user', parts: [{ text: call.user }] }],
+      messages: [{ role: 'user', parts: call.audio ? [{ text: call.user }, { inline: { ...call.audio } }] : [{ text: call.user }] }],
       output: { format: 'json', schema: providerSchema(call.schema) },
     });
     if (result.failure !== null) return result;

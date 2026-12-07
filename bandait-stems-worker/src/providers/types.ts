@@ -133,6 +133,11 @@ export interface JsonCall {
   system: string;
   user: string;
   schema: Record<string, unknown>;
+  /**
+   * Audio en linea despues del texto (escucha de `brief`, STUDIO_V2.md 4.7). Va como una parte
+   * `inline` del mismo mensaje del usuario; URiT IA acepta una por llamada (1 MiB, 30 s).
+   */
+  audio?: { mime_type: string; data: string };
 }
 
 /** Una vuelta del asistente con herramientas (chat). */

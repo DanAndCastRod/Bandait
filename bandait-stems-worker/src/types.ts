@@ -161,6 +161,10 @@ export interface Env {
   STUDIO_CHAT_LISTEN?: string;
   /** Recargo del chat por vuelta que escucha un fragmento (por defecto 0.02). */
   STUDIO_RATE_CHAT_LISTEN_USD?: string;
+  /** `brief` (STUDIO_V2.md 4.7): por tramo escuchado (por defecto 0.01). */
+  STUDIO_RATE_BRIEF_LISTEN_USD?: string;
+  /** `brief`: por la sintesis del prompt (por defecto 0.03). */
+  STUDIO_RATE_BRIEF_USD?: string;
 
   // ---- MCP de operador (docs/PLAN_MCP_BANDAIT_URIT.md, seccion 2; src/mcp.ts) ----
   /**

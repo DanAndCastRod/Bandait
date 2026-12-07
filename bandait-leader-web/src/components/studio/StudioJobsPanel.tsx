@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { Check, Download, Play, RefreshCw, Sparkles, Square, X } from 'lucide-react'
+import { Check, Download, Ear, Play, RefreshCw, Sparkles, Square, X } from 'lucide-react'
 import { slugify } from '../../services/download'
 import { StemCloudError } from '../../services/stemCloud'
 import { encodeWavPcm } from '../../services/wav'
@@ -21,6 +21,13 @@ import {
   composeResultToClip,
   type AnalysisPlacement,
   barsToSeconds,
+  BRIEF_MAX_LISTEN_SECONDS,
+  BRIEF_SEGMENT_MAX_SECONDS,
+  briefInputKey,
+  briefListenRange,
+  briefRequestForSession,
+  chatRequestForSession,
+  fitSessionSummary,
   estimateV2,
   estimateText,
   formatUsd,
@@ -68,6 +75,7 @@ import * as studioCloud from '../../services/studio/studioCloud'
 import type {
   ComposeRole,
   MixSuggestion,
+  StudioBrief,
   StudioJobAsset,
   StudioJobEstimateV2,
   StudioJobKindV2,
@@ -142,7 +150,16 @@ function isAbort(err: unknown): boolean {
  * de mostrar el costo estimado; y el resultado queda en `done` hasta que la seccion lo acepta o
  * lo descarta: un trabajo nunca toca la sesion por su cuenta.
  */
-function useJobFlow<C>(controller: StudioController, kind: StudioJobKindV2, codec: ContextCodec<C>) {
+function useJobFlow<C>(
+  controller: StudioController,
+  kind: StudioJobKindV2,
+  codec: ContextCodec<C>,
+  /**
+   * Opcional: recibe el resultado al llegar. Si devuelve true, la seccion ya lo guardo en su
+   * estado (como el prompt de Gemini de `brief`): el flujo vuelve a reposo y se olvida el pendiente.
+   */
+  onSucceeded?: (state: SucceededState, prepared: Prepared<C>) => boolean,
+) {
   const sessionId = controller.sessionId
   // Un trabajo lanzado en una visita anterior (pestana cerrada, cambio de vista, corte de red)
   // sigue en la nube: al montar se ofrece consultarlo en vez de dejar lanzar otro.
@@ -211,6 +228,11 @@ function useJobFlow<C>(controller: StudioController, kind: StudioJobKindV2, code
   /** Estado final de un trabajo: resultado, fallo real del proveedor, o "todavia no termina". */
   const settle = (final: StudioJobStateV2, prepared: Prepared<C>) => {
     if (final.status === 'SUCCEEDED') {
+      if (onSucceeded?.(final, prepared)) {
+        forgetPending()
+        setFlow({ kind: 'idle' })
+        return
+      }
       // El pendiente se conserva hasta que la seccion acepta o descarta el resultado (reset).
       setFlow({ kind: 'done', prepared, state: final })
     } else if (final.status === 'FAILED' && final.resumable) {
@@ -1003,6 +1025,36 @@ function accompanimentTracks(session: StudioSession) {
   return session.tracks.filter((t) => t.role !== 'click' && t.role !== 'guide' && (t.clips.length > 0 || t.midiClips.length > 0))
 }
 
+/** Lo que `brief` necesita al volver: que se escucho (para saber si quedo desactualizado). */
+interface BriefContext {
+  /** briefInputKey de pistas, compas de inicio y largo al lanzar. */
+  inputKey: string
+  /** true si el tramo pedido no tenia audio y se escucho desde el inicio de las pistas. */
+  fallback: boolean
+  startS: number
+  endS: number
+}
+
+const BRIEF_CODEC: ContextCodec<BriefContext> = {
+  save: (context) => context,
+  restore: (saved) => {
+    const s = saved as Partial<BriefContext> | null
+    if (!s || typeof s.inputKey !== 'string' || typeof s.fallback !== 'boolean' || typeof s.startS !== 'number' || typeof s.endS !== 'number') return null
+    return { context: { inputKey: s.inputKey, fallback: s.fallback, startS: s.startS, endS: s.endS } }
+  },
+}
+
+/** Prompt de Gemini ya recibido: el texto editable y lo que se escucho. */
+interface GeminiPrompt {
+  text: string
+  brief: StudioBrief
+  context: BriefContext
+}
+
+function listText(items: readonly string[]): string {
+  return items.length ? items.join(', ') : 'ninguno'
+}
+
 const GenerateSection: React.FC<{ controller: StudioController; session: StudioSession; canRun: boolean }> = ({ controller, session, canRun }) => {
   const [prompt, setPrompt] = useState('')
   const [bars, setBars] = useState(8)
@@ -1012,8 +1064,19 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
   /** Pistas desmarcadas a mano; las nuevas entran marcadas. */
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set())
   const [accepting, setAccepting] = useState(false)
+  /** El Worker escucha audio (STUDIO_CHAT_LISTEN): se pregunta una vez al abrir la seccion. */
+  const [listenAvailable, setListenAvailable] = useState(false)
+  const probedRef = useRef(false)
+  const [gemini, setGemini] = useState<GeminiPrompt | null>(null)
   const { flow, quote, confirm, reset, resume, forget } = useJobFlow<GenerateContext>(controller, 'generate', GENERATE_CODEC)
-  const idle = flow.kind === 'idle' || flow.kind === 'failed'
+  const briefFlow = useJobFlow<BriefContext>(controller, 'brief', BRIEF_CODEC, (state, prepared) => {
+    if (state.kind !== 'brief') return false
+    setGemini({ text: state.brief.lyriaPrompt, brief: state.brief, context: prepared.context })
+    return true
+  })
+  const genIdle = flow.kind === 'idle' || flow.kind === 'failed'
+  const briefIdle = briefFlow.flow.kind === 'idle' || briefFlow.flow.kind === 'failed'
+  const idle = genIdle && briefIdle
   const safeBars = Number.isFinite(bars) && bars >= 1 ? Math.round(bars) : 1
   const safeStart = Number.isFinite(startBar) && startBar >= 1 ? Math.round(startBar) : 1
   const wantedS = barsToSeconds(session, safeBars)
@@ -1021,6 +1084,11 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
   const baseTracks = accompanimentTracks(session)
   const chosenIds = baseTracks.filter((t) => !excluded.has(t.id)).map((t) => t.id)
   const context = withTracks ? accompanimentContext(session, { trackIds: chosenIds, startBar: safeStart, bars: safeBars }) : ''
+  const geminiText = gemini?.text.trim() ?? ''
+  /** El prompt de Gemini se usa tal cual al generar (ya describe las pistas que escucho). */
+  const useGemini = withTracks && geminiText.length > 0
+  const geminiStale = gemini !== null && gemini.context.inputKey !== briefInputKey({ trackIds: chosenIds, startBar: safeStart, bars: safeBars })
+  const canBrief = withTracks && listenAvailable && baseTracks.length > 0
 
   const toggleTrack = (id: string) =>
     setExcluded((prev) => {
@@ -1030,14 +1098,58 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
       return next
     })
 
+  /**
+   * Pregunta al Worker si escucha audio con una estimacion de chat (gratis, no lanza nada). Un
+   * Worker anterior o con STUDIO_CHAT_LISTEN apagado responde sin `listen`: el boton no aparece.
+   */
+  const probeListen = async () => {
+    const cloud = controller.cloud
+    if (!cloud || !canRun || probedRef.current) return
+    probedRef.current = true
+    try {
+      const current = controller.snapshot().session
+      const summary = fitSessionSummary(current, { playheadBeat: 0, selection: { trackId: null, clipIds: [], context: 'global' } })
+      const quoted = await estimateV2(cloud, controller.sessionId, chatRequestForSession([{ role: 'user', text: 'Hola' }], summary))
+      setListenAvailable(quoted.listen === true)
+    } catch {
+      setListenAvailable(false)
+    }
+  }
+
   const start = () => {
     const text = prompt.trim()
     if (!text) return
+    const geminiPrompt = useGemini ? geminiText : null
+    const fallbackKey = useGemini ? gemini?.brief.key ?? null : null
     void quote(async () => {
       const current = controller.snapshot().session
-      const extra = withTracks ? accompanimentContext(current, { trackIds: chosenIds, startBar: safeStart, bars: safeBars }) : ''
-      const request = generateRequestForSession(current, { provider: 'lyria', prompt: promptWithAccompaniment(text, extra), bars: safeBars, instrumental })
+      // Con prompt de Gemini va tal cual: ya incorpora lo que suena, no se le pega el contexto.
+      const extra = withTracks && geminiPrompt === null ? accompanimentContext(current, { trackIds: chosenIds, startBar: safeStart, bars: safeBars }) : ''
+      const sent = geminiPrompt ?? promptWithAccompaniment(text, extra)
+      const request = generateRequestForSession(current, { provider: 'lyria', prompt: sent, bars: safeBars, instrumental, fallbackKey })
       return { request, context: { prompt: text, lengthS: barsToSeconds(current, safeBars), startS: barsToSeconds(current, safeStart - 1) } }
+    })
+  }
+
+  /** ESCUCHAR Y ESCRIBIR PROMPT: render de las pistas elegidas, tramos, subida, costo y confirmacion. */
+  const startBrief = () => {
+    const text = prompt.trim()
+    if (!text || chosenIds.length === 0) return
+    const ids = [...chosenIds]
+    const sb = safeStart
+    const nb = safeBars
+    const inst = instrumental
+    void briefFlow.quote(async ({ signal, progress }) => {
+      const current = controller.snapshot().session
+      const range = briefListenRange(current, ids, sb, nb)
+      if (!range) throw new Error('Las pistas marcadas no tienen audio que escuchar.')
+      const audio = await controller.prepareBriefListen(ids, range, { signal, progress: (label, fraction) => progress(label, fraction) })
+      const request = briefRequestForSession(current, { prompt: text, trackIds: ids, startBar: sb, bars: nb, instrumental: inst, metrics: audio.metrics, listen: audio.listen })
+      return {
+        request,
+        upload: audio.upload,
+        context: { inputKey: briefInputKey({ trackIds: ids, startBar: sb, bars: nb }), fallback: range.fallback, startS: range.startS, endS: range.endS },
+      }
     })
   }
 
@@ -1064,7 +1176,13 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
   }
 
   return (
-    <details className="stu-job" data-testid="studio-job-generate">
+    <details
+      className="stu-job"
+      data-testid="studio-job-generate"
+      onToggle={(event) => {
+        if (event.currentTarget.open) void probeListen()
+      }}
+    >
       <summary>
         <span>GENERAR AUDIO</span>
         <span className="stu-label">Lyria</span>
@@ -1132,12 +1250,111 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
                 <p className="stu-help">
                   Lyria no escucha el audio: se le describe lo que ya suena en ese tramo (instrumentos de las pistas marcadas, acordes por compás y secciones) para que no duplique partes y siga la armonía. Los acordes salen de ANALIZAR o de la canción de la librería.
                 </p>
-                {context ? (
+                {useGemini ? (
+                  <p className="stu-help" data-testid="studio-generate-context-replaced">
+                    Hay un prompt de Gemini: al generar se manda ese texto tal cual, en lugar de esta descripción.
+                  </p>
+                ) : context ? (
                   <p className="stu-help" style={{ fontFamily: 'var(--font-mono)', whiteSpace: 'pre-wrap' }} data-testid="studio-generate-context">
                     {context}
                   </p>
                 ) : (
                   <p className="stu-help" data-tone="warn">Las pistas marcadas no dan información útil para el texto (sin rol, sin acordes ni secciones en este tramo).</p>
+                )}
+                {canBrief && (
+                  <div className="stu-form-row" data-testid="studio-brief">
+                    {briefIdle && (
+                      <button
+                        type="button"
+                        className="stu-btn"
+                        disabled={!canRun || !genIdle || prompt.trim().length === 0 || chosenIds.length === 0}
+                        onClick={startBrief}
+                        title="Gemini escucha las pistas marcadas en el tramo pedido y escribe el texto para Lyria. Tiene costo: se muestra antes de confirmar"
+                        data-testid="studio-brief-start"
+                      >
+                        <Ear size={13} />
+                        {gemini ? 'VOLVER A ESCUCHAR (GEMINI)' : 'ESCUCHAR Y ESCRIBIR PROMPT (GEMINI)'}
+                      </button>
+                    )}
+                    <p className="stu-help">
+                      Gemini escucha completas las pistas marcadas en el tramo pedido (hasta {BRIEF_MAX_LISTEN_SECONDS} s, en tramos de {BRIEF_SEGMENT_MAX_SECONDS} s) y escribe un prompt para Lyria que siga su tonalidad, groove, intensidad y estilo. Primero escribe arriba qué quieres generar.
+                    </p>
+                    <JobFlowView
+                      flow={briefFlow.flow}
+                      provider="Google (Gemini) vía URiT IA"
+                      onConfirm={() => void briefFlow.confirm()}
+                      onCancel={briefFlow.reset}
+                      onRetry={startBrief}
+                      onResume={() => void briefFlow.resume()}
+                      onForget={briefFlow.forget}
+                      testId="studio-brief"
+                    />
+                  </div>
+                )}
+                {gemini && (
+                  <div className="stu-result" data-testid="studio-brief-result">
+                    <strong>PROMPT DE GEMINI PARA LYRIA</strong>
+                    {geminiStale && (
+                      <p className="stu-help" data-tone="warn" role="status" data-testid="studio-brief-stale">
+                        DESACTUALIZADO: cambiaste las pistas, el compás de inicio o el largo después de escuchar. Este prompt describe lo que sonaba antes; vuelve a escuchar o quítalo.
+                      </p>
+                    )}
+                    {gemini.brief.summaryEs && (
+                      <p className="stu-ai-note">
+                        <Sparkles size={13} aria-hidden="true" />
+                        <span data-testid="studio-brief-summary">{gemini.brief.summaryEs}</span>
+                      </p>
+                    )}
+                    {gemini.context.fallback && (
+                      <p className="stu-help" data-testid="studio-brief-fallback">
+                        El tramo pedido no tenía audio de las pistas marcadas: Gemini escuchó desde el inicio de esas pistas ({formatTimecode(gemini.context.startS)} a {formatTimecode(gemini.context.endS)}).
+                      </p>
+                    )}
+                    <dl className="stu-kv" data-testid="studio-brief-data">
+                      <dt>Tonalidad</dt>
+                      <dd>{gemini.brief.key ?? 'no se oyó con claridad'}</dd>
+                      <dt>Tempo</dt>
+                      <dd>{gemini.brief.bpm > 0 ? `${gemini.brief.bpm} BPM` : `${session.bpm} BPM`}</dd>
+                      <dt>Intensidad</dt>
+                      <dd>{gemini.brief.intensity === null ? 'sin dato' : `${gemini.brief.intensity} de 10`}</dd>
+                      <dt>Estilo</dt>
+                      <dd>{gemini.brief.style || 'sin dato'}</dd>
+                      <dt>Ya suena</dt>
+                      <dd>{listText(gemini.brief.instrumentsPresent)}</dd>
+                      <dt>Agrega</dt>
+                      <dd>{listText(gemini.brief.instrumentsToAdd)}</dd>
+                      <dt>Evita</dt>
+                      <dd>{listText(gemini.brief.instrumentsToAvoid)}</dd>
+                    </dl>
+                    <label className="stu-form-row">
+                      <span className="stu-param-head">
+                        <span className="stu-label">Prompt para Lyria (editable)</span>
+                        <span className="stu-label">
+                          {gemini.text.length}/{STUDIO_MAX_PROMPT}
+                        </span>
+                      </span>
+                      <textarea
+                        className="stu-field stu-textarea"
+                        rows={5}
+                        value={gemini.text}
+                        maxLength={STUDIO_MAX_PROMPT}
+                        disabled={!idle}
+                        onChange={(event) => {
+                          const text = event.target.value
+                          setGemini((prev) => (prev ? { ...prev, text } : prev))
+                        }}
+                        data-testid="studio-brief-prompt"
+                      />
+                    </label>
+                    <p className="stu-help">
+                      GENERAR manda este texto tal cual; el Estudio solo le agrega el tempo, la tonalidad{gemini.brief.key && !session.key ? ` (${gemini.brief.key}, la que oyó Gemini)` : ''} y la duración. Si lo vacías, se vuelve a usar la descripción de las pistas.
+                    </p>
+                    <div className="stu-actions" data-align="end">
+                      <button type="button" className="stu-btn" data-tone="ghost" disabled={!idle} onClick={() => setGemini(null)} data-testid="studio-brief-clear">
+                        QUITAR PROMPT DE GEMINI
+                      </button>
+                    </div>
+                  </div>
                 )}
               </>
             )}
@@ -1170,10 +1387,10 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
           <input type="checkbox" checked={instrumental} disabled={!idle} onChange={(event) => setInstrumental(event.target.checked)} />
           <span>Instrumental (sin voz)</span>
         </label>
-        {idle && (
-          <button type="button" className="stu-btn" data-tone="primary" disabled={!canRun || prompt.trim().length === 0} onClick={start} data-testid="studio-generate-start">
+        {genIdle && (
+          <button type="button" className="stu-btn" data-tone="primary" disabled={!canRun || !briefIdle || prompt.trim().length === 0} onClick={start} data-testid="studio-generate-start">
             <Sparkles size={13} />
-            GENERAR...
+            {useGemini ? 'GENERAR CON EL PROMPT DE GEMINI...' : 'GENERAR...'}
           </button>
         )}
         <JobFlowView flow={flow} provider="Google (Lyria) vía URiT IA" onConfirm={() => void confirm()} onCancel={reset} onRetry={start} onResume={() => void resume()} onForget={forget} testId="studio-generate" />
