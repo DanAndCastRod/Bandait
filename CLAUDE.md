@@ -26,7 +26,7 @@ The source of truth for product and architecture is `docs/PLAN_BANDAIT_3.0_MASTE
 - **Protocol:** Leader-Follower with NTP-like sync. The leader clock is `time.perf_counter_ns()`. Never use `time.monotonic_ns()`: on Windows with Python < 3.13 it has 15.6 ms resolution. Wire keys are snake_case; each TS client translates in a single boundary module (`bandait-follower/src/protocol/wire.ts`). Last-write-wins uses the leader's receipt time.
 
 ## Key Directives
-1. **Don't stream audio:** we send *time instructions*, not sound waves.
+1. **Sync is time instructions, never audio:** click, transport and beat 1 travel as *time instructions* scheduled locally on each device. Since 2026-12-07 (decision by Daniel Castañeda), the leader/engine MAY stream **monitor mixes** to musicians over the stage Wi-Fi (WebRTC, LAN only), as an extra layer that nothing in sync depends on. Design and limits: `docs/PLAN_ESTUDIO_DESKTOP_MOTOR_NATIVO.md` section 7; contract first, then code.
 2. **Dark by default:** code for OLED black interfaces (#000000). **No emojis** anywhere (UI, QSS, HTML, docs): use technical SVG icons or monospace badges.
 3. **Latency obsessed:** always question the cost of a network call or an async operation in the hot path.
 4. **Stage serving:** an HTTPS page cannot open `ws://` to a LAN IP (mixed content). On stage, phones load the follower from the leader at `http://<lan-ip>:4040/`, via QR scanned with the phone's own camera. The Cloudflare-hosted `/app/` must never try to open a LAN socket; it redirects the user to the leader URL instead (contract section 8).

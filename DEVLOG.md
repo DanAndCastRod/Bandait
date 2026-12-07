@@ -2041,3 +2041,25 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
   - Confirmar en la tablet: instalar el Hub desde `/hub/`, abrirlo una vez con red y luego en modo avión.
   - Prueba E2E versionada del modo sin conexión (hoy los E2E usan el servidor de desarrollo, sin service worker).
   - Revisar que el Release `v2.4.0` publique el instalador y que el ícono nuevo se vea en Windows.
+
+### [2026-12-07] - Plan del Estudio de escritorio con motor nativo y cambio de la directiva de audio
+* **Sprint / Módulo:** Arquitectura / `docs`, `CLAUDE.md`, `BIOSCODE.md`, `bandait-leader/README.md`
+* **Acción técnica realizada:**
+  - Nuevo `docs/PLAN_ESTUDIO_DESKTOP_MOTOR_NATIVO.md`. Responde a lo que pidió Daniel Castañeda:
+    - grabar por ASIO a baja latencia;
+    - VST y emulación de amplificadores;
+    - sesión compartida asíncrona y ensayo presencial por la LAN;
+    - mezcla en vivo por salidas analógicas y por Wi-Fi;
+    - tablet como mezclador con mezcla inteligente;
+    - warp, automatización, grabación en bucle y loops.
+  - La directiva 1 pasa de "no transmitir audio" a "la sincronía son instrucciones de tiempo, nunca audio". Se permite emitir mezclas de monitoreo por el Wi-Fi del escenario como capa adicional. Decisión de Daniel Castañeda del 2026-12-07.
+* **Decisiones:**
+  - Motor propio en Rust: `cpal`/ASIO, VST3 (SDK MIT desde la 3.8), CLAP, Signalsmith Stretch, NAM, interfaz en Tauri reutilizando el React del Estudio.
+  - Antes de seguir, una prueba de corte de dos semanas. Si el hospedaje de VST3 no queda estable, se cambia a Tracktion Engine (GPLv3).
+  - Descartados:
+    - REAPER (Daniel Castañeda);
+    - QtWebEngine (unos 200 MB, ya excluido del empaquetado);
+    - VSTs comerciales en servidores (licencias, latencia).
+* **Verificación:** documento sin código. Las licencias VST3 MIT y ASIO GPLv3 se tomaron de las notas de prensa de Steinberg (oct-2025) citadas por la prensa del sector. El texto exacto queda por verificar antes de publicar un binario. Sin medir: ninguna latencia del documento (Wi-Fi de 40 a 80 ms, ASIO bajo 10 ms) se midió todavía.
+* **Errores propios:** en el primer borrador asumí que el repo no tenía licencia. Tiene `LICENSE` GPLv3, y el análisis de licencias se corrigió con eso.
+* **Pendientes:** ver la sección 12 del plan (interfaz de audio de Daniel Castañeda para F0, licencia ASIO, WebRTC en el follower por HTTP, contrato v3 antes de F4, CLA para conservar la licencia doble).
