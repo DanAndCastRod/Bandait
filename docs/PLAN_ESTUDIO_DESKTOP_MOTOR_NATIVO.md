@@ -193,9 +193,33 @@ Implementado en paralelo a este plan, en una rama propia: trabajo `brief` del Wo
 - Si aparece una API, se agrega como proveedor de `generate`.
 - Si no, la alternativa es hospedar un modelo abierto con GPU, que sería un proyecto aparte.
 
-## 12. Pendientes accionables
+## 12. Interfaz de prueba: Behringer UMC202HD
 
-- [ ] Daniel Castañeda: confirmar el modelo de su interfaz de audio, para la medición de F0.
+Daniel Castañeda usa una Behringer U-PHORIA UMC202HD (dato del 2026-12-07). Hoy no la tiene conectada.
+
+**Capacidad** (por la ficha del fabricante; no medida todavía):
+- 2 entradas combo XLR/TRS, con preamplificador;
+- 2 salidas de línea;
+- salida de audífonos, que repite las salidas 1-2;
+- USB, hasta 24 bit / 192 kHz;
+- driver ASIO propio de Behringer.
+
+**Para qué sirve:**
+- toda la fase F0: latencia ASIO con búfer de 64 o 128 muestras, VST3 de amplificador sobre la guitarra o el bajo en vivo, crate de DSP en el Hub;
+- grabar a una persona con dos fuentes a la vez.
+
+**Lo que no alcanza:**
+- **El ruteo actual del líder:** PA en 1-2 y clic en la salida 3 requiere al menos 3 salidas. Con la UMC202HD hay que elegir entre clic y PA, o mandar el clic en mono por una salida y la PA en mono por la otra.
+- **Grabación en ensayo:** solo 2 canales a la vez.
+- **Mezclas de monitoreo analógicas por músico:** solo un par estéreo.
+
+Para F4 (en vivo) hace falta una interfaz con más salidas, por ejemplo de 4 entradas y 4 salidas o más. La emisión por Wi-Fi no depende de las salidas físicas.
+
+**Para F0:** conectarla, instalar el driver ASIO de Behringer y medir la latencia de ida y vuelta con un cable de la salida 1 a la entrada 1.
+
+## 13. Pendientes accionables
+
+- [x] Interfaz de Daniel Castañeda: UMC202HD (sección 12). Falta conectarla para medir.
 - [ ] Verificar el texto exacto de la licencia del ASIO SDK (propietaria gratuita frente a GPLv3) antes de publicar un binario.
 - [ ] Verificar la recepción de WebRTC en el follower servido por HTTP en la LAN.
 - [ ] Agregar al contrato v3 los mensajes de control del mezclador y la señalización WebRTC, con fixtures, antes de F4.
