@@ -2085,3 +2085,13 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
   - Daniel Castaneda: si quiere otras tarifas, configurar `STUDIO_RATE_BRIEF_LISTEN_USD` y `STUDIO_RATE_BRIEF_USD` en el Worker; `STUDIO_CHAT_LISTEN` debe seguir en `"1"` para que el botón aparezca. Desplegar el Worker 1.7.0 antes de publicar el Hub: el botón se muestra según la estimación de `chat`, así que con el Worker 1.6.0 aparece pero la cotización de `brief` falla con `bad_job`.
   - Probar un brief real contra URiT y medir el tiempo; si se acerca al límite de Cloudflare, pasar a Cloudflare Queues como en `generate`.
   - Los tramos quedan en `assets/` como audios huérfanos (igual que los fragmentos del chat); los limpia `_cleanup`, no se borran solos.
+* **Integración y despliegue (2026-12-07, sesión principal):**
+  - La rama del agente partía de `072ffa7`. Se aplicaron sus dos commits de código sobre `main`, se resolvió el choque del DEVLOG conservando las dos entradas y se regeneró `landing/hub` sobre `main`, para no perder el service worker del PR #74.
+  - Verificación local:
+    - Worker: 112 de 112 pruebas y `tsc` ok.
+    - Hub: `verify:logic` exit 0 y lint ok.
+  - PR #76: CI 5/5 en verde.
+  - **Caída de GitHub Actions (2026-12-07, alrededor de las 19:15 UTC, "major_outage" en githubstatus):**
+    - el CI de `main` tras fusionar el PR #74 quedó en `startup_failure`;
+    - el PR #75, solo documentación, se fusionó con un único check (Cloudflare Pages) sin que yo notara la caída. Error propio.
+  - El Worker 1.7.0 se desplegó por ClipVault (`releven-deploy-cloudflare-api-key`) antes de fusionar. Versión de Cloudflare `f28f274c-1845-4400-8c30-1acce3aad14c`, cron `17 4 * * *` intacto. `GET /v1/health` responde `{"ok":true,"version":"1.7.0"}`. Después se fusionó el PR #76 (`e522258`).
