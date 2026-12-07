@@ -2062,7 +2062,7 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
     - VSTs comerciales en servidores (licencias, latencia).
 * **Verificación:** documento sin código. Las licencias VST3 MIT y ASIO GPLv3 se tomaron de las notas de prensa de Steinberg (oct-2025) citadas por la prensa del sector. El texto exacto queda por verificar antes de publicar un binario. Sin medir: ninguna latencia del documento (Wi-Fi de 40 a 80 ms, ASIO bajo 10 ms) se midió todavía.
 * **Errores propios:** en el primer borrador asumí que el repo no tenía licencia. Tiene `LICENSE` GPLv3, y el análisis de licencias se corrigió con eso.
-* **Pendientes:** ver la sección 12 del plan (interfaz de audio de Daniel Castañeda para F0, licencia ASIO, WebRTC en el follower por HTTP, contrato v3 antes de F4, CLA para conservar la licencia doble).
+* **Pendientes:** ver la sección 13 del plan (la 12 describe la interfaz UMC202HD, agregada el mismo día) (interfaz de audio de Daniel Castañeda para F0, licencia ASIO, WebRTC en el follower por HTTP, contrato v3 antes de F4, CLA para conservar la licencia doble).
 
 ### [2026-12-07] - Trabajo `brief`: Gemini escucha las pistas en tramos de 30 s y escribe el prompt para Lyria (Worker 1.7.0)
 * **Sprint / Módulo:** `bandait-stems-worker` (Worker 1.7.0), `bandait-leader-web` (Estudio, sección GENERAR AUDIO), `bandait-protocol/STUDIO_V2.md` 4.7, `e2e/studio-v2.leader-web.spec.ts`, `landing/hub`. Agente: Claude Opus 5.5 (subagente en worktree), por pedido de Daniel Castaneda.
