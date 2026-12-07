@@ -29,6 +29,7 @@ import {
   STUDIO_MAX_KEY,
   STUDIO_MAX_MARKERS,
   STUDIO_MAX_MARKER_LABEL,
+  STUDIO_MAX_PROMPT,
   STUDIO_MIDI_MIN_CLIP_BEATS,
   STUDIO_MIDI_MIN_NOTE_BEATS,
   STUDIO_PROVIDERS,
@@ -62,6 +63,7 @@ import type {
   StudioAnalysis,
   StudioAnalysisChord,
   StudioAnalysisMarker,
+  StudioBrief,
   StudioChatMessage,
   StudioChatToolCall,
   StudioCleanupReport,
@@ -107,7 +109,12 @@ export const STUDIO_MAX_CHORD_NAME = 16
 export const STUDIO_TOOL_CALL_ID_RE = /^call_[A-Za-z0-9_-]{1,40}$/
 
 const JOB_KINDS: readonly StudioJobKind[] = ['master', 'separate', 'generate', 'assist']
-const JOB_KINDS_V2: readonly StudioJobKindV2[] = [...JOB_KINDS, 'compose', 'analyze', 'chat']
+const JOB_KINDS_V2: readonly StudioJobKindV2[] = [...JOB_KINDS, 'compose', 'analyze', 'chat', 'brief']
+/** Topes de las listas y textos de `brief` (STUDIO_V2.md 4.7). */
+const BRIEF_MAX_LIST_ITEMS = 12
+const BRIEF_MAX_LIST_ITEM = 40
+const BRIEF_MAX_SUMMARY = 1200
+const BRIEF_MAX_STYLE = 120
 const JOB_ASSET_KINDS: readonly StudioJobAsset['kind'][] = ['master', 'stem', 'generated']
 
 const ASSET_MIME: Record<string, string> = { wav: 'audio/wav', flac: 'audio/flac', mp3: 'audio/mpeg' }
@@ -213,7 +220,7 @@ async function request(target: CloudTarget, url: string, init: RequestInit): Pro
 
 /** Texto de `provider_unavailable` con `detail` `listen_disabled` (STUDIO_V2.md 4.3.5). */
 export const LISTEN_DISABLED_MESSAGE =
-  'Escuchar fragmentos no está habilitado en la nube de Bandait: el proveedor todavía no acepta audio en el chat. Envía el mensaje sin el fragmento.'
+  'Escuchar audio no está habilitado en la nube de Bandait. En el chat, envía el mensaje sin el fragmento; para generar, usa el texto que describe las pistas.'
 
 async function failure(res: Response): Promise<StemCloudError> {
   // `detail` (opcional) precisa el error; failFrom solo lee `error`.
@@ -876,6 +883,28 @@ export function jobRequestV2ToWire(req: StudioJobRequestV2): Record<string, unkn
         session_summary: sessionSummaryToWire(req.sessionSummary),
         tool_mode: req.toolMode ?? 'auto',
       }
+    case 'brief':
+      return {
+        kind: 'brief',
+        prompt: req.prompt,
+        bpm: req.bpm,
+        key: req.key,
+        beats_per_bar: req.beatsPerBar,
+        start_bar: req.startBar,
+        bars: req.bars,
+        instrumental: req.instrumental,
+        tracks: req.tracks.map((t) => ({ name: t.name, role: t.role })),
+        metrics: req.metrics
+          ? {
+              lufs: nullableNumber(req.metrics.lufs),
+              true_peak_db: nullableNumber(req.metrics.truePeakDb),
+              bands: req.metrics.bands
+                ? { low_db: req.metrics.bands.lowDb, low_mid_db: req.metrics.bands.lowMidDb, high_mid_db: req.metrics.bands.highMidDb, high_db: req.metrics.bands.highDb }
+                : null,
+            }
+          : null,
+        listen: req.listen.map((l) => ({ asset_id: l.assetId, duration_s: l.durationS, offset_s: l.offsetS })),
+      }
     default:
       return jobRequestToWire(req)
   }
@@ -952,12 +981,43 @@ function parseToolCalls(raw: unknown, status: number): StudioChatToolCall[] {
   })
 }
 
+function briefText(value: unknown, max: number): string {
+  return typeof value === 'string' ? value.trim().slice(0, max) : ''
+}
+
+function briefList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .map((item) => item.trim().slice(0, BRIEF_MAX_LIST_ITEM))
+    .slice(0, BRIEF_MAX_LIST_ITEMS)
+}
+
+/** Resultado de `brief` desde el cable (STUDIO_V2.md 4.7). Sin prompt es una respuesta rota. */
+export function parseBrief(raw: unknown, status: number): StudioBrief {
+  if (!isObject(raw)) throw studioError('bad_response', status)
+  const lyriaPrompt = briefText(raw.lyria_prompt, STUDIO_MAX_PROMPT)
+  if (!lyriaPrompt) throw studioError('bad_response', status)
+  const key = briefText(raw.key, STUDIO_MAX_KEY)
+  return {
+    lyriaPrompt,
+    summaryEs: briefText(raw.summary_es, BRIEF_MAX_SUMMARY),
+    key: key || null,
+    bpm: finite(raw.bpm) && raw.bpm >= 40 && raw.bpm <= 260 ? raw.bpm : 0,
+    intensity: isInt(raw.intensity, 0, 10) ? raw.intensity : null,
+    style: briefText(raw.style, BRIEF_MAX_STYLE),
+    instrumentsPresent: briefList(raw.instruments_present),
+    instrumentsToAdd: briefList(raw.instruments_to_add),
+    instrumentsToAvoid: briefList(raw.instruments_to_avoid),
+  }
+}
+
 /** Estado de cualquier trabajo (v1 o v2) desde el cable. `jobId` es el que se consulto. */
 export function parseJobStateV2(raw: unknown, jobId: string, status = 200): StudioJobStateV2 {
   if (!isObject(raw)) throw studioError('bad_response', status)
   const kind = raw.kind as StudioJobKindV2
   if (!JOB_KINDS_V2.includes(kind)) throw studioError('bad_response', status)
-  if (kind !== 'compose' && kind !== 'analyze' && kind !== 'chat') return parseJobState(raw, jobId, status)
+  if (kind !== 'compose' && kind !== 'analyze' && kind !== 'chat' && kind !== 'brief') return parseJobState(raw, jobId, status)
   const id = isStudioId(raw.job_id) ? raw.job_id : jobId
   const costUsd = finite(raw.cost_usd) ? raw.cost_usd : null
   if (raw.status === 'SUCCEEDED') {
@@ -975,6 +1035,7 @@ export function parseJobStateV2(raw: unknown, jobId: string, status = 200): Stud
       return { status: 'SUCCEEDED', jobId: id, kind, notes, lengthBeats: raw.length_beats, description, costUsd }
     }
     if (kind === 'analyze') return { status: 'SUCCEEDED', jobId: id, kind, analysis: parseAnalysis(raw.analysis, status), costUsd }
+    if (kind === 'brief') return { status: 'SUCCEEDED', jobId: id, kind, brief: parseBrief(raw.brief, status), costUsd }
     const reply = typeof raw.reply === 'string' && raw.reply.trim() ? raw.reply : null
     return { status: 'SUCCEEDED', jobId: id, kind, reply, toolCalls: parseToolCalls(raw.tool_calls, status), costUsd }
   }
@@ -1002,8 +1063,8 @@ export async function estimateJobV2(target: CloudTarget, sessionId: string, req:
     spentUsd: finite(body.spent_usd) ? body.spent_usd : 0,
     budgetUsd: finite(body.budget_usd) ? body.budget_usd : null,
     allowed: body.allowed,
-    // Solo chat (STUDIO_V2.md 4.3): un Worker anterior no lo manda = no escucha.
-    ...(req.kind === 'chat' ? { listen: body.listen === true } : {}),
+    // Solo chat y brief (STUDIO_V2.md 4.3 y 4.7): un Worker anterior no lo manda = no escucha.
+    ...(req.kind === 'chat' || req.kind === 'brief' ? { listen: body.listen === true } : {}),
   }
 }
 
