@@ -2095,3 +2095,30 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
     - el CI de `main` tras fusionar el PR #74 quedó en `startup_failure`;
     - el PR #75, solo documentación, se fusionó con un único check (Cloudflare Pages) sin que yo notara la caída. Error propio.
   - El Worker 1.7.0 se desplegó por ClipVault (`releven-deploy-cloudflare-api-key`) antes de fusionar. Versión de Cloudflare `f28f274c-1845-4400-8c30-1acce3aad14c`, cron `17 4 * * *` intacto. `GET /v1/health` responde `{"ok":true,"version":"1.7.0"}`. Después se fusionó el PR #76 (`e522258`).
+
+### [2026-12-12] - SYNC RELEVEN: la migración del catálogo de [SIC] ya no duplica canciones ni pisa el catálogo de Releven
+* **Sprint / Módulo:** `bandait-leader-web` (`services/relevenSync.ts`, `components/RelevenSyncModal.tsx`), `scripts/verify-releven-sync.ts`, `e2e/releven-sync.leader-web.spec.ts`, `landing/hub`. Pedido de Daniel Castaneda: revisar la sincronización pendiente de pistas entre Releven y Bandait y cómo hacer la migración. Agente: Claude Code (Opus 5.5).
+* **Estado encontrado:** el modal SYNC RELEVEN (commit `5b5e5b5`, 2026-12-07, de otro agente, sin entrada en este DEVLOG) habla con `GET/POST https://api.releven.cc/api/core/tracks/bandait-sync/`. Releven (D1, `workers/releven-api/src/modulos/core/bandait_sync.ts`) ya tenía cargadas 77 canciones de [SIC] desde los Excel, cada una con un id armado con el título (`sic-<titulo>` o `cover-<artista>-<titulo>`). Leyendo el código, sin correr nada contra producción, había cuatro problemas:
+  1. TRAER: si una canción de Releven coincidía por título con una de Bandait, el resultado tomaba el id de Releven (`id: incoming.id || existing?.id`). `saveSong` guarda por id, así que quedaba una canción NUEVA al lado de la vieja; la vieja conservaba los stems en R2, el análisis, las sesiones del Estudio y los setlists.
+  2. El hub comparaba títulos exactos en minúsculas; Releven usa `slugify` sin tildes ni signos y alias (`mss-white` = `miss-white`). "Sabes Bien!" contra "Sabes bien" daba otra canción.
+  3. TRAER pisaba BPM, tono, duración, afinación y notas de Bandait con los de Releven (los del Excel).
+  4. ENVIAR inventaba origen y etapa ("original"/"idea") cuando Bandait no los tenía. Releven (`extraerCamposCancion`) aplica cualquier valor no vacío, así que se habrían perdido las etapas y los covers corregidos a mano el 2026-12-10. Además la vista previa del envío solo mostraba totales.
+* **Corrección aplicada:**
+  - `relevenTitleKey`: la misma clave de título que Releven (NFKD, solo ASCII, `slugify` y alias). La usan TRAER y `findRelevenMatch`.
+  - TRAER sobre una canción existente (`mergeIntoExisting`): conserva el id y lo musical de Bandait (título, BPM, compás, tono, secciones, afinación, stems, notas) y solo llena lo que está vacío. De Releven toma lo de catálogo: origen, etapa, maqueta y Spotify. Una canción nueva entra con el id de Releven, que vale para R2 (`SONG_RE`).
+  - ENVIAR lee antes el catálogo de Releven (GET, covers incluidos). Si la canción de Bandait no tiene origen, etapa, artista original de un cover, maqueta o Spotify, manda los que ya tiene Releven. Lo que Bandait sí tiene manda sobre Releven.
+  - El modal explica el orden (ENVIAR antes de traer la primera vez), muestra la vista previa del envío campo a campo (`antes → después`) y ya no corta la lista de TRAER en 40.
+* **Verificación (resultado literal):**
+  - `npm run lint` sin errores; `npx tsc -b` limpio; `npm run verify:logic` salida 0, con `verify-releven-sync: OK` y casos nuevos: clave de título, id conservado, alias, envío con los datos de Releven y GET antes del POST.
+  - `npm run build` correcto; `landing/hub` regenerado con `npm run build:landing`. Los cambios que dejó en `landing/app` eran solo de espacios y de `sw.js`, sin cambio en la PWA, y se descartaron.
+  - Playwright `e2e/releven-sync.leader-web.spec.ts`: `2 passed`, con la API de Releven simulada. Se corrió con una copia temporal del config en los puertos 5183/5184, porque el 5173 lo ocupaba un servidor de otro proyecto (Takta) y Playwright lo reutilizaba. La copia se borró y no se versiona.
+  - No verificado: la suite e2e completa; las pruebas nuevas no se corrieron contra el código viejo; nada contra `api.releven.cc`.
+* **Decisiones:**
+  - Bandait manda en lo musical y Releven en el catálogo. Así una migración no borra lo que cada lado ya tenía curado.
+  - La migración arranca enviando: el primer envío enlaza, porque Releven guarda el id de Bandait en `bandait_song_id` de la fila que coincide por título. Después, al traer, las canciones enlazadas coinciden por id.
+  - No se tocó Releven. Su `extraerCamposCancion` sigue poniendo "original"/"idea" cuando falta el dato; el hub ya no lo provoca, pero otro cliente sí podría.
+* **Pendientes (Daniel Castaneda, después de fusionar):**
+  1. Respaldo de la base de Releven (`wrangler d1 export releven-api --remote --output <archivo>`, vía ClipVault) y del catálogo de Bandait.
+  2. CANCIONES, SYNC RELEVEN, ENVIAR A RELEVEN: revisar la vista previa. Las "nuevas" deben ser canciones que no existen en Releven (si una existe con otro nombre, agregar su alias en Releven y en `RELEVEN_TITLE_ALIASES`). En las "actualizadas" no debe cambiar ni origen ni etapa sin motivo. Luego CONFIRMAR ENVÍO.
+  3. TRAER DE RELEVEN y APLICAR. Revisar que la cuenta dé las 77 de Releven más las que solo estaban en Bandait, que los setlists sigan apuntando a las mismas canciones y que los stems sigan donde estaban.
+  4. Releven (opcional): que `extraerCamposCancion` no ponga "original"/"idea" cuando el campo no viene.
