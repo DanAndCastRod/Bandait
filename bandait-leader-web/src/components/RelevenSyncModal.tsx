@@ -31,6 +31,13 @@ function readStorage(store: Storage, key: string, fallback: string): string {
   }
 }
 
+/** Valor de un campo del diff de Releven en una linea (ChordPro y letras se cortan). */
+function shortValue(value: unknown): string {
+  if (value === null || value === undefined || value === '') return '(vacío)'
+  const text = String(value).replace(/\s+/g, ' ').trim()
+  return text.length > 48 ? `${text.slice(0, 47)}…` : text
+}
+
 export const RelevenSyncModal: React.FC<Props> = ({ bandName, songs, onSaveSongs, onClose }) => {
   const [apiBaseUrl, setApiBaseUrl] = useState(() => readStorage(localStorage, STORAGE_URL_KEY, 'https://api.releven.cc'))
   const [bandSlug, setBandSlug] = useState(() => readStorage(localStorage, STORAGE_SLUG_KEY, 'sic'))
@@ -143,6 +150,11 @@ export const RelevenSyncModal: React.FC<Props> = ({ bandName, songs, onSaveSongs
           Conecta el catálogo de <strong>{bandName}</strong> con <code>/api/core/tracks/bandait-sync/</code> (originales, maquetas sin grabar, covers,
           ChordPro y enlaces de Spotify) o importa un JSON maestro con Diff Preview.
         </p>
+        <p data-testid="releven-sync-order" style={{ margin: 0, color: colors.muted, lineHeight: 1.45 }}>
+          La primera vez, <strong>ENVIAR A RELEVEN</strong> antes de traer: enlaza cada canción de Releven con su canción de Bandait. Bandait
+          manda en BPM, tono, secciones y stems; Releven, en origen, etapa, maqueta y Spotify. Una canción que ya está en Bandait conserva su
+          id, sus stems y sus setlists.
+        </p>
 
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 130px', gap: '8px' }}>
           <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px', color: colors.muted, fontFamily: mono }}>
@@ -205,7 +217,6 @@ export const RelevenSyncModal: React.FC<Props> = ({ bandName, songs, onSaveSongs
             <div style={{ maxHeight: '180px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '4px', fontFamily: mono, fontSize: '11px' }}>
               {importPreview.items
                 .filter((it) => it.changeType !== 'unchanged')
-                .slice(0, 40)
                 .map((it) => (
                   <div key={it.songId} style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', color: it.changeType === 'added' ? colors.success : colors.warning }}>
                     <span>
@@ -235,6 +246,25 @@ export const RelevenSyncModal: React.FC<Props> = ({ bandName, songs, onSaveSongs
           <div style={{ ...cardStyle, padding: '12px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
             <div style={{ fontFamily: mono, fontSize: '12px', fontWeight: 700 }}>
               DIFF PREVIEW (ENVIAR A RELEVEN): +{pushPreview.summary.added} nuevas · ~{pushPreview.summary.updated} actualizadas · ={pushPreview.summary.unchanged} sin cambios
+            </div>
+            <div
+              data-testid="releven-push-items"
+              style={{ maxHeight: '220px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '6px', fontFamily: mono, fontSize: '11px' }}
+            >
+              {pushPreview.items
+                .filter((it) => it.change_type !== 'unchanged')
+                .map((it) => (
+                  <div key={`${it.change_type}:${it.bandait_song_id}`} style={{ display: 'flex', flexDirection: 'column', gap: '2px' }}>
+                    <span style={{ color: it.change_type === 'added' ? colors.success : colors.warning }}>
+                      [{it.change_type === 'added' ? '+' : '~'}] {it.title} ({it.origin}/{it.stage})
+                    </span>
+                    {Object.entries(it.diff_fields ?? {}).map(([field, change]) => (
+                      <span key={field} style={{ color: colors.muted, paddingLeft: '18px', overflowWrap: 'anywhere' }}>
+                        {field}: {shortValue(change.before)} → {shortValue(change.after)}
+                      </span>
+                    ))}
+                  </div>
+                ))}
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px' }}>
               <button type="button" onClick={() => setPushPreview(null)} style={ghostButton}>

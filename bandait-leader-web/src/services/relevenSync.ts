@@ -127,20 +127,68 @@ export function sectionsToChordPro(sections: readonly SongSection[]): string {
     .trim()
 }
 
-/** Convierte una cancion de Bandait al contrato de `POST /api/core/tracks/bandait-sync/`. */
-export function songToRelevenPayload(song: Song, bandName = ''): RelevenSyncSong {
+/** Alias de titulos que Releven trata como la misma cancion (`ALIAS_TITULO` del Worker de Releven). */
+const RELEVEN_TITLE_ALIASES: Record<string, string> = {
+  'mss-white': 'miss-white',
+}
+
+/**
+ * Clave de titulo igual a la de Releven (`claveTitulo`: `slugify` de Django y alias): sin tildes,
+ * minusculas, sin signos y con guiones. "Sabes Bien!" y "sabes bien" dan la misma clave.
+ */
+export function relevenTitleKey(title: string): string {
+  const ascii = (title || '').normalize('NFKD').replace(/[^\t\n\r -~]/g, '')
+  const slug = ascii
+    .toLowerCase()
+    .replace(/[^\w\s-]/g, '')
+    .replace(/[-\s]+/g, '-')
+    .replace(/^[-_]+|[-_]+$/g, '')
+  return RELEVEN_TITLE_ALIASES[slug] ?? slug
+}
+
+/** Busca en el catalogo de Releven la cancion que corresponde a una de Bandait: por id y luego por titulo. */
+export function findRelevenMatch(song: Pick<Song, 'id' | 'title'>, catalog: readonly RelevenSyncSong[]): RelevenSyncSong | undefined {
+  const byId = catalog.find((r) => r.id === song.id)
+  if (byId) return byId
+  const key = relevenTitleKey(song.title)
+  return key ? catalog.find((r) => relevenTitleKey(r.title) === key) : undefined
+}
+
+function validOrigin(value: unknown): SongOrigin | undefined {
+  const s = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  return VALID_ORIGINS.has(s) ? (s as SongOrigin) : undefined
+}
+
+function validStage(value: unknown): SongStage | undefined {
+  const s = typeof value === 'string' ? value.trim().toLowerCase() : ''
+  return VALID_STAGES.has(s) ? (s as SongStage) : undefined
+}
+
+/**
+ * Convierte una cancion de Bandait al contrato de `POST /api/core/tracks/bandait-sync/`.
+ *
+ * `current` es la misma cancion tal como esta hoy en Releven. Releven es el dueno del catalogo
+ * (origen, etapa, artista original, maqueta, Spotify): si la cancion de Bandait no tiene ese dato,
+ * se manda el de Releven y no uno inventado. Releven pisa con cualquier valor no vacio que llegue
+ * (y pone "original"/"idea" si falta), asi que inventarlos borraria lo corregido a mano alla.
+ */
+export function songToRelevenPayload(song: Song, bandName = '', current?: RelevenSyncSong): RelevenSyncSong {
+  const currentOrigin = validOrigin(current?.origin)
   const origin: SongOrigin =
     song.origin ??
+    currentOrigin ??
     (song.id.startsWith('cover-') || (bandName && song.artist && song.artist.trim().toLowerCase() !== bandName.trim().toLowerCase())
       ? 'cover'
       : 'original')
-  const stage: SongStage = song.stage ?? (song.demoAudioUrl ? 'maqueta' : origin === 'cover' ? 'ensayo' : 'idea')
+  const stage: SongStage =
+    song.stage ?? validStage(current?.stage) ?? (song.demoAudioUrl ? 'maqueta' : origin === 'cover' ? 'ensayo' : 'idea')
+  const originalArtist = origin === 'cover' ? (song.artist || current?.originalArtist || current?.artist || '').trim() : ''
   return {
     id: song.id,
     title: song.title,
     artist: song.artist || bandName,
     origin,
-    originalArtist: origin === 'cover' ? song.artist : '',
+    originalArtist,
     stage,
     bpm: clampBpm(song.bpm),
     key: song.key || '',
@@ -148,27 +196,36 @@ export function songToRelevenPayload(song: Song, bandName = ''): RelevenSyncSong
     tuning: song.tuning || '',
     durationSec: song.durationSec ?? 0,
     chordpro: sectionsToChordPro(song.sections),
-    demoAudioUrl: song.demoAudioUrl || '',
-    spotifyUrl: song.spotifyUrl || '',
+    demoAudioUrl: song.demoAudioUrl || current?.demoAudioUrl || '',
+    spotifyUrl: song.spotifyUrl || current?.spotifyUrl || '',
     hasStems: Boolean(song.hasStems),
     notes: song.notes || '',
     updatedAt: song.updatedAt,
   }
 }
 
-/** Fusiona una entrada proveniente de Releven o JSON maestro hacia un `Song` de Bandait. */
+/**
+ * Fusiona una entrada proveniente de Releven o JSON maestro hacia un `Song` de Bandait.
+ *
+ * Con `existing` (la cancion ya esta en Bandait): se conserva su id, porque de el cuelgan los stems
+ * en R2, el analisis, las sesiones del Estudio y los setlists; un id nuevo crearia una cancion
+ * duplicada al guardar. Bandait es el dueno de lo musical (titulo, BPM, compas, tono, duracion,
+ * secciones, afinacion, stems, notas): Releven solo llena lo que en Bandait esta vacio. Releven es
+ * el dueno del catalogo (origen, etapa, artista original de un cover, maqueta, Spotify).
+ */
 export function relevenSongToBandaitSong(
   incoming: RelevenSyncSong,
   existing?: Song,
   nowIso: string = new Date().toISOString(),
 ): Song {
-  const origin = normalizeOrigin(incoming.origin ?? existing?.origin)
-  const stage = normalizeStage(incoming.stage ?? existing?.stage, origin)
+  if (existing) return mergeIntoExisting(incoming, existing)
+  const origin = normalizeOrigin(incoming.origin)
+  const stage = normalizeStage(incoming.stage, origin)
   const ts = parseTimeSignature(incoming.timeSignature)
   const chordproText = (incoming.chordpro || '').trim()
 
-  let sections: SongSection[] = existing?.sections ?? []
-  if (chordproText && (!existing || existing.sections.length === 0)) {
+  let sections: SongSection[] = []
+  if (chordproText) {
     const parsed = parseChordProSong(chordproText)
     if (parsed.sections.length > 0) {
       sections = parsed.sections.map((s, idx) => ({
@@ -194,25 +251,49 @@ export function relevenSongToBandaitSong(
   const incomingDur = typeof incoming.durationSec === 'number' && incoming.durationSec > 0 ? Math.round(incoming.durationSec) : undefined
 
   return {
-    id: incoming.id || existing?.id || `song-${Date.now()}`,
-    title: (incoming.title || existing?.title || 'Sin titulo').trim(),
-    artist: (incoming.originalArtist || incoming.artist || existing?.artist || '').trim(),
-    bpm: clampBpm(incoming.bpm ?? existing?.bpm, existing?.bpm ?? 120),
-    beatsPerBar: existing?.beatsPerBar ?? ts.beatsPerBar,
-    beatUnit: existing?.beatUnit ?? ts.beatUnit,
-    key: (incoming.key || existing?.key || '').trim(),
-    camelot: existing?.camelot,
-    durationSec: incomingDur ?? existing?.durationSec,
+    id: incoming.id || `song-${Date.now()}`,
+    title: (incoming.title || 'Sin titulo').trim(),
+    artist: (incoming.originalArtist || incoming.artist || '').trim(),
+    bpm: clampBpm(incoming.bpm, 120),
+    beatsPerBar: ts.beatsPerBar,
+    beatUnit: ts.beatUnit,
+    key: (incoming.key || '').trim(),
+    durationSec: incomingDur,
     sections,
-    notes: (incoming.notes || existing?.notes || '').trim() || undefined,
+    notes: (incoming.notes || '').trim() || undefined,
     origin,
     stage,
-    tuning: (incoming.tuning || existing?.tuning || '').trim() || undefined,
-    demoAudioUrl: (incoming.demoAudioUrl || existing?.demoAudioUrl || '').trim() || undefined,
-    spotifyUrl: (incoming.spotifyUrl || existing?.spotifyUrl || '').trim() || undefined,
-    hasStems: incoming.hasStems ?? existing?.hasStems ?? false,
+    tuning: (incoming.tuning || '').trim() || undefined,
+    demoAudioUrl: (incoming.demoAudioUrl || '').trim() || undefined,
+    spotifyUrl: (incoming.spotifyUrl || '').trim() || undefined,
+    hasStems: incoming.hasStems ?? false,
     updatedAt: incoming.updatedAt || nowIso,
   }
+}
+
+function mergeIntoExisting(incoming: RelevenSyncSong, existing: Song): Song {
+  const origin = validOrigin(incoming.origin) ?? existing.origin ?? 'original'
+  const stage = validStage(incoming.stage) ?? existing.stage ?? normalizeStage(undefined, origin)
+  const incomingDur = typeof incoming.durationSec === 'number' && incoming.durationSec > 0 ? Math.round(incoming.durationSec) : undefined
+  const coverArtist = origin === 'cover' ? (incoming.originalArtist || '').trim() : ''
+  const merged: Song = {
+    ...existing,
+    artist: existing.artist?.trim() ? existing.artist : coverArtist || (incoming.artist || '').trim(),
+    key: existing.key?.trim() ? existing.key : (incoming.key || '').trim(),
+    durationSec: existing.durationSec ?? incomingDur,
+    origin,
+    stage,
+  }
+  const tuning = existing.tuning?.trim() ? existing.tuning : (incoming.tuning || '').trim()
+  if (tuning) merged.tuning = tuning
+  const notes = existing.notes?.trim() ? existing.notes : (incoming.notes || '').trim()
+  if (notes) merged.notes = notes
+  const demo = (incoming.demoAudioUrl || '').trim() || existing.demoAudioUrl
+  if (demo) merged.demoAudioUrl = demo
+  const spotify = (incoming.spotifyUrl || '').trim() || existing.spotifyUrl
+  if (spotify) merged.spotifyUrl = spotify
+  if (existing.hasStems === undefined && incoming.hasStems !== undefined) merged.hasStems = incoming.hasStems
+  return merged
 }
 
 /** Calcula Diff Preview antes de importar canciones de Releven / JSON maestro en Bandait. */
@@ -225,7 +306,8 @@ export function diffRelevenImport(
   const byTitle = new Map<string, Song>()
   for (const s of currentSongs) {
     byId.set(s.id, s)
-    byTitle.set(s.title.trim().toLowerCase(), s)
+    const key = relevenTitleKey(s.title)
+    if (key && !byTitle.has(key)) byTitle.set(key, s)
   }
 
   const items: RelevenImportDiffItem[] = []
@@ -235,7 +317,7 @@ export function diffRelevenImport(
 
   for (const inc of incomingSongs) {
     if (!inc || !inc.title?.trim()) continue
-    const existing = byId.get(inc.id) ?? byTitle.get(inc.title.trim().toLowerCase())
+    const existing = byId.get(inc.id) ?? byTitle.get(relevenTitleKey(inc.title))
     const merged = relevenSongToBandaitSong(inc, existing, nowIso)
     const origin = merged.origin ?? 'original'
     const stage = merged.stage ?? 'idea'
@@ -327,17 +409,24 @@ export async function fetchRelevenCatalog(
   return (await res.json()) as RelevenSyncPayload
 }
 
+/**
+ * Envia el catalogo de Bandait a Releven. Antes lee el catalogo actual de Releven (GET, covers
+ * incluidos) para que cada cancion lleve el origen, la etapa, la maqueta y el Spotify que Releven ya
+ * tiene cuando Bandait no los conoce (ver `songToRelevenPayload`). El primer envio enlaza: Releven
+ * encuentra la cancion por titulo y guarda el id de Bandait en `bandait_song_id`.
+ */
 export async function pushBandaitCatalogToReleven(
   config: RelevenSyncConfig,
   songs: readonly Song[],
   options: { dryRun?: boolean; bandName?: string; fetchFn?: typeof fetch } = {},
 ): Promise<RelevenPushResponse> {
   const { dryRun = false, bandName = '', fetchFn = fetch } = options
+  const catalog = (await fetchRelevenCatalog(config, fetchFn)).songs ?? []
   const qs = dryRun ? '?dry_run=1' : ''
   const endpoint = `${normalizeBaseUrl(config.apiBaseUrl)}/api/core/tracks/bandait-sync/${qs}`
   const payload = {
     dry_run: dryRun,
-    songs: songs.map((s) => songToRelevenPayload(s, bandName)),
+    songs: songs.map((s) => songToRelevenPayload(s, bandName, findRelevenMatch(s, catalog))),
   }
   const res = await fetchFn(endpoint, {
     method: 'POST',
