@@ -217,6 +217,49 @@ export function songToRelevenPayload(song: Song, bandName = '', current?: Releve
   }
 }
 
+/** Secciones de Bandait desde el ChordPro de Releven; sin encabezados, todo va en una sola seccion. */
+function sectionsFromChordPro(chordpro: string | undefined, songId: string): SongSection[] {
+  const text = (chordpro || '').trim()
+  if (!text) return []
+  const parsed = parseChordProSong(text)
+  if (parsed.sections.length === 0) {
+    return [{ id: `${songId}-sec-1`, kind: 'verse', label: 'Letra / Acordes', bars: 8, chordpro: text }]
+  }
+  return parsed.sections.map((s, idx) => ({
+    id: `${songId}-sec-${idx + 1}`,
+    kind: s.kind,
+    label: s.label,
+    bars: Math.max(1, s.bars || 4),
+    chordpro: s.chordpro,
+  }))
+}
+
+/**
+ * Letra que llega a una cancion de Bandait que no tiene ninguna. Sin secciones, entran las que llegan.
+ * Con secciones (estructura sin letra, por ejemplo del analisis) se conserva esa estructura: cada
+ * seccion existente toma, en orden, la letra de la siguiente seccion que llega del mismo tipo, y
+ * conserva su id, su nombre y sus compases (de ellos cuelgan las cues, el prompter y el analisis).
+ * Las que llegan sin pareja van al final con un id nuevo que no choca. No se pierde ninguna.
+ */
+function fillLyrics(existing: Song, incoming: SongSection[]): SongSection[] {
+  if (existing.sections.length === 0) return incoming
+  const pending = [...incoming]
+  const filled = existing.sections.map((prev) => {
+    const i = pending.findIndex((s) => s.kind === prev.kind)
+    if (i < 0) return prev
+    const [sec] = pending.splice(i, 1)
+    return { ...prev, chordpro: sec.chordpro }
+  })
+  const used = new Set(existing.sections.map((s) => s.id))
+  const extra = pending.map((sec, idx) => {
+    let id = `${existing.id}-sec-${existing.sections.length + idx + 1}`
+    for (let n = 2; used.has(id); n += 1) id = `${existing.id}-sec-${existing.sections.length + idx + 1}-${n}`
+    used.add(id)
+    return { ...sec, id }
+  })
+  return [...filled, ...extra]
+}
+
 /**
  * Fusiona una entrada proveniente de Releven o JSON maestro hacia un `Song` de Bandait.
  *
@@ -235,36 +278,13 @@ export function relevenSongToBandaitSong(
   const origin = normalizeOrigin(incoming.origin)
   const stage = normalizeStage(incoming.stage, origin)
   const ts = parseTimeSignature(incoming.timeSignature)
-  const chordproText = (incoming.chordpro || '').trim()
-
-  let sections: SongSection[] = []
-  if (chordproText) {
-    const parsed = parseChordProSong(chordproText)
-    if (parsed.sections.length > 0) {
-      sections = parsed.sections.map((s, idx) => ({
-        id: `${incoming.id}-sec-${idx + 1}`,
-        kind: s.kind,
-        label: s.label,
-        bars: Math.max(1, s.bars || 4),
-        chordpro: s.chordpro,
-      }))
-    } else {
-      sections = [
-        {
-          id: `${incoming.id}-sec-1`,
-          kind: 'verse',
-          label: 'Letra / Acordes',
-          bars: 8,
-          chordpro: chordproText,
-        },
-      ]
-    }
-  }
+  const songId = incoming.id || `song-${Date.now()}`
+  const sections = sectionsFromChordPro(incoming.chordpro, songId)
 
   const incomingDur = typeof incoming.durationSec === 'number' && incoming.durationSec > 0 ? Math.round(incoming.durationSec) : undefined
 
   return {
-    id: incoming.id || `song-${Date.now()}`,
+    id: songId,
     title: (incoming.title || 'Sin titulo').trim(),
     artist: (incoming.originalArtist || incoming.artist || '').trim(),
     bpm: clampBpm(incoming.bpm, 120),
@@ -306,6 +326,11 @@ function mergeIntoExisting(incoming: RelevenSyncSong, existing: Song): Song {
   const spotify = (incoming.spotifyUrl || '').trim() || existing.spotifyUrl
   if (spotify) merged.spotifyUrl = spotify
   if (existing.hasStems === undefined && incoming.hasStems !== undefined) merged.hasStems = incoming.hasStems
+  // La letra es de Bandait, pero si la cancion no tiene ninguna se llena con la que llega.
+  if (!existing.sections.some((s) => s.chordpro.trim())) {
+    const lyrics = sectionsFromChordPro(incoming.chordpro, existing.id)
+    if (lyrics.length) merged.sections = fillLyrics(existing, lyrics)
+  }
   return merged
 }
 
