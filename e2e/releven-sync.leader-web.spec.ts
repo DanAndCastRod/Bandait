@@ -27,12 +27,27 @@ async function storedSongs(page: Page): Promise<Array<{ id: string; title: strin
   });
 }
 
+/** Abre SYNC RELEVEN y entra con usuario y contrasena contra el login simulado. */
 async function openSync(page: Page) {
+  const logins: unknown[] = [];
+  await page.route(`${API}/api/auth/login/`, async (route: Route) => {
+    logins.push(route.request().postDataJSON());
+    return route.fulfill({ json: { access: 'acc-e2e', refresh: 'ref-e2e', user: { username: 'daniel' } } });
+  });
   await openView(page, 'songs');
   await page.getByRole('button', { name: 'SYNC RELEVEN' }).click();
   const modal = page.getByTestId('releven-sync-modal');
   await expect(modal.getByTestId('releven-sync-order')).toContainText('ENVIAR A RELEVEN antes de traer');
   await modal.getByPlaceholder('https://api.releven.cc').fill(API);
+
+  await expect(modal.getByRole('button', { name: 'TRAER DE RELEVEN' })).toBeDisabled();
+  const login = modal.getByTestId('releven-login');
+  await login.getByLabel('USUARIO O CORREO DE RELEVEN').fill('daniel');
+  await login.getByLabel('CONTRASEÑA').fill('clave-e2e');
+  await login.getByRole('button', { name: 'ENTRAR A RELEVEN' }).click();
+  await expect(modal.getByTestId('releven-session')).toContainText('CONECTADO COMO daniel');
+  expect(logins).toEqual([{ username: 'daniel', password: 'clave-e2e' }]);
+  await expect(modal.getByRole('button', { name: 'TRAER DE RELEVEN' })).toBeEnabled();
   return modal;
 }
 
@@ -73,8 +88,10 @@ test.describe('Web Admin Hub - SYNC RELEVEN', () => {
   test('ENVIAR: lee Releven antes, manda su etapa si Bandait no la tiene y muestra el cambio campo a campo', async ({ page }) => {
     await enterDemo(page);
     const posts: Array<{ url: string; body: { songs: Array<{ title: string; origin?: string; stage?: string }> } }> = [];
+    const auths: string[] = [];
     await page.route(`${SYNC}*`, async (route: Route) => {
       const req = route.request();
+      auths.push((await req.allHeaders()).authorization ?? '');
       if (req.method() === 'GET') {
         return route.fulfill({
           json: { songs: [{ id: 'cover-x-medianoche', title: 'Medianoche en Pereira', origin: 'cover', originalArtist: 'X', stage: 'publicada' }] },
@@ -111,5 +128,17 @@ test.describe('Web Admin Hub - SYNC RELEVEN', () => {
     const sent = posts[0].body.songs.find((s) => s.title === 'Medianoche en Pereira');
     expect(sent?.origin).toBe('cover');
     expect(sent?.stage).toBe('publicada');
+    expect(auths).toEqual(['Bearer acc-e2e', 'Bearer acc-e2e']);
+
+    // SALIR revoca en Releven y vuelve a pedir usuario y contrasena
+    const logouts: unknown[] = [];
+    await page.route(`${API}/api/auth/logout/`, (route: Route) => {
+      logouts.push(route.request().postDataJSON());
+      return route.fulfill({ json: { detail: 'Sesion cerrada correctamente.' } });
+    });
+    await modal.getByTestId('releven-session').getByRole('button', { name: 'SALIR' }).click();
+    await expect(modal.getByTestId('releven-login')).toBeVisible();
+    await expect.poll(() => logouts).toEqual([{ refresh: 'ref-e2e' }]);
+    expect(await page.evaluate(() => sessionStorage.getItem('bandait.releven.session'))).toBeNull();
   });
 });

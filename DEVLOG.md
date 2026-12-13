@@ -2122,3 +2122,40 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
   2. CANCIONES, SYNC RELEVEN, ENVIAR A RELEVEN: revisar la vista previa. Las "nuevas" deben ser canciones que no existen en Releven (si una existe con otro nombre, agregar su alias en Releven y en `RELEVEN_TITLE_ALIASES`). En las "actualizadas" no debe cambiar ni origen ni etapa sin motivo. Luego CONFIRMAR ENVÍO.
   3. TRAER DE RELEVEN y APLICAR. Revisar que la cuenta dé las 77 de Releven más las que solo estaban en Bandait, que los setlists sigan apuntando a las mismas canciones y que los stems sigan donde estaban.
   4. Releven (opcional): que `extraerCamposCancion` no ponga "original"/"idea" cuando el campo no viene.
+
+### [2026-12-13] - SYNC RELEVEN: entrar con usuario y contraseña en vez de pegar un JWT, y CORS del hub en Releven
+* **Estado encontrado:**
+  - El modal pedía un "BEARER TOKEN" pegado a mano. Desde el 2026-11-18 el access de Releven dura 15 minutos y el panel lo guarda solo en memoria, así que Daniel Castaneda no tenía de dónde sacarlo.
+  - Además, `api.releven.cc` no aceptaba llamadas desde el hub. Se hizo una sola prueba de preflight con curl: `OPTIONS /api/core/tracks/bandait-sync/` y `/api/auth/login/` con `Origin: https://bandait.releven.cc` respondieron 200 sin `Access-Control-Allow-Origin`; con `Origin: https://ecosystem.releven.cc` sí lo trajeron. El sync no podía funcionar en producción aunque hubiera token. El PR #79 no lo detectó porque sus pruebas simulan Releven.
+* **Corrección:**
+  - `services/relevenSync.ts`:
+    - `loginToReleven` hace `POST /api/auth/login/` sin `use_cookie`: Releven devuelve access y refresh en el cuerpo, como al MCP. Si el identificador trae `@` se manda como `email`.
+    - `relevenRequest`: ante un 401 renueva una vez con `/api/auth/token/refresh/` (el refresh rota) y repite la llamada. Si el refresh no sirve, avisa con `onSession(null)` y pide volver a entrar. El GET y el POST de un mismo envío usan la sesión renovada.
+    - `logoutFromReleven` revoca access y refresh.
+    - Los fallos de red o de CORS dan un mensaje que nombra CORS.
+  - `RelevenSyncModal.tsx`:
+    - formulario "USUARIO O CORREO DE RELEVEN" + "CONTRASEÑA" + ENTRAR A RELEVEN; con sesión muestra "CONECTADO COMO ..." y SALIR;
+    - TRAER y ENVIAR quedan deshabilitados sin sesión;
+    - la sesión va en `sessionStorage` (`bandait.releven.session`), se borra al cerrar la pestaña, y la clave vieja `bandait.releven.authToken` se elimina al abrir. La contraseña no se guarda.
+  - Releven, PR DanAndCastRod/Releven#36: `https://bandait.releven.cc` entra en `ORIGENES_POR_DEFECTO`. La cookie del panel sigue limitada a sus orígenes. Bitácora allá: `docs/bitacora/2026-12-13_cors-hub-bandait.md`.
+* **Verificación:**
+  - Hub: `npm run lint` limpio; `npx tsc -b` limpio; `npm run verify:logic` exit 0; `npm run build` OK.
+  - `scripts/verify-releven-sync.ts`, casos 8 a 11 nuevos:
+    - cuerpo del login con usuario y con correo;
+    - error 400 y error de red;
+    - 401, refresh, reintento con el access nuevo y POST con la sesión renovada;
+    - refresh rechazado sin bucle;
+    - logout.
+  - Playwright `e2e/releven-sync.leader-web.spec.ts`: `2 passed`. Las dos pruebas entran con un login simulado; ENVIAR verifica `Authorization: Bearer` en GET y POST, y que SALIR revoca y borra la sesión. Se corrió con un config temporal en el puerto 5183 porque el 5173 lo ocupaba otro proyecto; ese config no se versiona.
+  - Releven: `npm test` 495/495.
+  - No verificado:
+    - el login real contra `api.releven.cc`, porque falta el despliegue de Releven;
+    - la apariencia del formulario: no se tomó captura.
+* **Decisiones:**
+  - Usuario y contraseña en lugar de "Entrar con Google": el login externo de Releven termina en una cookie del panel y en un redirect a `ecosystem.releven.cc`, y no sirve para otro origen.
+  - Si Daniel Castaneda entra a Releven solo con Google, tiene que crear una contraseña con la recuperación por correo de Releven.
+  - Se descartó un proxy en el Worker de Bandait: suma un salto y otro lugar por donde pasan las credenciales.
+* **Pendientes:**
+  1. Daniel Castaneda: fusionar Releven#36 y desplegar `releven-api-d1`. Antes, confirmar que en Cloudflare no exista el secreto `CORS_ALLOWED_ORIGINS`; si existe, agregarle el dominio del hub.
+  2. Fusionar el PR de Bandait. Después, repetir una vez el preflight y entrar desde el hub.
+  3. Luego seguir con la migración del 2026-12-12, desde el paso 1.

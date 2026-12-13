@@ -77,10 +77,23 @@ export interface RelevenImportDiff {
   items: RelevenImportDiffItem[]
 }
 
+/**
+ * Sesion de Releven abierta desde el hub con usuario y contrasena (`POST /api/auth/login/`).
+ * El access dura 15 minutos; el refresh rota en cada uso (`POST /api/auth/token/refresh/`).
+ */
+export interface RelevenSession {
+  access: string
+  refresh: string
+  user: string
+}
+
 export interface RelevenSyncConfig {
   apiBaseUrl: string
   bandSlug: string
-  authToken?: string
+  /** Se reemplaza en el sitio cuando el access vence y el refresh lo renueva. */
+  session?: RelevenSession | null
+  /** Avisa de la sesion renovada, o de `null` si Releven ya no la acepta. */
+  onSession?: (session: RelevenSession | null) => void
 }
 
 const VALID_ORIGINS: ReadonlySet<string> = new Set(['original', 'cover'])
@@ -383,8 +396,8 @@ function buildRelevenHeaders(config: RelevenSyncConfig): Record<string, string> 
     'Content-Type': 'application/json',
     'X-Band-Slug': config.bandSlug.trim(),
   }
-  if (config.authToken?.trim()) {
-    headers.Authorization = `Bearer ${config.authToken.trim()}`
+  if (config.session?.access) {
+    headers.Authorization = `Bearer ${config.session.access}`
   }
   return headers
 }
@@ -393,15 +406,116 @@ function normalizeBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '')
 }
 
+const NO_CONNECTION =
+  'No se pudo llegar a Releven. Revisa la conexión; si la API no acepta llamadas desde este dominio (CORS), el navegador las bloquea.'
+export const RELEVEN_SESSION_EXPIRED = 'La sesión de Releven venció. Vuelve a entrar.'
+
+async function callReleven(fetchFn: typeof fetch, url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetchFn(url, init)
+  } catch {
+    throw new Error(NO_CONNECTION)
+  }
+}
+
+function isSession(value: unknown): value is RelevenSession {
+  const v = value as Partial<RelevenSession> | null
+  return !!v && typeof v.access === 'string' && !!v.access && typeof v.refresh === 'string' && typeof v.user === 'string'
+}
+
+/** Lee una sesion guardada (JSON); devuelve null si falta o no tiene la forma esperada. */
+export function parseRelevenSession(raw: string | null | undefined): RelevenSession | null {
+  if (!raw) return null
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    return isSession(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Entra a Releven con usuario (o correo) y contrasena. Sin `use_cookie`, Releven devuelve el access
+ * y el refresh en el cuerpo, como al MCP y a los scripts.
+ */
+export async function loginToReleven(
+  apiBaseUrl: string,
+  identifier: string,
+  password: string,
+  fetchFn: typeof fetch = fetch,
+): Promise<RelevenSession> {
+  const id = identifier.trim()
+  if (!id || !password) throw new Error('Escribe tu usuario (o correo) y tu contraseña de Releven.')
+  const body = id.includes('@') ? { email: id, password } : { username: id, password }
+  const res = await callReleven(fetchFn, `${normalizeBaseUrl(apiBaseUrl)}/api/auth/login/`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  if (res.status === 400 || res.status === 401) throw new Error('Usuario o contraseña de Releven incorrectos.')
+  if (res.status === 429) throw new Error('Demasiados intentos de entrar a Releven. Espera unos minutos.')
+  if (!res.ok) throw new Error(`Releven respondio ${res.status} al entrar.`)
+  const data = (await res.json()) as { access?: string; refresh?: string; user?: { username?: string; email?: string } }
+  if (!data.access || !data.refresh) throw new Error('Releven no devolvió los tokens de la sesión.')
+  return { access: data.access, refresh: data.refresh, user: data.user?.username || data.user?.email || id }
+}
+
+/** Renueva la sesion con el refresh (que Releven rota). Devuelve null si ya no sirve. */
+export async function refreshRelevenSession(
+  apiBaseUrl: string,
+  session: RelevenSession,
+  fetchFn: typeof fetch = fetch,
+): Promise<RelevenSession | null> {
+  const res = await callReleven(fetchFn, `${normalizeBaseUrl(apiBaseUrl)}/api/auth/token/refresh/`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ refresh: session.refresh }),
+  })
+  if (!res.ok) return null
+  const data = (await res.json()) as { access?: string; refresh?: string }
+  if (!data.access) return null
+  return { access: data.access, refresh: data.refresh || session.refresh, user: session.user }
+}
+
+/** Cierra la sesion en Releven (revoca access y refresh). Los errores se ignoran: igual se olvida en el hub. */
+export async function logoutFromReleven(
+  apiBaseUrl: string,
+  session: RelevenSession,
+  fetchFn: typeof fetch = fetch,
+): Promise<void> {
+  try {
+    await fetchFn(`${normalizeBaseUrl(apiBaseUrl)}/api/auth/logout/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.access}` },
+      body: JSON.stringify({ refresh: session.refresh }),
+    })
+  } catch {
+    // Sin red no hay nada que cerrar del lado de Releven; el refresh vence solo.
+  }
+}
+
+/** Llama a la API con la sesion; ante un 401 la renueva una vez y repite la llamada. */
+async function relevenRequest(
+  config: RelevenSyncConfig,
+  url: string,
+  init: RequestInit,
+  fetchFn: typeof fetch,
+): Promise<Response> {
+  const res = await callReleven(fetchFn, url, { ...init, headers: buildRelevenHeaders(config) })
+  if (res.status !== 401 || !config.session) return res
+  const renewed = await refreshRelevenSession(config.apiBaseUrl, config.session, fetchFn)
+  config.session = renewed
+  config.onSession?.(renewed)
+  if (!renewed) throw new Error(RELEVEN_SESSION_EXPIRED)
+  return callReleven(fetchFn, url, { ...init, headers: buildRelevenHeaders(config) })
+}
+
 export async function fetchRelevenCatalog(
   config: RelevenSyncConfig,
   fetchFn: typeof fetch = fetch,
 ): Promise<RelevenSyncPayload> {
   const endpoint = `${normalizeBaseUrl(config.apiBaseUrl)}/api/core/tracks/bandait-sync/`
-  const res = await fetchFn(endpoint, {
-    method: 'GET',
-    headers: buildRelevenHeaders(config),
-  })
+  const res = await relevenRequest(config, endpoint, { method: 'GET' }, fetchFn)
   if (!res.ok) {
     const body = await res.text().catch(() => '')
     throw new Error(`Releven respondio ${res.status}: ${body.slice(0, 180) || res.statusText}`)
@@ -428,11 +542,7 @@ export async function pushBandaitCatalogToReleven(
     dry_run: dryRun,
     songs: songs.map((s) => songToRelevenPayload(s, bandName, findRelevenMatch(s, catalog))),
   }
-  const res = await fetchFn(endpoint, {
-    method: 'POST',
-    headers: buildRelevenHeaders(config),
-    body: JSON.stringify(payload),
-  })
+  const res = await relevenRequest(config, endpoint, { method: 'POST', body: JSON.stringify(payload) }, fetchFn)
   if (!res.ok) {
     const body = await res.text().catch(() => '')
     throw new Error(`Releven respondio ${res.status}: ${body.slice(0, 180) || res.statusText}`)

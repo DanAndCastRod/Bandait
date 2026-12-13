@@ -1,8 +1,14 @@
 import assert from 'node:assert/strict'
 import {
   diffRelevenImport,
+  fetchRelevenCatalog,
   findRelevenMatch,
+  loginToReleven,
+  logoutFromReleven,
+  parseRelevenSession,
   pushBandaitCatalogToReleven,
+  RELEVEN_SESSION_EXPIRED,
+  type RelevenSession,
   relevenSongToBandaitSong,
   relevenTitleKey,
   sectionsToChordPro,
@@ -200,5 +206,88 @@ assert.deepEqual(
 const sent = (calls[1].body as { songs: RelevenSyncSong[] }).songs[0]
 assert.equal(sent.origin, 'cover')
 assert.equal(sent.stage, 'publicada')
+
+// 8. Login: usuario o correo, tokens del cuerpo, errores en espanol
+type Call = { method: string; url: string; auth: string; body?: Record<string, unknown> }
+function recorder(handler: (c: Call) => Response): { calls: Call[]; fetchFn: typeof fetch } {
+  const log: Call[] = []
+  const fetchFn = (async (url: string, init?: RequestInit) => {
+    const headers = (init?.headers ?? {}) as Record<string, string>
+    const c: Call = {
+      method: init?.method ?? 'GET',
+      url,
+      auth: headers.Authorization ?? '',
+      body: init?.body ? JSON.parse(String(init.body)) : undefined,
+    }
+    log.push(c)
+    return handler(c)
+  }) as typeof fetch
+  return { calls: log, fetchFn }
+}
+const jsonRes = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } })
+
+const loginOk = recorder(() => jsonRes({ access: 'a1', refresh: 'r1', user: { username: 'daniel', email: 'd@x.test' } }))
+const opened = await loginToReleven('https://api.test/', ' daniel ', 'clave', loginOk.fetchFn)
+assert.deepEqual(opened, { access: 'a1', refresh: 'r1', user: 'daniel' })
+assert.equal(loginOk.calls[0].url, 'https://api.test/api/auth/login/')
+assert.deepEqual(loginOk.calls[0].body, { username: 'daniel', password: 'clave' }, 'sin use_cookie: el refresh llega en el cuerpo')
+await loginToReleven('https://api.test', 'd@x.test', 'clave', loginOk.fetchFn)
+assert.deepEqual(loginOk.calls[1].body, { email: 'd@x.test', password: 'clave' })
+const loginBad = recorder(() => jsonRes({ non_field_errors: ['Unable to log in with provided credentials.'] }, 400))
+await assert.rejects(loginToReleven('https://api.test', 'daniel', 'mala', loginBad.fetchFn), /incorrectos/)
+const sinRed = (async () => {
+  throw new TypeError('Failed to fetch')
+}) as typeof fetch
+await assert.rejects(loginToReleven('https://api.test', 'daniel', 'clave', sinRed), /CORS/)
+assert.equal(parseRelevenSession(JSON.stringify(opened))?.access, 'a1')
+assert.equal(parseRelevenSession('{"access":""}'), null)
+assert.equal(parseRelevenSession('no-json'), null)
+
+// 9. Access vencido: un 401 renueva con el refresh, repite, y el POST usa la sesion renovada
+const renewedSessions: Array<RelevenSession | null> = []
+const expiring = recorder((c) => {
+  if (c.url.endsWith('/api/auth/token/refresh/')) return jsonRes({ access: 'a2', refresh: 'r2' })
+  if (c.auth === 'Bearer a1') return jsonRes({ detail: 'Given token not valid for any token type', code: 'token_not_valid' }, 401)
+  return c.method === 'GET'
+    ? jsonRes({ songs: [relevenAlive] })
+    : jsonRes({ dry_run: true, summary: { added: 0, updated: 1, unchanged: 0, skipped: 0 }, items: [] })
+})
+await pushBandaitCatalogToReleven(
+  { apiBaseUrl: 'https://api.test', bandSlug: 'sic', session: opened, onSession: (s) => renewedSessions.push(s) },
+  [sinCatalogo],
+  { dryRun: true, fetchFn: expiring.fetchFn },
+)
+assert.deepEqual(
+  expiring.calls.map((c) => `${c.method} ${c.url.replace('https://api.test', '')} ${c.auth}`),
+  [
+    'GET /api/core/tracks/bandait-sync/ Bearer a1',
+    'POST /api/auth/token/refresh/ ',
+    'GET /api/core/tracks/bandait-sync/ Bearer a2',
+    'POST /api/core/tracks/bandait-sync/?dry_run=1 Bearer a2',
+  ],
+)
+assert.deepEqual(expiring.calls[1].body, { refresh: 'r1' })
+assert.deepEqual(renewedSessions, [{ access: 'a2', refresh: 'r2', user: 'daniel' }], 'el refresh rotado se guarda')
+
+// 10. Refresh rechazado: la sesion se olvida y el error pide volver a entrar
+const dead = recorder((c) =>
+  c.url.endsWith('/api/auth/token/refresh/') ? jsonRes({ code: 'token_not_valid' }, 401) : jsonRes({ code: 'token_not_valid' }, 401),
+)
+const lost: Array<RelevenSession | null> = []
+await assert.rejects(
+  fetchRelevenCatalog({ apiBaseUrl: 'https://api.test', bandSlug: 'sic', session: opened, onSession: (s) => lost.push(s) }, dead.fetchFn),
+  (err: Error) => err.message === RELEVEN_SESSION_EXPIRED,
+)
+assert.deepEqual(lost, [null])
+assert.equal(dead.calls.length, 2, 'no reintenta en bucle')
+
+// 11. Salir revoca access y refresh; sin red no falla
+const bye = recorder(() => jsonRes({ detail: 'Sesion cerrada correctamente.' }))
+await logoutFromReleven('https://api.test', opened, bye.fetchFn)
+assert.equal(bye.calls[0].url, 'https://api.test/api/auth/logout/')
+assert.equal(bye.calls[0].auth, 'Bearer a1')
+assert.deepEqual(bye.calls[0].body, { refresh: 'r1' })
+await logoutFromReleven('https://api.test', opened, sinRed)
 
 console.log('verify-releven-sync: OK')
