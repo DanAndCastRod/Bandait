@@ -1,14 +1,19 @@
 import React, { useRef, useState } from 'react'
-import { ArrowDownToLine, ArrowUpFromLine, Check, FileJson, RefreshCw } from 'lucide-react'
+import { ArrowDownToLine, ArrowUpFromLine, Check, FileJson, LogIn, LogOut, RefreshCw } from 'lucide-react'
 import { HubModal } from './HubModal'
 import { cardStyle, colors, ghostButton, inputStyle, mono, primaryButton } from './hubStyles'
 import type { Song } from '../types/hub'
 import {
   diffRelevenImport,
   fetchRelevenCatalog,
+  loginToReleven,
+  logoutFromReleven,
+  parseRelevenSession,
   pushBandaitCatalogToReleven,
   type RelevenImportDiff,
   type RelevenPushResponse,
+  type RelevenSession,
+  type RelevenSyncConfig,
   type RelevenSyncPayload,
 } from '../services/relevenSync'
 
@@ -21,13 +26,34 @@ interface Props {
 
 const STORAGE_URL_KEY = 'bandait.releven.apiBaseUrl'
 const STORAGE_SLUG_KEY = 'bandait.releven.bandSlug'
-const SESSION_TOKEN_KEY = 'bandait.releven.authToken'
+// La sesion vive en sessionStorage: se borra al cerrar la pestana. El access dura 15 minutos y el
+// refresh rota en cada renovacion. La clave vieja del JWT pegado a mano se borra al abrir.
+const SESSION_KEY = 'bandait.releven.session'
+const LEGACY_TOKEN_KEY = 'bandait.releven.authToken'
 
 function readStorage(store: Storage, key: string, fallback: string): string {
   try {
     return store.getItem(key) || fallback
   } catch {
     return fallback
+  }
+}
+
+function loadSession(): RelevenSession | null {
+  try {
+    sessionStorage.removeItem(LEGACY_TOKEN_KEY)
+    return parseRelevenSession(sessionStorage.getItem(SESSION_KEY))
+  } catch {
+    return null
+  }
+}
+
+function storeSession(session: RelevenSession | null): void {
+  try {
+    if (session) sessionStorage.setItem(SESSION_KEY, JSON.stringify(session))
+    else sessionStorage.removeItem(SESSION_KEY)
+  } catch {
+    // Modo privado o cuota llena: la sesion sigue en memoria mientras el modal este abierto.
   }
 }
 
@@ -41,7 +67,9 @@ function shortValue(value: unknown): string {
 export const RelevenSyncModal: React.FC<Props> = ({ bandName, songs, onSaveSongs, onClose }) => {
   const [apiBaseUrl, setApiBaseUrl] = useState(() => readStorage(localStorage, STORAGE_URL_KEY, 'https://api.releven.cc'))
   const [bandSlug, setBandSlug] = useState(() => readStorage(localStorage, STORAGE_SLUG_KEY, 'sic'))
-  const [authToken, setAuthToken] = useState(() => readStorage(sessionStorage, SESSION_TOKEN_KEY, ''))
+  const [session, setSession] = useState<RelevenSession | null>(loadSession)
+  const [identifier, setIdentifier] = useState('')
+  const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [statusMsg, setStatusMsg] = useState<string | null>(null)
@@ -53,10 +81,42 @@ export const RelevenSyncModal: React.FC<Props> = ({ bandName, songs, onSaveSongs
     try {
       localStorage.setItem(STORAGE_URL_KEY, apiBaseUrl.trim())
       localStorage.setItem(STORAGE_SLUG_KEY, bandSlug.trim())
-      sessionStorage.setItem(SESSION_TOKEN_KEY, authToken.trim())
     } catch {
       // Ignore storage quota / private mode errors
     }
+  }
+
+  const updateSession = (next: RelevenSession | null) => {
+    setSession(next)
+    storeSession(next)
+  }
+
+  /** Config de una operacion: si el access vence a mitad de camino, la sesion renovada se guarda. */
+  const syncConfig = (): RelevenSyncConfig => ({ apiBaseUrl, bandSlug, session, onSession: updateSession })
+
+  const handleLogin = async (e: React.FormEvent) => {
+    e.preventDefault()
+    persistConfig()
+    setBusy(true)
+    setError(null)
+    setStatusMsg(null)
+    try {
+      const opened = await loginToReleven(apiBaseUrl, identifier, password)
+      updateSession(opened)
+      setPassword('')
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'No se pudo entrar a Releven.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleLogout = async () => {
+    const closing = session
+    updateSession(null)
+    setImportPreview(null)
+    setPushPreview(null)
+    if (closing) await logoutFromReleven(apiBaseUrl, closing)
   }
 
   const handlePullPreview = async () => {
@@ -66,7 +126,7 @@ export const RelevenSyncModal: React.FC<Props> = ({ bandName, songs, onSaveSongs
     setStatusMsg(null)
     setPushPreview(null)
     try {
-      const data = await fetchRelevenCatalog({ apiBaseUrl, bandSlug, authToken })
+      const data = await fetchRelevenCatalog(syncConfig())
       const diff = diffRelevenImport(songs, data.songs ?? [])
       setImportPreview(diff)
     } catch (err) {
@@ -111,7 +171,7 @@ export const RelevenSyncModal: React.FC<Props> = ({ bandName, songs, onSaveSongs
     setStatusMsg(null)
     setImportPreview(null)
     try {
-      const preview = await pushBandaitCatalogToReleven({ apiBaseUrl, bandSlug, authToken }, songs, {
+      const preview = await pushBandaitCatalogToReleven(syncConfig(), songs, {
         dryRun: true,
         bandName,
       })
@@ -128,7 +188,7 @@ export const RelevenSyncModal: React.FC<Props> = ({ bandName, songs, onSaveSongs
     setBusy(true)
     setError(null)
     try {
-      const result = await pushBandaitCatalogToReleven({ apiBaseUrl, bandSlug, authToken }, songs, {
+      const result = await pushBandaitCatalogToReleven(syncConfig(), songs, {
         dryRun: false,
         bandName,
       })
@@ -167,22 +227,59 @@ export const RelevenSyncModal: React.FC<Props> = ({ bandName, songs, onSaveSongs
           </label>
         </div>
 
-        <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px', color: colors.muted, fontFamily: mono }}>
-          BEARER TOKEN (solo sesión actual)
-          <input
-            type="password"
-            value={authToken}
-            onChange={(e) => setAuthToken(e.target.value)}
-            placeholder="JWT de Releven (requerido para API remota)"
-            style={inputStyle}
-          />
-        </label>
+        {session ? (
+          <div
+            data-testid="releven-session"
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', fontFamily: mono, fontSize: '12px' }}
+          >
+            <span>
+              <span style={{ color: colors.muted }}>CONECTADO COMO </span>
+              {session.user}
+            </span>
+            <button type="button" disabled={busy} onClick={handleLogout} style={ghostButton}>
+              <LogOut size={14} /> SALIR
+            </button>
+          </div>
+        ) : (
+          <form data-testid="releven-login" onSubmit={handleLogin} style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px', color: colors.muted, fontFamily: mono }}>
+                USUARIO O CORREO DE RELEVEN
+                <input
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  autoComplete="username"
+                  style={inputStyle}
+                />
+              </label>
+              <label style={{ display: 'flex', flexDirection: 'column', gap: '4px', fontSize: '11px', color: colors.muted, fontFamily: mono }}>
+                CONTRASEÑA
+                <input
+                  type="password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  autoComplete="current-password"
+                  style={inputStyle}
+                />
+              </label>
+            </div>
+            <p style={{ margin: 0, color: colors.muted, fontSize: '12px', lineHeight: 1.45 }}>
+              La sesión dura hasta cerrar esta pestaña y se renueva sola. Si entras a Releven con Google, crea primero una contraseña con
+              "Olvidé mi contraseña" en ecosystem.releven.cc.
+            </p>
+            <div>
+              <button type="submit" disabled={busy} style={primaryButton()}>
+                <LogIn size={14} /> ENTRAR A RELEVEN
+              </button>
+            </div>
+          </form>
+        )}
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-          <button type="button" disabled={busy} onClick={handlePullPreview} style={primaryButton()}>
+          <button type="button" disabled={busy || !session} onClick={handlePullPreview} style={primaryButton()}>
             <ArrowDownToLine size={14} /> TRAER DE RELEVEN
           </button>
-          <button type="button" disabled={busy || songs.length === 0} onClick={handlePushDryRun} style={ghostButton}>
+          <button type="button" disabled={busy || !session || songs.length === 0} onClick={handlePushDryRun} style={ghostButton}>
             <ArrowUpFromLine size={14} /> ENVIAR A RELEVEN ({songs.length})
           </button>
           <button type="button" disabled={busy} onClick={() => fileRef.current?.click()} style={ghostButton}>
