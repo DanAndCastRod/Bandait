@@ -2159,3 +2159,41 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
   1. Daniel Castaneda: fusionar Releven#36 y desplegar `releven-api-d1`. Antes, confirmar que en Cloudflare no exista el secreto `CORS_ALLOWED_ORIGINS`; si existe, agregarle el dominio del hub.
   2. Fusionar el PR de Bandait. Después, repetir una vez el preflight y entrar desde el hub.
   3. Luego seguir con la migración del 2026-12-12, desde el paso 1.
+* **Cierre (2026-12-13, mismo día):** Daniel Castaneda fusionó Bandait#80 y Releven#36.
+  - `wrangler secret list` (vía ClipVault) no mostró `CORS_ALLOWED_ORIGINS`.
+  - `wrangler deploy` de `releven-api-d1` dio la versión `97a97231-23d2-4a1c-8642-90ce4daebc32`.
+  - Se repitió una vez el preflight con `Origin: https://bandait.releven.cc`; ahora responde `Access-Control-Allow-Origin: https://bandait.releven.cc`.
+
+### [2026-12-13] - Letras de [SIC] desde Google Drive: importar llena la letra de las canciones que no tienen
+* **Estado encontrado:**
+  - Daniel Castaneda pidió cargar en Bandait, y después enviar a Releven, las letras de la carpeta de Drive `[SIC] letras` (cuenta de la banda). Se leyeron con el MCP remoto de Google Drive (`drivemcp.googleapis.com`, solo lectura): 27 documentos, de los cuales 5 están vacíos (Another song, Mijmain, Wherever we go, Out of control, Show me what to do) y 22 tienen letra.
+  - De esas 22, 20 corresponden a canciones del catálogo y 2 no están en él (Where is my love, Desnudos al aire).
+  - Con el PR #79, importar desde Releven o desde un JSON maestro nunca tocaba las secciones de una canción que ya existe, porque lo musical es de Bandait. Así no había forma de cargar letras en canciones ya creadas.
+* **Corrección (`services/relevenSync.ts`):**
+  - `mergeIntoExisting`: si la canción no tiene letra en ninguna sección, toma la del ChordPro que llega.
+  - `fillLyrics`:
+    - sin secciones, entran las que llegan;
+    - con estructura sin letra (por ejemplo, del análisis), cada sección existente toma en orden la letra de la siguiente sección que llega del mismo tipo y conserva su id, nombre y compases;
+    - las que sobran van al final con un id que no choca.
+  - Si la canción ya tiene letra, la que llega no entra.
+  - De paso, una canción nueva sin `id` ya no arma ids de sección `undefined-sec-N`: usa el mismo id que recibe la canción.
+* **Datos (fuera del repo, la letra no se versiona):** `Documents/Bandait/letras-sic/` en el PC de Daniel Castaneda:
+  - el texto limpio de Drive;
+  - `sic-letras-json-maestro.json`, con 22 canciones y las 2 nuevas con id `sic-where-is-my-love` y `sic-desnudos-al-aire`;
+  - `sic-letras-secciones.md`, con las secciones propuestas.
+
+  Las secciones se dedujeron porque los documentos no traen nombres de sección: el bloque que se repite es Coro; dos bloques repetidos seguidos son Pre coro + Coro; `[Solo]` es una sección Solo; lo demás son Estrofas. El script de conversión quedó en el scratchpad de la sesión y no se versiona.
+* **Verificación:**
+  - `scripts/verify-releven-sync.ts`, caso 12 nuevo:
+    - canción sin secciones;
+    - canción con estructura sin letra (ids, nombres, compases y orden conservados, la sección que sobra al final);
+    - canción con letra propia que no cambia;
+    - el diff marca `chordpro`.
+  - `npm run lint`, `npx tsc -b`, `npm run verify:logic` (exit 0) y `npm run build`: OK.
+  - El JSON maestro pasó por `diffRelevenImport` real contra un catálogo con los 20 títulos de Releven y sin letras: 2 nuevas y 20 actualizadas, todas con su id original.
+  - No verificado: la importación en el hub real de Daniel Castaneda. No se sabe si alguna de esas canciones ya tenía letra en Bandait; si la tiene, no se toca.
+* **Pendientes (Daniel Castaneda):**
+  1. Fusionar el PR.
+  2. En el hub: CANCIONES, SYNC RELEVEN, IMPORTAR JSON MAESTRO con `Documents/Bandait/letras-sic/sic-letras-json-maestro.json`; revisar la vista previa y aplicar.
+  3. Revisar en el editor las secciones deducidas (sobre todo Desnudos al aire, Kaveh y Sabes Bien!, donde se propuso Pre coro).
+  4. ENVIAR A RELEVEN y confirmar.

@@ -290,4 +290,34 @@ assert.equal(bye.calls[0].auth, 'Bearer a1')
 assert.deepEqual(bye.calls[0].body, { refresh: 'r1' })
 await logoutFromReleven('https://api.test', opened, sinRed)
 
+// 12. La letra llena una cancion existente que no tiene ninguna, sin cambiarle id ni estructura
+const LYRICS = '{start_of_verse: Estrofa 1}\nLinea uno\n{end_of_verse}\n{start_of_chorus: Coro}\nLinea coro\n{end_of_chorus}\n{start_of_verse: Estrofa 2}\nLinea dos\n{end_of_verse}'
+const bare: Song = { ...maquetaSong, id: 'b-humo', title: 'Humo', sections: [] }
+const filledBare = relevenSongToBandaitSong({ id: 'sic-humo', title: 'Humo', chordpro: LYRICS }, bare, NOW)
+assert.equal(filledBare.id, 'b-humo')
+assert.deepEqual(filledBare.sections.map((s) => `${s.kind}:${s.chordpro}`), ['verse:Linea uno', 'chorus:Linea coro', 'verse:Linea dos'])
+assert.ok(filledBare.sections.every((s) => s.id.startsWith('b-humo-sec-')))
+
+// Estructura sin letra (p. ej. del analisis): conserva ids, nombres, compases y orden; lo que sobra va al final
+const structured: Song = {
+  ...bare,
+  sections: [
+    { id: 'a1', kind: 'intro', label: 'Intro', bars: 4, chordpro: '' },
+    { id: 'a2', kind: 'verse', label: 'Verso A', bars: 16, chordpro: '' },
+    { id: 'a3', kind: 'chorus', label: 'Coro A', bars: 8, chordpro: '' },
+  ],
+}
+const filledStructured = relevenSongToBandaitSong({ id: 'sic-humo', title: 'Humo', chordpro: LYRICS }, structured, NOW)
+assert.deepEqual(
+  filledStructured.sections.map((s) => `${s.id}:${s.label}:${s.bars}:${s.chordpro}`),
+  ['a1:Intro:4:', 'a2:Verso A:16:Linea uno', 'a3:Coro A:8:Linea coro', 'b-humo-sec-4:Estrofa 2:8:Linea dos'],
+)
+// Con letra propia, la de Releven no entra
+const withLyrics = relevenSongToBandaitSong({ id: 'sic-humo', title: 'Humo', chordpro: LYRICS }, maquetaSong, NOW)
+assert.deepEqual(withLyrics.sections, maquetaSong.sections)
+// El diff lo marca como actualizada por chordpro
+const lyricDiff = diffRelevenImport([bare], [{ id: 'sic-humo', title: 'Humo', chordpro: LYRICS }], NOW)
+assert.equal(lyricDiff.updated, 1)
+assert.ok(lyricDiff.items[0].changedFields.includes('chordpro'))
+
 console.log('verify-releven-sync: OK')
