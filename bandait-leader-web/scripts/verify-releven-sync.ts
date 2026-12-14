@@ -320,4 +320,12 @@ const lyricDiff = diffRelevenImport([bare], [{ id: 'sic-humo', title: 'Humo', ch
 assert.equal(lyricDiff.updated, 1)
 assert.ok(lyricDiff.items[0].changedFields.includes('chordpro'))
 
+// 13. Las notas que llegan cuentan como cambio si la cancion no tenia; si ya tenia, se conservan
+const notesDiff = diffRelevenImport([bare], [{ id: 'sic-humo', title: 'Humo', notes: 'Ensayos desde 2018' }], NOW)
+assert.equal(notesDiff.updated, 1)
+assert.deepEqual(notesDiff.items[0].changedFields, ['notes'])
+assert.equal(notesDiff.items[0].mergedSong.notes, 'Ensayos desde 2018')
+const keepNotes = diffRelevenImport([{ ...bare, notes: 'Propias' }], [{ id: 'sic-humo', title: 'Humo', notes: 'Otras' }], NOW)
+assert.equal(keepNotes.updated, 0)
+
 console.log('verify-releven-sync: OK')

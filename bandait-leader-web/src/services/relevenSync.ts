@@ -383,6 +383,7 @@ export function diffRelevenImport(
     if ((existing.origin ?? 'original') !== origin) changedFields.push('origin')
     if ((existing.stage ?? 'idea') !== stage) changedFields.push('stage')
     if ((existing.tuning ?? '') !== (merged.tuning ?? '')) changedFields.push('tuning')
+    if ((existing.notes ?? '') !== (merged.notes ?? '')) changedFields.push('notes')
     if ((existing.demoAudioUrl ?? '') !== (merged.demoAudioUrl ?? '')) changedFields.push('demoAudioUrl')
     if ((existing.spotifyUrl ?? '') !== (merged.spotifyUrl ?? '')) changedFields.push('spotifyUrl')
     if (Boolean(existing.hasStems) !== Boolean(merged.hasStems)) changedFields.push('hasStems')

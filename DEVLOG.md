@@ -2197,3 +2197,34 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
   2. En el hub: CANCIONES, SYNC RELEVEN, IMPORTAR JSON MAESTRO con `Documents/Bandait/letras-sic/sic-letras-json-maestro.json`; revisar la vista previa y aplicar.
   3. Revisar en el editor las secciones deducidas (sobre todo Desnudos al aire, Kaveh y Sabes Bien!, donde se propuso Pre coro).
   4. ENVIAR A RELEVEN y confirmar.
+* **Cierre (2026-12-13):** Daniel Castaneda fusionó el PR #81 e hizo los 4 pasos. En Releven, las 20 canciones quedaron con letra y se crearon Where is my love (id 86) y Desnudos al aire (id 87), comprobado con `list_songs` del MCP de Releven.
+
+### [2026-12-13] - Catálogo de [SIC] desde el Drive: las notas que llegan al importar ya cuentan como cambio
+* **Agente:** Claude Code (Opus 5.5).
+* **Alcance:** poblar el catálogo con lo que hay en las carpetas de [SIC] en Google Drive, y un arreglo en la importación del hub.
+* **Estado encontrado:**
+  - Inventario de solo lectura del Drive (fuera del repo, en `Documents/Bandait/drive-sic/inventario.md` e `inventario.json`): 1.968 elementos y 16,9 GB.
+  - Partituras de Guitar Pro del EP:
+    - Al revés: 4/4, tempo 90;
+    - El juego: 4/4, tempo 130;
+    - Nuevo Corazón: 4/4, tempo 123.
+  - En Releven esas tres canciones tienen BPM 120, tono Am y 210 s, valores de relleno. Las pistas de Waves sí traen la duración real: 267, 253 y 296 s.
+  - `diffRelevenImport` (`src/services/relevenSync.ts`) no comparaba `notes`. Una canción que solo recibía notas salía como "sin cambios" y la nota no se aplicaba. Se vio al pasar el JSON del catálogo por el diff real: 9 actualizadas y 7 sin cambios, aunque las 16 traían notas.
+* **Corrección:** `notes` entra en `changedFields`. Lo demás no cambia: las notas solo llenan una canción que no tiene.
+* **Verificación:**
+  - `scripts/verify-releven-sync.ts`, caso 13: una nota nueva cuenta como cambio; una nota propia se conserva.
+  - `npm run lint`, `npx tsc -b`, `npm run verify:logic` (exit 0), `npm run build` y `npm run build:landing`: OK.
+* **Datos (fuera del repo):** `Documents/Bandait/drive-sic/sic-catalogo-json-maestro.json`, con 16 canciones:
+  - créditos de las partituras;
+  - disco y fecha de los masters;
+  - primeras fechas de ensayo, tomadas del nombre de los archivos;
+  - enlace de Spotify del álbum en las 9 canciones publicadas.
+
+  No lleva BPM, tono ni duración porque el hub conserva los de Bandait.
+* **Limitaciones encontradas:**
+  - La herramienta de descarga del MCP de Google Drive pide una confirmación que Claude Code no muestra (`requires user confirmation, which this client does not support`). Sin descarga no se pudieron medir los audios ni leer los `.gp5`.
+  - Las partituras en PDF solo dejan leer títulos, créditos, tempo y algunos nombres de sección; los acordes no salen como texto.
+* **Pendientes (Daniel Castaneda):**
+  1. Fusionar el PR.
+  2. IMPORTAR JSON MAESTRO con `sic-catalogo-json-maestro.json` y ENVIAR A RELEVEN.
+  3. Corregir a mano en el editor el BPM y la duración de Al revés, El juego y Nuevo Corazón.
