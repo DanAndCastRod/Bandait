@@ -2,7 +2,7 @@
 
 **Objetivo Crítico:** Lograr que múltiples dispositivos tengan un consenso de tiempo absoluto con una precisión de < 5ms, independientemente de la latencia de la red.
 
-## 🧠 Conceptos Teóricos
+## Conceptos Teóricos
 En esta fase no nos importa el audio, solo el **Tiempo**. Implementaremos una variante del algoritmo NTP (Network Time Protocol) sobre WebSockets.
 
 ### Fórmula de Sincronización
@@ -22,7 +22,7 @@ RelojCorregido = HoraLocal + Offset
 
 ---
 
-## 📅 Desglose de Sprints
+## Desglose de Sprints
 
 ### Sprint 1: Infraestructura de Red P2P
 **Objetivo:** Establecer comunicación bidireccional fiable/rápida entre dispositivos en la misma LAN.
@@ -58,7 +58,7 @@ RelojCorregido = HoraLocal + Offset
     - [x] Pantalla técnica que muestre: "Offset: -12ms", "RTT: 4ms", "Jitter: 1ms".
     - [x] Botón "Flash Test": El líder envía comando "Flash en T+2000ms". Todos los dispositivos deben flashear la pantalla visualmente al unísono para validar a ojo.
 
-## 🧪 Criterios de Aceptación
+## Criterios de Aceptación
 1.  La conexión persiste aunque el servidor (app líder) vaya a background y vuelva (en Android puede requerir Foreground Service, evaluar).
 2.  El cálculo del offset es consistente (variación < 2ms) tras 10 pings.
 3.  Prueba visual de flash sincronizado satisfactoria.

@@ -4,7 +4,7 @@
 
 ---
 
-## 📅 Desglose de Sprints
+## Desglose de Sprints
 
 ### Sprint 9: Stage UI (Dark & Big)
 **Objetivo:** Legibilidad máxima y protección de pantallas OLED.
@@ -37,7 +37,7 @@
 - [x] **Notificaciones Toast Gigantes:**
     - Mensajes del líder: "Siguiente: Balada", "Saltar al Coro". Texto que ocupa toda la pantalla por 2 segundos.
 
-## 🧪 Criterios de Aceptación
+## Criterios de Aceptación
 1.  Pantalla no se apaga tras 30 mins sin tocarla.
 2.  El metrónomo visual es distinguible con visión periférica (mirando al instrumento, no al cel).
 3.  Modo Pánico funciona instantáneamente (< 100ms percepción).

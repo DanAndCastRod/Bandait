@@ -1,43 +1,40 @@
 # CONTEXT.md - Bandait
 
-## 🎯 Visión del Proyecto
-**Bandait** es un sistema multiplataforma de sincronización en tiempo real para músicos en vivo. Su propósito es eliminar el caos en el escenario manteniendo a toda la banda alineada (literal y figurativamente) mediante tecnología de ultra-baja latencia.
+## Vision del Proyecto
+**Bandait** es un sistema multiplataforma de sincronizacion en tiempo real para musicos en vivo, desarrollado dentro del **Colectivo Releven** (`https://releven.cc`) sobre infraestructura **URiT** (`https://urit.services`). Su proposito es eliminar el caos en el escenario manteniendo a toda la banda alineada mediante tecnologia de ultra-baja latencia.
 
-**Problema:** Enviar audio por Wi-Fi causa latencia variable (jitter), haciendo imposible un metrónomo compartido preciso.
-**Solución:** "Sincronización de Relojes, no de Audio". Los dispositivos acuerdan qué hora es (NTP) y ejecutan comandos en el futuro ("Tocar beat en T=1000500").
-
----
-
-## 🏗️ Arquitectura Técnica
-
-### Topología
-- **Líder (Server):** PC, Tablet o Teléfono principal. Orquesta la sesión, tiene la base de datos de canciones y estado global.
-- **Seguidores (Clients):** Teléfonos de los músicos. Reciben comandos de tiempo y contenido (letras, acordes) y generan su propio audio localmente.
-
-### Stack Tecnológico
-- **Framework Principal:** [Flutter](https://flutter.dev) (iOS, Android, Windows, macOS, Web).
-- **Comunicación:** WebSockets (Socket.io) sobre TCP/UDP transportando payloads JSON ligeros.
-- **Protocolo de Sincronización:** Implementación custom de NTP (Network Time Protocol) para calcular offset y latencia de ida y vuelta (RTT).
-- **Audio:** Generación nativa (Platform Channels / FFI) o librerías de bajo nivel (`flutter_soloud`) para asegurar timing preciso.
-- **Descubrimiento:** mDNS (Bonjour/Zeroconf) y escaneo de QR.
+**Problema:** Enviar audio por Wi-Fi causa latencia variable (jitter), haciendo imposible un metronomo compartido preciso.
+**Solucion:** "Sincronizacion de Relojes, no de Audio." Los dispositivos acuerdan el tiempo de referencia (reloj monotónico / NTP) y ejecutan comandos en tiempo absoluto ("Tocar beat en T=1000500").
 
 ---
 
-## 📂 Estructura de Datos Clave (JSON)
+## Arquitectura Tecnica
 
-### Estado de Sesión (State Object)
+### Topologia Actual (Bandait 3.0)
+- **Estacion Central Lider (`bandait-leader`):** Aplicacion Python PySide6 con ruteo de hardware ASIO (salidas 1-2 a PA/FOH, salida 3 cableada para baterista), servidor Socket.IO en la LAN y codigos QR para conexion sin internet.
+- **Seguidores y Control Remoto (`bandait-follower`):** PWA React + TypeScript + Vite con reloj Flywheel autonomo en Web Audio API, teleprompter ChordPro, mando concurrente del Director Musical y selector Grafito / Modo Tarima OLED (`#000000`).
+- **Web Admin Hub (`bandait-leader-web`):** Plataforma React + TypeScript con Estudio DAW multipista, librerias ChordPro, setlists con transiciones, sincronizacion Supabase (Google OAuth + RLS) y separacion/analisis de stems en Cloudflare Workers + R2 (`bandait-stems-worker`).
+- **Contrato de Red:** Especificado en [`bandait-protocol/CONTRACT_V3.md`](bandait-protocol/CONTRACT_V3.md).
+
+*(Nota historica: el prototipo inicial en Flutter/Dart y `flutter_soloud` fue archivado en `_archive/flutter_legacy/`).*
+
+---
+
+## Estructura de Datos Clave (JSON)
+
+### Estado de Sesion (State Object)
 ```json
 {
   "sessionId": "x7z9-b3a1",
   "leaderIp": "192.168.1.15",
-  "status": "PLAYING", // IDLE, COUNTING, PLAYING, PAUSED
+  "status": "PLAYING",
   "currentSongId": "song_05",
-  "nextEventTimestamp": 1715000500123, // Hora absoluta del próximo '1' musical
+  "nextEventTimestamp": 1715000500123,
   "bpm": 120
 }
 ```
 
-### Canción (LRC / Estructura)
+### Cancion (LRC / Estructura)
 ```json
 {
   "id": "song_05",
@@ -55,23 +52,23 @@
 
 ---
 
-## 🎨 Principios de Diseño (UX/UI)
-1.  **Stage-First:** Fondo 100% Negro (OLED Save), Alto Contraste.
-2.  **Fat Finger Friendly:** Botones grandes en las esquinas.
-3.  **Low Cognitive Load:** Información mínima necesaria. Si eres baterista, solo ves el tempo y estructura; si eres vocalista, ves la letra gigante.
-4.  **Feedback Sensorial:** Confirmación visual y háptica de comandos críticos.
+## Principios de Diseno (UX/UI)
+1. **Grafito v3 + Modo Tarima OLED:** Sistema Grafito de baja fatiga por defecto (`#111316`/`#15181C` + `#5CC8C2`) y conmutador a Modo Tarima OLED (`#000000` puro + `#00FFFF`) en escenario.
+2. **Fat Finger Friendly:** Botones amplios y controles seguros (`Slide-to-Stop` / `Slide-to-Panic`).
+3. **Low Cognitive Load:** Informacion minima necesaria por rol.
+4. **Feedback Sensorial y Cero Emojis:** Confirmacion visual y haptica de comandos criticos, 100% libre de iconos emoji.
 
+---
 
-Dentro de archivos importantes para el contexto del proyecto se encuentran los siguientes:
-- [.cursorrules](./.cursorrules)
-- [chat.md](./chat.md)
-- [CONTEXT.md](./CONTEXT.md)
+## Documentos de Referencia del Proyecto
+- [AGENTS.md](./AGENTS.md)
 - [README.md](./README.md)
-- [TODO.md](./TODO.md)
-- [GEMINI.md](./GEMINI.md)
-- [Claude.md](./CLAUDE.md)
-- [plans](./plans)
-- [Guia de diseño](./guia_diseño.md)
-- [Risk Assessment](./risk_assessment.md)
-
-Recuerda siempre mantener actualizados los checklist de [plans](./plans) y sincronizados con [TODO.md](./TODO.md)
+- [docs/PLAN_BANDAIT_3.0_MASTER.md](./docs/PLAN_BANDAIT_3.0_MASTER.md)
+- [guia_diseño.md](./guia_diseño.md)
+- [identidad.md](./identidad.md)
+- [universo.md](./universo.md)
+- [brand_core.md](./brand_core.md)
+- [brand_voice.md](./brand_voice.md)
+- [brand_aesthetic.md](./brand_aesthetic.md)
+- [risk_assessment.md](./risk_assessment.md)
+- [plans/](./plans)

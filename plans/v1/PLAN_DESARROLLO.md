@@ -6,7 +6,7 @@ Este documento define la hoja de ruta para construir **Bandait**, un sistema de 
 
 ---
 
-## 📅 Resumen de Fases
+## Resumen de Fases
 
 | Fase | Objetivo Principal | Duración Est. |
 | :--- | :--- | :--- |
@@ -18,9 +18,9 @@ Este documento define la hoja de ruta para construir **Bandait**, un sistema de 
 
 ---
 
-## 🛠️ Detalle de Sprints y Listas de Chequeo
+## Detalle de Sprints y Listas de Chequeo
 
-### 🔥 Fase 0: Core de Sincronización (The Heartbeat)
+### Fase 0: Core de Sincronización (The Heartbeat)
 *Objetivo: Establecer la arquitectura Cliente-Servidor y el protocolo de tiempo.*
 
 #### Sprint 1: Arquitectura y WebSockets
@@ -39,7 +39,7 @@ Este documento define la hoja de ruta para construir **Bandait**, un sistema de 
 
 ---
 
-### 🔊 Fase 1: El Audio (The Click)
+### Fase 1: El Audio (The Click)
 *Objetivo: Audio de latencia ultra-baja y precisión rítmica.*
 
 #### Sprint 3: Generación de Audio Nativo
@@ -55,7 +55,7 @@ Este documento define la hoja de ruta para construir **Bandait**, un sistema de 
 
 ---
 
-### 📝 Fase 2: Contenido y Gestión
+### Fase 2: Contenido y Gestión
 *Objetivo: Que la banda sepa qué tocar y cantar.*
 
 #### Sprint 5: Motor de Letras (.LRC)
@@ -78,7 +78,7 @@ Este documento define la hoja de ruta para construir **Bandait**, un sistema de 
 
 ---
 
-### 🌐 Fase 3: Conectividad y UX "Zero-Stress"
+### Fase 3: Conectividad y UX "Zero-Stress"
 *Objetivo: Que conectarse sea mágico y a prueba de fallos.*
 
 #### Sprint 8: Session Lobby & Roles
@@ -96,7 +96,7 @@ Este documento define la hoja de ruta para construir **Bandait**, un sistema de 
 
 ---
 
-### 🎸 Fase 4: Stage Experience & Polish
+### Fase 4: Stage Experience & Polish
 *Objetivo: Usabilidad en condiciones de escenario.*
 
 #### Sprint 10: Dashboards de Control
@@ -111,14 +111,14 @@ Este documento define la hoja de ruta para construir **Bandait**, un sistema de 
 
 ---
 
-### 🚀 Fase 5 (Futuro): Advanced Features
+### Fase 5 (Futuro): Advanced Features
 - [ ] MIDI Out via Bluetooth LE.
 - [ ] Cues de voz (pistas de guía auditiva).
 - [ ] Editor de canciones en Desktop.
 
 ---
 
-### 📦 Fase 6: Despliegue y Distribución
+### Fase 6: Despliegue y Distribución
 *Objetivo: Poner la app en las manos de los músicos.*
 
 #### Sprint 13: CI/CD & Beta Testing

@@ -2,7 +2,7 @@
 
 **Objetivo Crítico:** Permitir la gestión y visualización de estructuras musicales complejas (Canciones, Letras, Secciones).
 
-## 🧠 Modelado de Datos
+## Modelado de Datos
 Necesitamos un formato estándar y eficiente. Usaremos JSON para transporte y objetos Dart tipados para runtime.
 
 ### Modelo de Canción (.LRC extendido)
@@ -22,7 +22,7 @@ Necesitamos un formato estándar y eficiente. Usaremos JSON para transporte y ob
 
 ---
 
-## 📅 Desglose de Sprints
+## Desglose de Sprints
 
 ### Sprint 5: Parsing y Persistencia
 **Objetivo:** Cargar, guardar y entender archivos de canciones.
@@ -72,12 +72,12 @@ Necesitamos un formato estándar y eficiente. Usaremos JSON para transporte y ob
     - Eliminar canciones.
     - Renombrar Setlist.
 
-## 🚧 Pendientes / Siguiente Fase
+## Pendientes / Siguiente Fase
 1.  **CRUD Completo:** Editar Título/Artista y Borrar canciones de la librería (Pendiente menor).
 2.  **Sincronización P2P:** La transferencia de canciones Líder->Follower (Fase 3).
 3.  **Cloud Sync:** Backup en la nube (Fase 6).
 
-## 🧪 Criterios de Aceptación
+## Criterios de Aceptación
 1.  Carga archivos .lrc estándar correctamente.
 2.  El scroll de la letra es suave y anticipa la lectura.
 3.  Persistencia: Al cerrar y abrir la app, las canciones siguen ahí.

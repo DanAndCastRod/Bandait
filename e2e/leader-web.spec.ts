@@ -91,7 +91,7 @@ test.describe('Web Admin Hub - acceso', () => {
     const gis = page.getByTestId('gis-login-disabled');
     await expect(gis).toBeVisible();
     await expect(gis).toBeDisabled();
-    await expect(page.getByText('no hay un Google Client ID configurado')).toBeVisible();
+    await expect(page.getByText('Inicio con Google no disponible en este despliegue')).toBeVisible();
     // El Client ID de relleno anterior ya no existe en la interfaz.
     expect(await page.content()).not.toContain('123456789-abcdef');
     expect(external.filter((u) => u.includes('accounts.google.com'))).toEqual([]);

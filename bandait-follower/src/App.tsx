@@ -3,7 +3,7 @@ import StageView from './views/StageView'
 import ConnectView, { ConnectRequest } from './views/ConnectView'
 import LibraryView from './views/LibraryView'
 import SettingsView from './views/SettingsView'
-import { browserStorage, resolveTheme } from './services/theme'
+import { applyTheme, browserStorage, resolveTheme, saveTheme, ThemeStyle } from './services/theme'
 import { FollowerManualModal } from './components/FollowerManualModal'
 import { session } from './services/sessionController'
 import { flywheelClock } from './services/flywheelClock'
@@ -41,12 +41,21 @@ function App() {
   const [previousView, setPreviousView] = useState<AppView>('connect')
   const [showManualModal, setShowManualModal] = useState(false)
   const [selectedSetlistId, setSelectedSetlistId] = useState<string | null>(() => readStorage(SELECTED_SETLIST_KEY))
+  const [theme, setTheme] = useState<ThemeStyle>(() => resolveTheme(browserStorage()))
 
   useEffect(() => {
-    document.body.className = resolveTheme(browserStorage())
+    applyTheme(theme)
+  }, [theme])
+
+  useEffect(() => {
     // Restore the saved monitor levels before any audio is armed.
     flywheelClock.setVolume(readVolume('bandait_inear_vol', 0.8))
     flywheelClock.setClickVolume(readVolume('bandait_click_vol', 0.8))
+  }, [])
+
+  const handleThemeChange = useCallback((nextTheme: ThemeStyle) => {
+    saveTheme(nextTheme)
+    setTheme(nextTheme)
   }, [])
 
   /** Called from ConnectView. The socket lives in the session controller, not in a view. */
@@ -99,6 +108,8 @@ function App() {
           onSettings={handleToSettings}
           onLibrary={handleToLibrary}
           onManual={() => setShowManualModal(true)}
+          theme={theme}
+          onThemeChange={handleThemeChange}
         />
       )}
       {view === 'stage' && (
@@ -107,6 +118,8 @@ function App() {
           onLibrary={handleToLibrary}
           onSettings={handleToSettings}
           onExit={handleExit}
+          theme={theme}
+          onThemeChange={handleThemeChange}
         />
       )}
       {view === 'library' && (
@@ -116,7 +129,7 @@ function App() {
           onBack={handleBack}
         />
       )}
-      {view === 'settings' && <SettingsView onBack={handleBack} />}
+      {view === 'settings' && <SettingsView onBack={handleBack} theme={theme} onThemeChange={handleThemeChange} />}
 
       {showManualModal && <FollowerManualModal onClose={() => setShowManualModal(false)} />}
     </div>

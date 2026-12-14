@@ -26,6 +26,7 @@ describe('resolveTheme (Grafito por defecto desde 2026-10-30)', () => {
 
   it('respeta un tema elegido a proposito y descarta valores desconocidos', () => {
     expect(resolveTheme(store({ [THEME_KEY]: 'theme-tokyo' }))).toBe('theme-tokyo')
+    expect(resolveTheme(store({ [THEME_KEY]: 'theme-oled' }))).toBe('theme-oled')
     expect(resolveTheme(store({ [THEME_KEY]: 'theme-neon', [THEME_MIGRATED_KEY]: '1' }))).toBe(DEFAULT_THEME)
     expect(resolveTheme(null)).toBe(DEFAULT_THEME)
   })

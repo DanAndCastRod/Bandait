@@ -4,7 +4,7 @@
 
 ---
 
-## 📅 Desglose de Sprints
+## Desglose de Sprints
 
 ### Sprint 11: Integración MIDI (Bluetooth LE)
 **Objetivo:** Cambiar presets de pedales y teclados automáticamente.
@@ -29,6 +29,6 @@
     - Botones en Líder: "Repetir Coro", "Ir al Final".
     - Lógica compleja: Al recibir comando "Repetir Coro", el scheduler debe esperar al final del compás actual y saltar sin perder el tiempo musical (Quantized Jump).
 
-## 🧪 Criterios de Aceptación
+## Criterios de Aceptación
 1.  Envío de comandos MIDI verificado con dispositivo externo.
 2.  Los saltos de estructura mantienen la coherencia rítmica (no se cruza el beat).
