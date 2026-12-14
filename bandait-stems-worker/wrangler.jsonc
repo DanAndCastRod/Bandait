@@ -79,6 +79,8 @@
     //   STUDIO_RATE_ASSIST_USD (0.05)
     //   Estudio v2: STUDIO_RATE_COMPOSE_USD (0.05 por consulta), STUDIO_RATE_ANALYZE_USD_PER_MIN (0.80),
     //   STUDIO_RATE_CHAT_USD (0.03 por vuelta) y STUDIO_RATE_CHAT_USD_PER_32KB (0.015), MUSICAI_ANALYZE_WORKFLOW,
-    //   STUDIO_RATE_CHAT_LISTEN_USD (0.02 por vuelta que escucha un fragmento)
+    //   STUDIO_RATE_CHAT_LISTEN_USD (0.002 por vuelta que escucha un fragmento)
+    //   brief (STUDIO_V2.md 4.7, exige STUDIO_CHAT_LISTEN = "1"): STUDIO_RATE_BRIEF_LISTEN_USD (0.01 por
+    //   tramo escuchado) y STUDIO_RATE_BRIEF_USD (0.03 por la sintesis)
   }
 }

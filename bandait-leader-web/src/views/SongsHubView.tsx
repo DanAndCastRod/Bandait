@@ -1,9 +1,10 @@
 import React, { useMemo, useState } from 'react'
-import { AlertTriangle, Copy, FileText, GitBranch, Library, Pencil, Plus, Search, Trash2 } from 'lucide-react'
+import { AlertTriangle, Copy, FileText, GitBranch, Library, Pencil, Plus, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { useHub } from '../context/hubContextCore'
 import type { Song } from '../types/hub'
 import { formatDuration, songDurationSec, totalBars } from '../services/workspaceSchema'
 import { EntityHistoryModal } from '../components/EntityHistoryModal'
+import { RelevenSyncModal } from '../components/RelevenSyncModal'
 import { SongEditorModal } from '../components/SongEditorModal'
 import { HubModal } from '../components/HubModal'
 import {
@@ -38,6 +39,7 @@ export const SongsHubView: React.FC<Props> = ({ openSongId = null, onOpenDetail 
   const [editing, setEditing] = useState<Song | 'new' | null>(() => (openSongId ? songs.find((s) => s.id === openSongId) ?? null : null))
   const [deleting, setDeleting] = useState<Song | null>(null)
   const [historySongId, setHistorySongId] = useState<string | null>(null)
+  const [relevenSyncOpen, setRelevenSyncOpen] = useState(false)
 
   const usageBySong = useMemo(() => {
     const map = new Map<string, Usage[]>()
@@ -74,9 +76,14 @@ export const SongsHubView: React.FC<Props> = ({ openSongId = null, onOpenDetail 
             show.
           </p>
         </div>
-        <button type="button" onClick={() => setEditing('new')} style={{ ...primaryButton(), boxShadow: '0 0 12px color-mix(in srgb, var(--b-accent) 30%, transparent)' }}>
-          <Plus size={14} /> NUEVA CANCIÓN
-        </button>
+        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+          <button type="button" onClick={() => setRelevenSyncOpen(true)} style={ghostButton}>
+            <RefreshCw size={14} /> SYNC RELEVEN
+          </button>
+          <button type="button" onClick={() => setEditing('new')} style={{ ...primaryButton(), boxShadow: '0 0 12px color-mix(in srgb, var(--b-accent) 30%, transparent)' }}>
+            <Plus size={14} /> NUEVA CANCIÓN
+          </button>
+        </div>
       </div>
 
       <div style={{ position: 'relative', maxWidth: '420px', width: '100%' }}>
@@ -264,6 +271,16 @@ export const SongsHubView: React.FC<Props> = ({ openSongId = null, onOpenDetail 
             </div>
           </div>
         </HubModal>
+      )}
+      {relevenSyncOpen && (
+        <RelevenSyncModal
+          bandName={activeBand?.name ?? 'Banda'}
+          songs={songs}
+          onSaveSongs={(incoming) => {
+            for (const s of incoming) saveSong(s)
+          }}
+          onClose={() => setRelevenSyncOpen(false)}
+        />
       )}
     </div>
   )

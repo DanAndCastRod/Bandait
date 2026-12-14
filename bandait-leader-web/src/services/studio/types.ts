@@ -1918,7 +1918,7 @@ export interface AudioToMidiApi {
 // jobs.ts y los paneles. studioCloud puede implementar StudioCloudJobsV2Api ampliando sus
 // funciones o con funciones nuevas.
 
-export type StudioJobKindV2 = StudioJobKind | 'compose' | 'analyze' | 'chat'
+export type StudioJobKindV2 = StudioJobKind | 'compose' | 'analyze' | 'chat' | 'brief'
 
 export type ComposeRole = 'drums' | 'bass' | 'chords' | 'melody'
 
@@ -2092,7 +2092,62 @@ export interface ChatJobRequest {
   toolMode?: 'auto' | 'none'
 }
 
-export type StudioJobRequestV2 = StudioJobRequest | ComposeJobRequest | AnalyzeJobRequest | ChatJobRequest
+/** Un tramo que Gemini escucha en `brief` (STUDIO_V2.md 4.7): audio ya subido a assets/. */
+export interface BriefListenSegment {
+  /** Id sin extension. */
+  assetId: string
+  /** > 0 y <= 30. */
+  durationS: number
+  /** Donde empieza el tramo en la sesion, en segundos. Crece de un tramo al siguiente. */
+  offsetS: number
+}
+
+/** Medicion de la mezcla escuchada (solo numeros), hecha en este equipo. */
+export interface BriefMixMetrics {
+  lufs: number | null
+  truePeakDb: number | null
+  bands: BandEnergies | null
+}
+
+/**
+ * ESCUCHAR Y ESCRIBIR PROMPT (STUDIO_V2.md 4.7): Gemini escucha las pistas elegidas por tramos y
+ * escribe un prompt para Lyria.
+ */
+export interface BriefJobRequest {
+  kind: 'brief'
+  /** Lo que el musico quiere generar, 1..1000 caracteres. */
+  prompt: string
+  bpm: number
+  key: string | null
+  beatsPerBar: number
+  /** Compas de inicio (1 = inicio de la sesion) y largo en compases de lo que se va a generar. */
+  startBar: number
+  bars: number
+  instrumental: boolean
+  /** 1..16 pistas que suenan en la escucha. */
+  tracks: Array<{ name: string; role: StemRole }>
+  metrics: BriefMixMetrics | null
+  /** 1..8 tramos, en orden. */
+  listen: BriefListenSegment[]
+}
+
+/** Resultado de `brief`. */
+export interface StudioBrief {
+  /** En ingles, listo para `generate` (sin tempo, tonalidad ni duracion: los agrega el Worker). */
+  lyriaPrompt: string
+  /** En espanol, para el musico: que se escucho y por que el prompt. */
+  summaryEs: string
+  key: string | null
+  bpm: number
+  /** 0..10, o null. */
+  intensity: number | null
+  style: string
+  instrumentsPresent: string[]
+  instrumentsToAdd: string[]
+  instrumentsToAvoid: string[]
+}
+
+export type StudioJobRequestV2 = StudioJobRequest | ComposeJobRequest | AnalyzeJobRequest | ChatJobRequest | BriefJobRequest
 
 export interface StudioAnalysisMarker {
   /** Segundos dentro del AUDIO analizado (no de la sesion). */
@@ -2136,11 +2191,12 @@ export type StudioJobStateV2 =
     }
   | { status: 'SUCCEEDED'; jobId: string; kind: 'analyze'; analysis: StudioAnalysis; costUsd: number | null }
   | { status: 'SUCCEEDED'; jobId: string; kind: 'chat'; reply: string | null; toolCalls: StudioChatToolCall[]; costUsd: number | null }
+  | { status: 'SUCCEEDED'; jobId: string; kind: 'brief'; brief: StudioBrief; costUsd: number | null }
   | { status: 'FAILED'; jobId: string; kind: StudioJobKindV2; error: string; resumable?: boolean }
 
 export interface StudioJobEstimateV2 extends Omit<StudioJobEstimate, 'kind'> {
   kind: StudioJobKindV2
-  /** Solo chat: el Worker escucha fragmentos de audio (STUDIO_CHAT_LISTEN, STUDIO_V2.md 4.3.5). */
+  /** Chat y brief: el Worker escucha audio (STUDIO_CHAT_LISTEN, STUDIO_V2.md 4.3.5 y 4.7). */
   listen?: boolean
 }
 

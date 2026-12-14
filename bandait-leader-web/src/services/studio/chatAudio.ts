@@ -9,9 +9,18 @@
  */
 import { encodeWav16 } from '../wav'
 import { bounceTrackIds, renderMix, soloTrackSession } from './bounce'
-import { buildMixMetrics, CHAT_LISTEN_MAX_SECONDS, CHAT_LISTEN_SAMPLE_RATE, measureTrack } from './jobs'
+import {
+  buildMixMetrics,
+  CHAT_LISTEN_MAX_SECONDS,
+  CHAT_LISTEN_SAMPLE_RATE,
+  listenSessionForTracks,
+  listenedMixMetrics,
+  measureTrack,
+  partitionListen,
+  type BriefListenRange,
+} from './jobs'
 import { STUDIO_REVERB_SEND_DB_MIN, findTrack, sessionEndSeconds, type StudioSession } from './session'
-import type { MixMetrics, StudioBuffers, TrackMetrics } from './types'
+import type { BriefMixMetrics, MixMetrics, StudioBuffers, TrackMetrics } from './types'
 
 function channelsOf(buffer: AudioBuffer): Float32Array[] {
   const channels = [buffer.getChannelData(0)]
@@ -76,4 +85,50 @@ export async function renderListenExcerpt(session: StudioSession, buffers: Studi
   for (const ch of channels) for (let i = 0; i < frames; i++) mono[i] += ch[i] / channels.length
   const wav = encodeWav16(mono, rendered.sampleRate)
   return { blob: new Blob([wav], { type: 'audio/wav' }), durationS: Math.round((frames / rendered.sampleRate) * 1000) / 1000 }
+}
+
+export interface BriefListenAudio {
+  /** Tramos de hasta 30 s, WAV PCM 16 bit mono de 16 kHz, en orden. */
+  segments: Array<{ blob: Blob; offsetS: number; durationS: number }>
+  /** Medicion de lo que se escucha (a la frecuencia de la sesion, estereo). */
+  metrics: BriefMixMetrics
+}
+
+/**
+ * ESCUCHAR Y ESCRIBIR PROMPT (STUDIO_V2.md 4.7): renderiza UNA vez las pistas elegidas en el tramo
+ * (a la frecuencia de la sesion, estereo), mide esa mezcla y la parte en tramos de hasta 30 s
+ * remuestreados a 16 kHz mono (el destino mono del OfflineAudioContext mezcla L y R a la mitad).
+ * Memoria: 240 s estereo a 48 kHz son unos 92 MB en coma flotante, menos que medir la mezcla entera.
+ */
+export async function renderBriefListen(
+  session: StudioSession,
+  buffers: StudioBuffers,
+  trackIds: readonly string[],
+  range: BriefListenRange,
+  options: { signal?: AbortSignal; progress?: (text: string, fraction: number) => void } = {},
+): Promise<BriefListenAudio> {
+  const { signal, progress } = options
+  const parts = partitionListen(range.startS, range.endS)
+  if (!parts.length) throw new Error('No hay audio de las pistas elegidas para escuchar.')
+  const steps = parts.length + 1
+  progress?.('PREPARANDO EL AUDIO DE LAS PISTAS...', 0)
+  const listen = listenSessionForTracks(session, trackIds)
+  const mix = await renderMix(listen, buffers, { sampleRate: session.sampleRate, range: { startS: range.startS, endS: range.endS }, signal })
+  const metrics = listenedMixMetrics(channelsOf(mix), mix.sampleRate)
+  const segments: BriefListenAudio['segments'] = []
+  for (let i = 0; i < parts.length; i++) {
+    if (signal?.aborted) throw new DOMException('La escucha se canceló.', 'AbortError')
+    progress?.(`PARTIENDO EN TRAMOS ${i + 1}/${parts.length}...`, (i + 1) / steps)
+    const part = parts[i]
+    const frames = Math.min(Math.floor(CHAT_LISTEN_MAX_SECONDS * CHAT_LISTEN_SAMPLE_RATE), Math.max(1, Math.floor(part.durationS * CHAT_LISTEN_SAMPLE_RATE)))
+    const offline = new OfflineAudioContext({ numberOfChannels: 1, length: frames, sampleRate: CHAT_LISTEN_SAMPLE_RATE })
+    const source = offline.createBufferSource()
+    source.buffer = mix
+    source.connect(offline.destination)
+    source.start(0, Math.max(0, part.offsetS - range.startS), frames / CHAT_LISTEN_SAMPLE_RATE)
+    const rendered = await offline.startRendering()
+    const wav = encodeWav16(rendered.getChannelData(0), CHAT_LISTEN_SAMPLE_RATE)
+    segments.push({ blob: new Blob([wav], { type: 'audio/wav' }), offsetS: part.offsetS, durationS: Math.round((frames / CHAT_LISTEN_SAMPLE_RATE) * 1000) / 1000 })
+  }
+  return { segments, metrics }
 }

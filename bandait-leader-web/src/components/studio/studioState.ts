@@ -39,7 +39,7 @@ import { StudioEngine, assetsInUse, playbackStopS } from '../../services/studio/
 import { instrumentTailSeconds } from '../../services/studio/instruments/core'
 import { createHistory, STUDIO_HISTORY_LIMIT } from '../../services/studio/history'
 import { instrumentAvailability } from '../../services/studio/instruments/index'
-import { jobAssetToSessionAsset } from '../../services/studio/jobs'
+import { jobAssetToSessionAsset, type BriefListenRange } from '../../services/studio/jobs'
 import { clearCalibration } from '../../services/studio/latency'
 import { StudioMidiInput } from '../../services/studio/midiInput'
 import {
@@ -165,6 +165,8 @@ import * as studioCloud from '../../services/studio/studioCloud'
 import * as studioStore from '../../services/studio/studioStore'
 import type {
   AssetPeaks,
+  BriefListenSegment,
+  BriefMixMetrics,
   ClickSettings,
   CloudSessionSummary,
   EngineLoadProgress,
@@ -199,7 +201,7 @@ import type {
   TrackPatch,
 } from '../../services/studio/types'
 import type { ChatMixMeasurement, ChatSummaryExtras } from '../../services/studio/chatContext'
-import { measureMix, renderListenExcerpt, type MeasureMixOptions } from '../../services/studio/chatAudio'
+import { measureMix, renderBriefListen, renderListenExcerpt, type MeasureMixOptions } from '../../services/studio/chatAudio'
 import {
   alignPhaseCrossCorrelation,
   barkBandEnergiesDb,
@@ -3367,6 +3369,29 @@ export class StudioController {
     const assetId = newStudioId('ast')
     await studioCloud.putAsset(cloud, this.sessionId, `${assetId}.wav`, excerpt.blob)
     return { assetId, durationS: excerpt.durationS }
+  }
+
+  /**
+   * ESCUCHAR Y ESCRIBIR PROMPT (STUDIO_V2.md 4.7): renderiza solo las pistas elegidas en `range`,
+   * las mide y las parte en tramos de hasta 30 s (mono, 16 kHz). No sube nada: cada tramo trae su
+   * `upload`, que lo sube a assets/ de la sesion en la nube por el mismo camino que ESCUCHAR
+   * FRAGMENTO, sin agregarlo al documento. No cobra: el costo va en el trabajo `brief`.
+   */
+  async prepareBriefListen(
+    trackIds: readonly string[],
+    range: BriefListenRange,
+    options: { signal?: AbortSignal; progress?: (text: string, fraction: number) => void } = {},
+  ): Promise<{ listen: BriefListenSegment[]; metrics: BriefMixMetrics; upload: () => Promise<void> }> {
+    if (!this.cloud) throw new Error('Necesitas una sesión de nube activa para que Gemini escuche las pistas.')
+    const audio = await renderBriefListen(this.snap.session, this.engine.getBuffers(), trackIds, range, options)
+    const segments = audio.segments.map((s) => ({ ...s, assetId: newStudioId('ast') }))
+    const upload = async () => {
+      const cloud = this.cloud
+      if (!cloud) throw new Error('Necesitas una sesión de nube activa para que Gemini escuche las pistas.')
+      // Repetir es seguro: el mismo nombre con el mismo tamano no se vuelve a escribir.
+      for (const s of segments) await studioCloud.putAsset(cloud, this.sessionId, `${s.assetId}.wav`, s.blob)
+    }
+    return { listen: segments.map((s) => ({ assetId: s.assetId, durationS: s.durationS, offsetS: s.offsetS })), metrics: audio.metrics, upload }
   }
 
   /**

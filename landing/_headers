@@ -17,6 +17,9 @@
 /hub/assets/*
   Cache-Control: public, max-age=31536000, immutable
 
+/hub/sw.js
+  Cache-Control: public, max-age=0, must-revalidate
+
 /hub/manifest.webmanifest
   Content-Type: application/manifest+json; charset=utf-8
   Cache-Control: public, max-age=0, must-revalidate

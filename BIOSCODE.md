@@ -83,7 +83,7 @@ Bandait es un sistema multiplataforma de sincronización en tiempo real para mú
 - **Contexto extendido**: ver `CONTEXT.md` para estructuras de datos JSON de sesión y canciones, y `README.md` para instrucciones de deploy.
 - **Principios de diseño de agentes** (de `CLAUDE.md` y `GEMINI.md`):
   - **Robustness First**: asumir que la red fallará; diseñar para la desconexión.
-  - **No stream audio**: se envían *instrucciones de tiempo*, no ondas de sonido.
+  - **La sincronía son instrucciones de tiempo, nunca audio**: clic y transporte viajan como *instrucciones de tiempo*. Desde el 2026-12-07 (decisión de Daniel Castañeda) se permite emitir *mezclas de monitoreo* por el Wi-Fi del escenario, como capa adicional (ver `docs/PLAN_ESTUDIO_DESKTOP_MOTOR_NATIVO.md`, sección 7).
   - **Dark by Default**: interfaces OLED negras (`#000000`).
   - **Latency Obsessed**: cuestionar el costo de cada llamada de red o async en el hot path.
   - **Audio**: no usar streaming de mp3 para el metrónomo; usar síntesis de onda.

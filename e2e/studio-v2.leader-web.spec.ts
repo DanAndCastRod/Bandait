@@ -110,6 +110,19 @@ interface PostedJob {
 class FakeStudioV2Worker {
   posts: PostedJob[] = [];
   results = new Map<string, unknown>();
+  /** true: anuncia `listen` en las estimaciones de chat y brief (STUDIO_CHAT_LISTEN = "1"). */
+  listen = false;
+  /** Audios subidos con PUT .../assets/<archivo>: canales y frecuencia leidos de la cabecera WAV. */
+  uploads = new Map<string, { size: number; channels: number; sampleRate: number }>();
+  briefReply: (jobId: string) => unknown = (jobId) => ({
+    job_id: jobId, kind: 'brief', status: 'SUCCEEDED', cost_usd: 0.04,
+    brief: {
+      lyria_prompt: 'Warm analog pad with a slow attack in the upper mids, no drums.',
+      summary_es: 'Escuché acordes de sintetizador en blancas, intensidad baja. Pedí un pad en medios altos.',
+      key: 'Em', bpm: 120, intensity: 4, style: 'balada',
+      instruments_present: ['synth'], instruments_to_add: ['pad'], instruments_to_avoid: ['drums'],
+    },
+  });
   composeReply: (jobId: string) => unknown = (jobId) => ({
     job_id: jobId, kind: 'compose', status: 'SUCCEEDED', length_beats: 16, cost_usd: 0.05,
     description: 'Acordes de Do, Fa y Sol en blancas.',
@@ -145,6 +158,15 @@ class FakeStudioV2Worker {
     const headers = await req.allHeaders();
     if (!/^Bearer \S{20,}$/.test(headers['authorization'] ?? '')) return json(401, { error: 'missing_token' });
     const url = new URL(req.url());
+    const asset = /^\/v1\/bands\/[^/]+\/studio\/[^/]+\/assets\/([^/]+)$/.exec(url.pathname);
+    if (asset && method === 'PUT') {
+      const bytes = req.postDataBuffer() ?? Buffer.alloc(0);
+      const isWav = bytes.length >= 44 && bytes.toString('ascii', 0, 4) === 'RIFF';
+      this.uploads.set(decodeURIComponent(asset[1]), {
+        size: bytes.length, channels: isWav ? bytes.readUInt16LE(22) : 0, sampleRate: isWav ? bytes.readUInt32LE(24) : 0,
+      });
+      return json(200, { file: decodeURIComponent(asset[1]), size: bytes.length });
+    }
     const m = /^\/v1\/bands\/[^/]+\/studio(?:\/([^/]+)(?:\/(jobs)(?:\/([^/]+))?|\/session)?)?$/.exec(url.pathname);
     if (!m) return json(404, { error: 'no_stems' });
     if (m[1] === undefined) return json(200, { sessions: [] });
@@ -154,10 +176,16 @@ class FakeStudioV2Worker {
       const estimate = url.searchParams.get('estimate') === '1';
       const jobId = url.searchParams.get('job_id');
       this.posts.push({ kind: body.kind, body, estimate, jobId });
-      if (body.kind !== 'compose' && body.kind !== 'chat' && body.kind !== 'generate') return json(400, { error: 'bad_job' });
-      if (estimate) return json(200, { kind: body.kind, estimated_cost_usd: body.kind === 'chat' ? 0.03 : 0.05, spent_usd: 0, budget_usd: 20, allowed: true });
+      if (body.kind !== 'compose' && body.kind !== 'chat' && body.kind !== 'generate' && body.kind !== 'brief') return json(400, { error: 'bad_job' });
+      if (body.kind === 'brief') {
+        if (!this.listen) return json(503, { error: 'provider_unavailable', detail: 'listen_disabled' });
+        // Como el Worker: cada tramo tiene que estar ya en assets/.
+        if (!body.listen.every((l: { asset_id: string }) => this.uploads.has(`${l.asset_id}.wav`))) return json(404, { error: 'no_asset' });
+      }
+      const listen = body.kind === 'chat' || body.kind === 'brief' ? { listen: this.listen } : {};
+      if (estimate) return json(200, { kind: body.kind, estimated_cost_usd: body.kind === 'chat' ? 0.03 : 0.05, spent_usd: 0, budget_usd: 20, allowed: true, ...listen });
       const id = jobId ?? `job_e2e${this.posts.length}`;
-      this.results.set(id, body.kind === 'compose' ? this.composeReply(id) : body.kind === 'generate' ? { job_id: id, kind: 'generate', status: 'SUCCEEDED', cost_usd: 0.04, assets: [] } : this.chatReply(id, body));
+      this.results.set(id, body.kind === 'compose' ? this.composeReply(id) : body.kind === 'generate' ? { job_id: id, kind: 'generate', status: 'SUCCEEDED', cost_usd: 0.04, assets: [] } : body.kind === 'brief' ? this.briefReply(id) : this.chatReply(id, body));
       return json(202, { job_id: id, status: 'STARTED', kind: body.kind });
     }
     if (method === 'GET' && m[3] !== undefined) {
@@ -521,6 +549,73 @@ test.describe('Web Admin Hub - Estudio Bandait v2', () => {
     await page.getByTestId('studio-generate-launch').click();
     await expect(page.getByTestId('studio-generate-result')).toBeVisible({ timeout: 15_000 });
     expect(worker.posts.filter((p) => p.kind === 'generate' && !p.estimate).at(-1)!.body.prompt).toBe('Pad cálido');
+  });
+
+  test('GENERAR con el prompt de Gemini: escucha las pistas en tramos WAV, el prompt se edita, se marca viejo y viaja tal cual', async ({ page }) => {
+    const worker = new FakeStudioV2Worker();
+    worker.listen = true;
+    await enterCloudStudio(page, worker, 'Brief e2e');
+    await page.getByTestId('studio-job-compose').locator('summary').click();
+    await page.getByTestId('studio-compose-prompt').fill('Acordes de balada');
+    await page.getByTestId('studio-compose-start').click();
+    await page.getByTestId('studio-compose-launch').click();
+    await page.getByTestId('studio-compose-accept').click({ timeout: 15_000 });
+    await expect(tracks(page)).toHaveCount(1);
+
+    await page.getByTestId('studio-job-generate').locator('summary').click();
+    await expect(page.getByTestId('studio-generate-with-tracks')).toBeChecked();
+    const briefStart = page.getByTestId('studio-brief-start');
+    await expect(briefStart).toBeDisabled(); // primero hay que decir que se quiere generar
+    await page.getByTestId('studio-generate-prompt').fill('Pad cálido');
+    await briefStart.click();
+    await expect(page.getByTestId('studio-brief-confirm')).toBeVisible({ timeout: 20_000 });
+    await page.getByTestId('studio-brief-launch').click();
+    await expect(page.getByTestId('studio-brief-result')).toBeVisible({ timeout: 15_000 });
+
+    // Lo que llego al Worker: tramos subidos antes de lanzar, WAV mono 16 kHz, de hasta 30 s.
+    const launched = worker.posts.find((p) => p.kind === 'brief' && !p.estimate)!;
+    expect(launched.body).toMatchObject({ kind: 'brief', prompt: 'Pad cálido', start_bar: 1 });
+    expect(launched.body.listen.length).toBeGreaterThan(0);
+    for (const l of launched.body.listen as { asset_id: string; duration_s: number }[]) {
+      const up = worker.uploads.get(`${l.asset_id}.wav`)!;
+      expect(up).toMatchObject({ channels: 1, sampleRate: 16000 });
+      expect(l.duration_s).toBeLessThanOrEqual(30);
+    }
+    expect(launched.body.metrics).toBeTruthy();
+
+    await expect(page.getByTestId('studio-brief-summary')).toContainText('Escuché acordes');
+    await expect(page.getByTestId('studio-brief-data')).toContainText('Em');
+    const prompt = page.getByTestId('studio-brief-prompt');
+    await expect(prompt).toHaveValue('Warm analog pad with a slow attack in the upper mids, no drums.');
+    await expect(page.getByTestId('studio-generate-context-replaced')).toBeVisible();
+    await prompt.fill('Warm analog pad, slow attack, upper mids.');
+
+    // Cambiar el compás de inicio deja el prompt viejo, pero no lo borra.
+    await expect(page.getByTestId('studio-brief-stale')).toHaveCount(0);
+    await page.getByTestId('studio-generate-start-bar').fill('2');
+    await expect(page.getByTestId('studio-brief-stale')).toBeVisible();
+    await page.getByTestId('studio-generate-start-bar').fill('1');
+    await expect(page.getByTestId('studio-brief-stale')).toHaveCount(0);
+
+    await page.getByTestId('studio-generate-start').click();
+    await page.getByTestId('studio-generate-launch').click();
+    await expect(page.getByTestId('studio-generate-result')).toBeVisible({ timeout: 15_000 });
+    const generated = worker.posts.filter((p) => p.kind === 'generate' && !p.estimate).at(-1)!;
+    expect(generated.body.prompt).toBe('Warm analog pad, slow attack, upper mids.');
+  });
+
+  test('sin escucha en la nube no aparece el boton de Gemini', async ({ page }) => {
+    const worker = new FakeStudioV2Worker();
+    await enterCloudStudio(page, worker, 'Brief apagado e2e');
+    await page.getByTestId('studio-job-compose').locator('summary').click();
+    await page.getByTestId('studio-compose-prompt').fill('Acordes de balada');
+    await page.getByTestId('studio-compose-start').click();
+    await page.getByTestId('studio-compose-launch').click();
+    await page.getByTestId('studio-compose-accept').click({ timeout: 15_000 });
+    await page.getByTestId('studio-job-generate').locator('summary').click();
+    await expect(page.getByTestId('studio-generate-context')).toBeVisible();
+    await expect.poll(() => worker.posts.some((p) => p.kind === 'chat' && p.estimate)).toBe(true);
+    await expect(page.getByTestId('studio-brief-start')).toHaveCount(0);
   });
 
   test('chat: el comando propuesto queda pendiente y solo se aplica al aceptarlo', async ({ page }) => {

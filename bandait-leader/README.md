@@ -2,7 +2,7 @@
 
 Líder de sesión en Python/PySide6: corre en la laptop de FOH, es la autoridad del
 transporte y sirve el protocolo v3 (`../bandait-protocol/CONTRACT_V3.md`) por
-Socket.IO en la LAN del escenario. No transmite audio: envía instrucciones de tiempo.
+Socket.IO en la LAN del escenario. La sincronía viaja como instrucciones de tiempo, nunca como audio (la emisión de mezclas de monitoreo por Wi-Fi está planeada como capa aparte: `../docs/PLAN_ESTUDIO_DESKTOP_MOTOR_NATIVO.md`).
 
 Licencia: GPL-3.0-or-later (`../LICENSE`). Componentes de terceros y sus fuentes:
 `../NOTICE.md`.

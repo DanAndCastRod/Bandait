@@ -99,7 +99,7 @@ y leer `ETag`, `Content-Range` y `Accept-Ranges`.
 Sesiones, audios y trabajos de IA del Estudio Bandait. El contrato normativo, con cada campo,
 límite y código de error, es `bandait-protocol/STUDIO_V1.md` más lo que cambia en
 `bandait-protocol/STUDIO_V2.md` (pistas de instrumento, clips MIDI, marcas, los trabajos
-`compose`, `analyze` y `chat`, colaboración y control de versiones VCS); aquí va el resumen.
+`compose`, `analyze`, `chat` y `brief`, colaboración y control de versiones VCS); aquí va el resumen.
 Autenticación: leer, cualquier integrante; editar sesión, audios y VCS, `STUDIO_COLLABORATORS`
 (`Owner`, `MusicDirector`, `Musician`, `SoundEngineer`); borrar sesión o lanzar trabajos con costo
 IA, `Owner` y `MusicDirector`. El escenario (leader, follower) no usa estas rutas.
@@ -156,6 +156,7 @@ rango; un rango imposible o múltiple es 416 `bad_range`.
 | `compose` | `prompt`, `bpm`, `key`, `beats_per_bar`, `length_bars`, `role`, `context` | texto con JSON y esquema (`ASSIST_PROVIDER`: `urit` o `gemini`) | síncrono |
 | `analyze` | `asset_id`, `duration_s` | Music AI, workflow `MUSICAI_ANALYZE_WORKFLOW` o `MUSICAI_WORKFLOW` | asíncrono |
 | `chat` | `messages`, `session_summary`, `tool_mode` | texto con herramientas (`ASSIST_PROVIDER`: `urit` o `gemini`) | síncrono |
+| `brief` | `prompt`, `bpm`, `key`, `beats_per_bar`, `start_bar`, `bars`, `instrumental`, `tracks`, `metrics`, `listen` (tramos de audio) | texto con audio, un tramo por llamada, y una síntesis (`ASSIST_PROVIDER`: `urit` o `gemini`); exige `STUDIO_CHAT_LISTEN` = `"1"` | síncrono |
 
 `GET .../jobs/{job}` responde `STARTED`, `IMPORTING` (`done`, `total`), `SUCCEEDED` (`assets`,
 `suggestions`, `notes` + `length_beats` + `description`, `analysis` o `reply` + `tool_calls`,
@@ -197,6 +198,15 @@ audios en `assets/` o devuelve propuestas, y el Hub las agrega cuando el usuario
 - `compose`, `chat` y `generate` ajustan el gasto anotado al `usage.estimated_usd` que devuelve
   URiT IA. Las llamadas a URiT tienen una espera propia (75 s el texto, 90 s la música) y las de
   Gemini directo, 75 s: un proveedor colgado no deja el `POST` abierto sin fin.
+- `brief` (Worker 1.7.0, STUDIO_V2.md 4.7; lógica en `src/studioBrief.ts`): Gemini escucha las
+  pistas elegidas y escribe un prompt para Lyria. URiT IA acepta una sola parte de audio de hasta
+  1 MiB y 30 s por llamada, así que el Hub sube la escucha en tramos de hasta 30 s (WAV 16 kHz
+  mono) y el Worker hace una llamada de escucha por tramo (`task` `studio_brief_listen`, hasta 3
+  a la vez) y una síntesis solo de texto (`task` `studio_brief`). Resultado `brief`
+  (`lyria_prompt`, `summary_es`, `key`, `bpm`, `intensity`, `style` y listas de instrumentos).
+  Si ninguna llamada llegó al modelo, el `POST` responde el error sin costo; si un tramo o la
+  síntesis falla después, el trabajo queda `FAILED` con el costo de lo que llegó. Peor caso: 3
+  rondas de escucha y la síntesis, hasta unos 5 minutos dentro del `POST`.
 - `assist` pide al modelo un JSON con el esquema de sugerencias y el Worker **descarta** las que
   no cumplen el contrato (pista inexistente, parámetro fuera de rango, limitador en una pista).
 - `compose`, `analyze` y `chat` (STUDIO_V2.md 4; lógica en `src/studioV2.ts`):
@@ -251,13 +261,15 @@ URiT IA, CONTRACT_V1.md 4A), `STUDIO_RATE_ASSIST_USD` (0.05 por consulta),
 `STUDIO_RATE_COMPOSE_USD` (0.05 por consulta), `STUDIO_RATE_ANALYZE_USD_PER_MIN` (0.80: el
 workflow por defecto separa y analiza; 0.30 no cubría la separación) y `STUDIO_RATE_CHAT_USD`
 (0.03 por vuelta) más `STUDIO_RATE_CHAT_USD_PER_32KB` (0.015 por cada 32 KB completos de
-conversación) y `STUDIO_RATE_CHAT_LISTEN_USD` (0.002 por vuelta que escucha un fragmento).
+conversación) y `STUDIO_RATE_CHAT_LISTEN_USD` (0.002 por vuelta que escucha un fragmento),
+`STUDIO_RATE_BRIEF_LISTEN_USD` (0.01 por tramo que escucha `brief`) y `STUDIO_RATE_BRIEF_USD`
+(0.03 por la síntesis de `brief`).
 `STUDIO_RATE_LYRIA_USD_PER_30S` ya no se lee.
 
-Escuchar a pedido en el chat (STUDIO_V2.md 4.3.5): `STUDIO_CHAT_LISTEN` (`"0"` en
-`wrangler.jsonc`) apaga los fragmentos de audio; con otro valor que `"1"`, un chat con `audio`
-responde 503 `provider_unavailable` con `"detail": "listen_disabled"`. Se prende cuando URiT IA
-acepte audio en `/v1/text` (docs/PLAN_ESTUDIO_V2.md, anexo 7.2).
+Escuchar a pedido en el chat (STUDIO_V2.md 4.3.5) y `brief` (4.7): `STUDIO_CHAT_LISTEN` (`"1"`
+en `wrangler.jsonc` desde el 2026-11-23, cuando URiT IA 0.4.0 empezó a aceptar audio en
+`/v1/text`); con otro valor que `"1"`, un chat con `audio` o un `brief` responde 503
+`provider_unavailable` con `"detail": "listen_disabled"`.
 
 Errores propios del Estudio: 400 `bad_session_id` / `bad_session` / `bad_asset` / `bad_job` /
 `empty_body` / `incomplete_upload`, 403 `not_a_spender`, 404 `no_session` / `no_asset` /

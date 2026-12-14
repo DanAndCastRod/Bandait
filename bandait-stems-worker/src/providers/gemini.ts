@@ -210,7 +210,12 @@ export const geminiText: TextProvider = {
   async json(env: Env, fetchFn: FetchLike, call: JsonCall): Promise<TextResult<unknown>> {
     const payload = (withSchema: boolean) => ({
       systemInstruction: { parts: [{ text: call.system }] },
-      contents: [{ role: 'user', parts: [{ text: call.user }] }],
+      contents: [{
+        role: 'user',
+        parts: call.audio
+          ? [{ text: call.user }, { inlineData: { mimeType: call.audio.mime_type, data: call.audio.data } }]
+          : [{ text: call.user }],
+      }],
       generationConfig: { responseMimeType: 'application/json', maxOutputTokens: MAX_OUTPUT_TOKENS, ...(withSchema ? { responseJsonSchema: providerSchema(call.schema) } : {}) },
     });
     const result = await generate(env, fetchFn, payload(true), () => payload(false));

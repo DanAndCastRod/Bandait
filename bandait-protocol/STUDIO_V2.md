@@ -1,4 +1,4 @@
-# Estudio v2: pistas de instrumento, clips MIDI, marcas y trabajos `compose`, `analyze` y `chat`
+# Estudio v2: pistas de instrumento, clips MIDI, marcas y trabajos `compose`, `analyze`, `chat` y `brief`
 
 Fecha: 2026-11-19. Estado: normativo para el Estudio Bandait v2 (`docs/PLAN_ESTUDIO_V2.md`).
 Ejemplo canónico en `fixtures/studio_session_v2.json`; herramientas del asistente en
@@ -579,6 +579,7 @@ usuario la acepta, cada aceptación como un paso de deshacer.
 | `compose` | `prompt`, `bpm`, `key`, `beats_per_bar`, `length_bars`, `role`, `context` | `ASSIST_PROVIDER`: `urit` (por defecto) o `gemini` | dentro del `POST`, como `assist` |
 | `analyze` | `asset_id`, `duration_s` | Music.AI, workflow `MUSICAI_ANALYZE_WORKFLOW` o, si falta, `MUSICAI_WORKFLOW` | asíncrona, como `separate` |
 | `chat` | `messages`, `session_summary`, `tool_mode` | `ASSIST_PROVIDER`: `urit` (por defecto) o `gemini` | dentro del `POST`, como `assist` |
+| `brief` | `prompt`, `bpm`, `key`, `beats_per_bar`, `start_bar`, `bars`, `instrumental`, `tracks`, `metrics`, `listen` (4.7) | `ASSIST_PROVIDER`: `urit` (por defecto) o `gemini`; exige `STUDIO_CHAT_LISTEN` = `"1"` | dentro del `POST`, varias llamadas (4.7) |
 
 Con `ASSIST_PROVIDER=anthropic`, `compose` y `chat` responden 503 `provider_unavailable` (solo
 `assist` lo admite). Con `urit` no se fija modelo: manda la cadena de URiT IA
@@ -983,6 +984,7 @@ Se suman a v1 6.6 y 6.7. Tarifas de referencia, sobreescribibles por variable:
 | `chat` | por consulta (cada vuelta), más un recargo por tamaño | `STUDIO_RATE_CHAT_USD` y `STUDIO_RATE_CHAT_USD_PER_32KB` | 0.03 y 0.015 |
 | `chat` con fragmento de audio (4.3.5) | recargo por vuelta que escucha | `STUDIO_RATE_CHAT_LISTEN_USD` | 0.002 |
 | `generate` con `lyria` | por canción (v2 4.6) | `STUDIO_RATE_LYRIA_CLIP_USD` (hasta 30 s) y `STUDIO_RATE_LYRIA_SONG_USD` (más de 30 s) | 0.04 y 0.08 |
+| `brief` (4.7) | por tramo escuchado, más la síntesis | `STUDIO_RATE_BRIEF_LISTEN_USD` y `STUDIO_RATE_BRIEF_USD` | 0.01 y 0.03 |
 
 - `analyze`: el workflow por defecto (`MUSICAI_WORKFLOW`, `stems-workflow-releven-bandait`)
   también separa stems, así que la tarifa por defecto es la de `separate` (0.50) más el análisis
@@ -1003,9 +1005,10 @@ La entrada del gasto del mes (v1 6.7) usa `provider` `urit`, `gemini` o `musicai
 {"job_id", "kind": "compose", "status": "SUCCEEDED", "notes", "length_beats", "description", "cost_usd"}
 {"job_id", "kind": "analyze", "status": "SUCCEEDED", "analysis", "cost_usd"}
 {"job_id", "kind": "chat",    "status": "SUCCEEDED", "reply", "tool_calls", "cost_usd"}
+{"job_id", "kind": "brief",   "status": "SUCCEEDED", "brief", "cost_usd"}
 ```
 
-`STARTED` y `FAILED` como en v1. En estos tres no hay `IMPORTING`.
+`STARTED` y `FAILED` como en v1. En estos cuatro no hay `IMPORTING`.
 
 En `analyze`, si una salida JSON de Music.AI no se puede descargar en ese momento (red o 5xx), el
 `GET` responde `STARTED` sin cerrar el trabajo y el siguiente `GET` la vuelve a pedir. Un
@@ -1046,6 +1049,71 @@ para generar. El cuerpo de `POST .../jobs` no cambia.
 | 504 `time_budget_exhausted`, o la espera de 90 s del Worker | `FAILED` ("Lyria tardó demasiado..."); URiT lo cuenta como cobrado y el Worker también |
 | otro error (400, 413, 5xx, 502 `provider_error`, red) | `POST` 502 `provider_failed`, sin costo ni registro |
 
+### 4.7 `brief`: Gemini escucha las pistas y escribe el prompt para Lyria (Worker 1.7.0)
+
+Antes de `generate`, el músico puede pedir que Gemini (por URiT IA) **escuche completas** las
+pistas que eligió en el tramo pedido y escriba un prompt para Lyria que siga su tonalidad, tempo,
+intensidad y estilo, y que diga qué instrumentos agregar y cuáles evitar. El trabajo no genera
+audio ni modifica la sesión: devuelve un texto que el Hub muestra, deja editar y usa en `generate`
+**tal cual**, sin el contexto de acompañamiento armado en el Hub.
+
+URiT IA acepta por llamada de texto **una** parte de audio, de hasta 1 MiB y 30 s. Por eso la
+escucha viaja partida en tramos y el Worker hace dos pasos:
+
+1. Escucha: una llamada de texto por tramo (`task` `studio_brief_listen`), con el audio adjunto
+   como en 4.3.5 y un esquema JSON de notas de escucha (tonalidad, sensación de tempo,
+   intensidad 0 a 10, curva de energía, estilo, instrumentos, registro libre, armonía). Hasta 3
+   llamadas a la vez, en el orden de los tramos.
+2. Síntesis: una llamada solo de texto (`task` `studio_brief`) con todas las notas, los datos de
+   la sesión, el pedido del músico y las mediciones, que devuelve el prompt y un resumen en
+   español.
+
+Si URiT sube su límite de audio por llamada, los dos pasos se pueden juntar en una sola llamada.
+
+```
+brief
+  prompt         string 1..1000, lo que el músico quiere generar (texto libre)
+  bpm            number 40..260, de la sesión
+  key            string 1..12 o null, de la sesión
+  beats_per_bar  integer 1..12
+  start_bar      integer 1..9999, compás desde donde se genera
+  bars           integer 1..512, compases pedidos
+  instrumental   boolean
+  tracks         1..16 de {name: string 1..24, role: uno de los roles de v1}, las pistas escuchadas
+  metrics        null o {lufs: number|null, true_peak_db: number|null,
+                         bands: null o {low_db, low_mid_db, high_mid_db, high_db} en -120..0}
+                 medición de la mezcla escuchada hecha en el Hub
+  listen         1..8 de {asset_id, duration_s > 0 y <= 30, offset_s >= 0}, ids distintos y
+                 offset_s estrictamente creciente: los tramos, en orden
+```
+
+- Cada tramo es un audio ya subido con `PUT .../assets/<asset_id>.wav` (o `.mp3`), igual que el
+  `Listen` de 4.3.5: si falta alguno, 404 `no_asset`; si alguno pesa más de 1048576 bytes, 400
+  `bad_job`. Todo se comprueba antes de estimar o cobrar.
+- Sin `STUDIO_CHAT_LISTEN` = `"1"`: 503 `provider_unavailable` con `"detail": "listen_disabled"`,
+  también al estimar. La estimación de `brief`, como la de `chat`, trae `"listen": true|false`.
+- Lo que sube el Hub: solo las pistas elegidas, en el tramo `[start_bar, start_bar + bars)`. Si
+  ese tramo no tiene audio de esas pistas, desde el principio de ellas. Hasta 240 s en total,
+  partidos en tramos iguales de hasta 30 s, WAV PCM 16 bit mono 16000 Hz.
+- Resultado (4.5): `brief` es
+  `{lyria_prompt, summary_es, key, bpm, intensity, style, instruments_present, instruments_to_add, instruments_to_avoid}`.
+  `bpm` es siempre el de la sesión; `key` es el de la sesión si lo tiene y, si no, el que se
+  escuchó; `intensity` 0..10 o null. `lyria_prompt` no trae tempo, tonalidad, duración ni
+  "instrumental only": esas líneas las agrega `generate` (4.6) y el Worker las quita si el modelo
+  las escribió.
+- Costo: `STUDIO_RATE_BRIEF_LISTEN_USD` por tramo más `STUDIO_RATE_BRIEF_USD` por la síntesis
+  (`seconds` de la entrada del gasto: la suma de los tramos). El costo real es la suma del
+  `usage.estimated_usd` de cada llamada que llegó al modelo o, si no vino, la tarifa de esa llamada.
+- Tiempo: cada llamada espera hasta 75 s. Con 8 tramos son 3 rondas de escucha y la síntesis: en el
+  peor caso unos 5 minutos dentro del `POST`.
+
+| Lo que pasa | Resultado |
+|---|---|
+| Ninguna llamada llegó al modelo (configuración, red, 5xx de URiT) | `POST` 503 `provider_unavailable` o 502 `provider_failed`, sin costo ni registro |
+| Un tramo falla después de que otros llegaron al modelo | `FAILED` ("No se pudo escuchar el tramo X de N: ..." o "El proveedor rechazó la escucha del tramo X de N. ..."), con el costo de lo que llegó; no se lanzan más tramos y se esperan los que estaban en curso |
+| La síntesis la rechaza el proveedor | `FAILED`, con el costo de la escucha |
+| La síntesis responde algo sin un prompt usable | `FAILED` ("Gemini no devolvió un prompt que se pueda usar. Intenta de nuevo."), con costo |
+
 ## 5. Variables del Worker (se suman a v1 8)
 
 | Nombre | Tipo | Uso |
@@ -1058,6 +1126,7 @@ para generar. El cuerpo de `POST .../jobs` no cambia.
 | `MUSICAI_ANALYZE_WORKFLOW` | variable | workflow de `analyze`; vacío: `MUSICAI_WORKFLOW` |
 | `STUDIO_CHAT_LISTEN` | variable | `"1"` acepta fragmentos de audio en el chat (4.3.5); cualquier otro valor, no. En `wrangler.jsonc` vale `"0"` |
 | `STUDIO_RATE_CHAT_LISTEN_USD` | variable | recargo de `chat` cuando escucha un fragmento |
+| `STUDIO_RATE_BRIEF_LISTEN_USD`, `STUDIO_RATE_BRIEF_USD` | variables | tarifas de `brief` (4.7): por tramo escuchado y por la síntesis. `brief` también exige `STUDIO_CHAT_LISTEN` = `"1"` |
 
 `compose` y `chat` usan las mismas variables del proveedor que `assist` (`ASSIST_PROVIDER`,
 `URIT_AI_TOKEN`, `URIT_AI_URL`, `URIT_AI_CONSUMER`, `ASSIST_API_KEY`, `ASSIST_MODEL` solo con

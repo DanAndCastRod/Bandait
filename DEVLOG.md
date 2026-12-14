@@ -2030,3 +2030,201 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
   - Daniel Castaneda debe ejecutar `docs/sql/bandas_compartidas.sql` completo en el editor SQL de Supabase para activar "Activo" (sin eso el Hub sigue funcionando y todos salen "Invitado"). Cada integrante sale "Activo" desde la siguiente vez que abra el Hub después de la migración.
   - Suite de Playwright completa sin correr desde el PR #72 (memoria del equipo); revisión en tablet por Daniel Castaneda.
   - Botones de Ensayo "IR A STEMS Y PISTAS" a la ficha directa; `viewOfSource` en `App.tsx`; concurrencia del manifiesto en el panel de stems.
+
+### [2026-12-07] - Hub como PWA sin conexión (service worker) y publicación del líder v2.4.0
+* **Sprint / Módulo:** `bandait-leader-web` (`vite.config.ts`, `sw/hub-sw.template.js`, `src/main.tsx`), `landing/_headers`, `landing/hub`; release del líder (etiqueta `v2.4.0`). Pedido de Daniel Castaneda: "haz ambas" (service worker del Hub y versión nueva del instalador). Agente: Claude Code (Opus 5.5).
+* **Estado encontrado:** el Hub tenía manifiesto e íconos (instalable) pero ningún service worker (`grep serviceWorker` sin resultados en `src/`): sin red no abría. La app de músicos sí lo tiene (vite-plugin-pwa). El último instalador publicado era `v2.3.0` (2026-10-31), anterior a la marca nueva (`00f3b2d`, 2026-12-01) y a 130 commits; `APP_VERSION` ya decía `2.4.0` desde `cf80fc7` (2026-10-31) sin etiqueta publicada.
+* **Acción técnica realizada:** service worker propio, sin dependencias nuevas (el instalador de paquetes pasa por la red corporativa): un plugin de Vite en `vite.config.ts` genera `dist/sw.js` desde la plantilla con la lista de archivos del build (sin source maps) y una versión que es el hash de esa lista. Estrategia: solo GET del mismo origen dentro del alcance (la nube nunca se intercepta); navegaciones red primero con respaldo del índice guardado bajo la raíz del alcance (no `index.html`, porque Cloudflare lo redirige y una respuesta redirigida no contesta una navegación); archivos del build caché primero y guardados al instalar, así el Estudio abre sin red aunque nunca se haya visitado; versión nueva sin `skipWaiting` (toma el control al cerrar las pestañas). Registro solo en producción y contexto seguro. `_headers`: `/hub/sw.js` sin caché HTTP.
+* **Verificación (resultado literal):** `npm run lint` sin errores, `tsc -b` limpio, build correcto (`dist/sw.js 3.73 kB`). Prueba contra `vite preview` del build de producción con Playwright (script de una vez, no versionado): `sw {"scope":"http://localhost:4174/","active":"activating","cacheNames":["bandait-hub-209050cb45a3"],"entries":27}`, luego sin red: `ok offline: el Hub abre` y `ok offline: el Estudio (trozo perezoso) abre desde la cache`. No probado bajo `/hub/` en Cloudflare ni en la tablet.
+* **Errores propios:** el primer build reemplazó `__PRECACHE__` en el comentario de la plantilla y no en el código; el service worker fallaba al instalar y el navegador lo descartaba sin aviso (`regs: []`). Corregido reemplazando la línea completa y con un `this.error` si la plantilla cambia.
+* **Pendientes:**
+  - Confirmar en la tablet: instalar el Hub desde `/hub/`, abrirlo una vez con red y luego en modo avión.
+  - Prueba E2E versionada del modo sin conexión (hoy los E2E usan el servidor de desarrollo, sin service worker).
+  - Revisar que el Release `v2.4.0` publique el instalador y que el ícono nuevo se vea en Windows.
+
+### [2026-12-07] - Plan del Estudio de escritorio con motor nativo y cambio de la directiva de audio
+* **Sprint / Módulo:** Arquitectura / `docs`, `CLAUDE.md`, `BIOSCODE.md`, `bandait-leader/README.md`
+* **Acción técnica realizada:**
+  - Nuevo `docs/PLAN_ESTUDIO_DESKTOP_MOTOR_NATIVO.md`. Responde a lo que pidió Daniel Castañeda:
+    - grabar por ASIO a baja latencia;
+    - VST y emulación de amplificadores;
+    - sesión compartida asíncrona y ensayo presencial por la LAN;
+    - mezcla en vivo por salidas analógicas y por Wi-Fi;
+    - tablet como mezclador con mezcla inteligente;
+    - warp, automatización, grabación en bucle y loops.
+  - La directiva 1 pasa de "no transmitir audio" a "la sincronía son instrucciones de tiempo, nunca audio". Se permite emitir mezclas de monitoreo por el Wi-Fi del escenario como capa adicional. Decisión de Daniel Castañeda del 2026-12-07.
+* **Decisiones:**
+  - Motor propio en Rust: `cpal`/ASIO, VST3 (SDK MIT desde la 3.8), CLAP, Signalsmith Stretch, NAM, interfaz en Tauri reutilizando el React del Estudio.
+  - Antes de seguir, una prueba de corte de dos semanas. Si el hospedaje de VST3 no queda estable, se cambia a Tracktion Engine (GPLv3).
+  - Descartados:
+    - REAPER (Daniel Castañeda);
+    - QtWebEngine (unos 200 MB, ya excluido del empaquetado);
+    - VSTs comerciales en servidores (licencias, latencia).
+* **Verificación:** documento sin código. Las licencias VST3 MIT y ASIO GPLv3 se tomaron de las notas de prensa de Steinberg (oct-2025) citadas por la prensa del sector. El texto exacto queda por verificar antes de publicar un binario. Sin medir: ninguna latencia del documento (Wi-Fi de 40 a 80 ms, ASIO bajo 10 ms) se midió todavía.
+* **Errores propios:** en el primer borrador asumí que el repo no tenía licencia. Tiene `LICENSE` GPLv3, y el análisis de licencias se corrigió con eso.
+* **Pendientes:** ver la sección 13 del plan (la 12 describe la interfaz UMC202HD, agregada el mismo día) (interfaz de audio de Daniel Castañeda para F0, licencia ASIO, WebRTC en el follower por HTTP, contrato v3 antes de F4, CLA para conservar la licencia doble).
+
+### [2026-12-07] - Trabajo `brief`: Gemini escucha las pistas en tramos de 30 s y escribe el prompt para Lyria (Worker 1.7.0)
+* **Sprint / Módulo:** `bandait-stems-worker` (Worker 1.7.0), `bandait-leader-web` (Estudio, sección GENERAR AUDIO), `bandait-protocol/STUDIO_V2.md` 4.7, `e2e/studio-v2.leader-web.spec.ts`, `landing/hub`. Agente: Claude Opus 5.5 (subagente en worktree), por pedido de Daniel Castaneda.
+* **Acción técnica realizada:**
+  - Estado encontrado: GENERAR mandaba a Lyria el texto del músico más un contexto de acompañamiento armado en el Hub a partir del documento (nombres, roles, notas), sin que nadie escuchara el audio. URiT IA acepta en `/v1/text` una sola parte de audio por llamada, de hasta 1 MiB y 30 s; no se tocó URiT.
+  - Worker: nuevo `src/studioBrief.ts` (validación, esquemas, prompts, orquestación `runBrief` sin R2 ni red) y despacho en `src/studioJobs.ts` (no en `studioV2.ts`, que ya es largo). Una llamada de escucha por tramo (`task` `studio_brief_listen`, audio `inline`, hasta 3 a la vez, en orden) y una síntesis solo texto (`task` `studio_brief`) que devuelve `lyria_prompt`, `summary_es`, tonalidad, bpm, intensidad, estilo y listas de instrumentos. `bpm` siempre el de la sesión; `key` el de la sesión o, si falta, el escuchado. El Worker quita del prompt las líneas de tempo, tonalidad, duración e "instrumental only" porque `generate` (4.6) las agrega. `JsonCall.audio` nuevo en `providers/types.ts`, enviado por `urit.ts` (parte `inline`) y `gemini.ts` (`inlineData`). Exige `STUDIO_CHAT_LISTEN` = `"1"` (si no, 503 `listen_disabled`, también al estimar); cada tramo debe existir en `assets/` y pesar <= 1 MiB (404 `no_asset` / 400 `bad_job`), comprobado antes de estimar o cobrar. Tarifas nuevas `STUDIO_RATE_BRIEF_LISTEN_USD` (0.01 por tramo) y `STUDIO_RATE_BRIEF_USD` (0.03 la síntesis); la estimación es `n * escucha + síntesis` y trae `listen`. `GET` devuelve `{brief, cost_usd}`. `brief` agregado a `KINDS` y a la tabla de errores del MCP (`src/mcp.ts`) y a `bandait_salud` (tarifas). `VERSION` 1.6.0 -> 1.7.0.
+  - Cobro de fallas parciales: si ninguna llamada llegó al modelo, la reserva se revierte y el `POST` responde 503/502 sin registro (igual que un rechazo del proveedor en compose/chat). Si alguna llegó, el trabajo queda `FAILED` con un texto en español ("No se pudo escuchar el tramo X de N: ...", "Se escucharon las pistas, pero el proveedor rechazó la escritura del prompt...", "Gemini no devolvió un prompt que se pueda usar...") y se cobra la suma de lo que llegó (`usage.estimated_usd` o la tarifa de esa llamada). Tras una falla no se lanzan más tramos y se esperan los que estaban en curso.
+  - Hub: botón ESCUCHAR Y ESCRIBIR PROMPT (GEMINI) en GENERAR AUDIO, visible con "con pistas" marcado y si el Worker anuncia `listen` (se sondea con una estimación de `chat`, gratuita, al abrir la sección). `briefListenRange` toma el tramo pedido de las pistas elegidas o, si no tiene audio, desde su principio, hasta 240 s; `partitionListen` lo parte en tramos iguales de hasta 30 s (máximo 8). `renderBriefListen` (`chatAudio.ts`) renderiza una vez la mezcla de esas pistas, mide LUFS, pico real y bandas (`listenedMixMetrics`) y remuestrea cada tramo a WAV 16 kHz mono 16 bit. `prepareBriefListen` (`studioState.ts`) los sube con `putAsset`, la misma ruta que ESCUCHAR FRAGMENTO, solo cuando la estimación pide `no_asset`. Lanza con cotización y confirmación por `useJobFlow` (nuevo `onSucceeded`). Muestra `summary_es`, los datos y un campo editable con `lyria_prompt`; GENERAR usa ese texto tal cual, sin `accompanimentContext`; el prompt se marca viejo si cambian pistas, compás de inicio o compases (`briefInputKey`). `generateRequestForSession` recibe `fallbackKey` para usar la tonalidad escuchada cuando la sesión no tiene. `LISTEN_DISABLED_MESSAGE` generalizado para chat y generar.
+  - Docs: `STUDIO_V2.md` 4.7 nueva, filas en 4, 4.4, 4.5 y 5; README del Worker; comentario de `wrangler.jsonc` (de paso se corrigió "0.02" a "0.002" en la tarifa de escucha del chat, que en el código vale 0.002) y el párrafo del README que decía que la escucha seguía apagada (en `wrangler.jsonc` vale "1" desde el 2026-11-23).
+* **Impacto en Audio / Red / UI:** Sin efecto en escenario (leader y follower no cambian). En el Estudio, Lyria puede recibir un texto escrito por alguien que oyó las pistas. Peor caso de tiempo: 8 tramos = 3 rondas de escucha más la síntesis, cada llamada con espera de 75 s, unos 5 minutos dentro del `POST` (no verificado contra Cloudflare). Memoria en el navegador: un render estéreo a la frecuencia de la sesión de hasta 240 s (cerca de 92 MB en float32 a 48 kHz, cálculo, no medido).
+* **Verificación y Pruebas:**
+  - Worker `npm test`: `# tests 112`, `# pass 112`, `# fail 0` (pruebas nuevas en `tests/studioV2.test.ts`: escucha apagada, validación, 404 y 1 MiB, estimación 0.06 por defecto y 0.035 con tarifas propias, 429 al tope, orquestación completa con fetch falso (costo 0.023 por `usage`, tonalidad de la sesión, líneas agregadas quitadas, `seconds` 61.74), tonalidad escuchada sin la de la sesión, pico de concurrencia 3 con la síntesis después de los 7 tramos, fallas (bloqueado 0.03, tramo rechazado 0.05, prompt vacío 0.11, síntesis rechazada 0.14), todo rechazado 503/502 sin costo ni registro, `inlineData` con Gemini directo). `npm run typecheck`: sin errores.
+  - Hub `npm run verify:logic`: todas las suites en 0 fallas; `verify-studio-brief.ts` `11 ok, 0 con falla`. `npm run lint`: exit 0. `npm run build`: `✓ built` (solo el aviso de tamaño de chunk de siempre).
+  - Playwright, solo este spec: `npx playwright test e2e/studio-v2.leader-web.spec.ts` -> `13 passed (26.9s)`, con dos casos nuevos: escucha en tramos WAV mono 16 kHz subidos antes de lanzar, prompt editable, marca de viejo al cambiar el compás de inicio y GENERAR con el prompt editado tal cual; y sin `listen` el botón no aparece. El Worker simulado acepta `brief`, responde `listen`, exige los PUT de los tramos (404 `no_asset` hasta entonces) y lee la cabecera WAV.
+  - `npm run build:landing hub`: `[build-landing] landing/hub actualizado`.
+  - NO verificado: las tarifas (0.01 y 0.03 son estimaciones, no precios de URiT); la calidad musical del prompt con el modelo real; el tiempo real de un brief de 8 tramos contra URiT y Cloudflare; que URiT acepte el WAV de 30 s (960044 bytes) en producción, aunque cabe en su límite de 1 MiB.
+* **Errores propios:** una prueba usaba `'minimum' in JSON.stringify(...)` (operador `in` sobre un string) en vez de `.includes`; un mensaje decía "escucha de el tramo"; una variable sin uso que lint marcó; el primer caso e2e hacía clic en el botón de Gemini sin escribir antes el pedido (el botón está deshabilitado sin texto, comportamiento correcto) y se corrigió la prueba. `npx tsc` falló al principio porque el worktree no tenía `node_modules` (se resolvió con `npm ci`).
+* **Pendientes:**
+  - Si URiT IA sube su límite de audio por llamada (más de una parte o más de 30 s), juntar escucha y síntesis en una sola llamada (`src/studioBrief.ts`, comentario de cabecera).
+  - Daniel Castaneda: si quiere otras tarifas, configurar `STUDIO_RATE_BRIEF_LISTEN_USD` y `STUDIO_RATE_BRIEF_USD` en el Worker; `STUDIO_CHAT_LISTEN` debe seguir en `"1"` para que el botón aparezca. Desplegar el Worker 1.7.0 antes de publicar el Hub: el botón se muestra según la estimación de `chat`, así que con el Worker 1.6.0 aparece pero la cotización de `brief` falla con `bad_job`.
+  - Probar un brief real contra URiT y medir el tiempo; si se acerca al límite de Cloudflare, pasar a Cloudflare Queues como en `generate`.
+  - Los tramos quedan en `assets/` como audios huérfanos (igual que los fragmentos del chat); los limpia `_cleanup`, no se borran solos.
+* **Integración y despliegue (2026-12-07, sesión principal):**
+  - La rama del agente partía de `072ffa7`. Se aplicaron sus dos commits de código sobre `main`, se resolvió el choque del DEVLOG conservando las dos entradas y se regeneró `landing/hub` sobre `main`, para no perder el service worker del PR #74.
+  - Verificación local:
+    - Worker: 112 de 112 pruebas y `tsc` ok.
+    - Hub: `verify:logic` exit 0 y lint ok.
+  - PR #76: CI 5/5 en verde.
+  - **Caída de GitHub Actions (2026-12-07, alrededor de las 19:15 UTC, "major_outage" en githubstatus):**
+    - el CI de `main` tras fusionar el PR #74 quedó en `startup_failure`;
+    - el PR #75, solo documentación, se fusionó con un único check (Cloudflare Pages) sin que yo notara la caída. Error propio.
+  - El Worker 1.7.0 se desplegó por ClipVault (`releven-deploy-cloudflare-api-key`) antes de fusionar. Versión de Cloudflare `f28f274c-1845-4400-8c30-1acce3aad14c`, cron `17 4 * * *` intacto. `GET /v1/health` responde `{"ok":true,"version":"1.7.0"}`. Después se fusionó el PR #76 (`e522258`).
+
+### [2026-12-12] - SYNC RELEVEN: la migración del catálogo de [SIC] ya no duplica canciones ni pisa el catálogo de Releven
+* **Sprint / Módulo:** `bandait-leader-web` (`services/relevenSync.ts`, `components/RelevenSyncModal.tsx`), `scripts/verify-releven-sync.ts`, `e2e/releven-sync.leader-web.spec.ts`, `landing/hub`. Pedido de Daniel Castaneda: revisar la sincronización pendiente de pistas entre Releven y Bandait y cómo hacer la migración. Agente: Claude Code (Opus 5.5).
+* **Estado encontrado:** el modal SYNC RELEVEN (commit `5b5e5b5`, 2026-12-07, de otro agente, sin entrada en este DEVLOG) habla con `GET/POST https://api.releven.cc/api/core/tracks/bandait-sync/`. Releven (D1, `workers/releven-api/src/modulos/core/bandait_sync.ts`) ya tenía cargadas 77 canciones de [SIC] desde los Excel, cada una con un id armado con el título (`sic-<titulo>` o `cover-<artista>-<titulo>`). Leyendo el código, sin correr nada contra producción, había cuatro problemas:
+  1. TRAER: si una canción de Releven coincidía por título con una de Bandait, el resultado tomaba el id de Releven (`id: incoming.id || existing?.id`). `saveSong` guarda por id, así que quedaba una canción NUEVA al lado de la vieja; la vieja conservaba los stems en R2, el análisis, las sesiones del Estudio y los setlists.
+  2. El hub comparaba títulos exactos en minúsculas; Releven usa `slugify` sin tildes ni signos y alias (`mss-white` = `miss-white`). "Sabes Bien!" contra "Sabes bien" daba otra canción.
+  3. TRAER pisaba BPM, tono, duración, afinación y notas de Bandait con los de Releven (los del Excel).
+  4. ENVIAR inventaba origen y etapa ("original"/"idea") cuando Bandait no los tenía. Releven (`extraerCamposCancion`) aplica cualquier valor no vacío, así que se habrían perdido las etapas y los covers corregidos a mano el 2026-12-10. Además la vista previa del envío solo mostraba totales.
+* **Corrección aplicada:**
+  - `relevenTitleKey`: la misma clave de título que Releven (NFKD, solo ASCII, `slugify` y alias). La usan TRAER y `findRelevenMatch`.
+  - TRAER sobre una canción existente (`mergeIntoExisting`): conserva el id y lo musical de Bandait (título, BPM, compás, tono, secciones, afinación, stems, notas) y solo llena lo que está vacío. De Releven toma lo de catálogo: origen, etapa, maqueta y Spotify. Una canción nueva entra con el id de Releven, que vale para R2 (`SONG_RE`).
+  - ENVIAR lee antes el catálogo de Releven (GET, covers incluidos). Si la canción de Bandait no tiene origen, etapa, artista original de un cover, maqueta o Spotify, manda los que ya tiene Releven. Lo que Bandait sí tiene manda sobre Releven.
+  - El modal explica el orden (ENVIAR antes de traer la primera vez), muestra la vista previa del envío campo a campo (`antes → después`) y ya no corta la lista de TRAER en 40.
+* **Verificación (resultado literal):**
+  - `npm run lint` sin errores; `npx tsc -b` limpio; `npm run verify:logic` salida 0, con `verify-releven-sync: OK` y casos nuevos: clave de título, id conservado, alias, envío con los datos de Releven y GET antes del POST.
+  - `npm run build` correcto; `landing/hub` regenerado con `npm run build:landing`. Los cambios que dejó en `landing/app` eran solo de espacios y de `sw.js`, sin cambio en la PWA, y se descartaron.
+  - Playwright `e2e/releven-sync.leader-web.spec.ts`: `2 passed`, con la API de Releven simulada. Se corrió con una copia temporal del config en los puertos 5183/5184, porque el 5173 lo ocupaba un servidor de otro proyecto (Takta) y Playwright lo reutilizaba. La copia se borró y no se versiona.
+  - No verificado: la suite e2e completa; las pruebas nuevas no se corrieron contra el código viejo; nada contra `api.releven.cc`.
+* **Decisiones:**
+  - Bandait manda en lo musical y Releven en el catálogo. Así una migración no borra lo que cada lado ya tenía curado.
+  - La migración arranca enviando: el primer envío enlaza, porque Releven guarda el id de Bandait en `bandait_song_id` de la fila que coincide por título. Después, al traer, las canciones enlazadas coinciden por id.
+  - No se tocó Releven. Su `extraerCamposCancion` sigue poniendo "original"/"idea" cuando falta el dato; el hub ya no lo provoca, pero otro cliente sí podría.
+* **Pendientes (Daniel Castaneda, después de fusionar):**
+  1. Respaldo de la base de Releven (`wrangler d1 export releven-api --remote --output <archivo>`, vía ClipVault) y del catálogo de Bandait.
+  2. CANCIONES, SYNC RELEVEN, ENVIAR A RELEVEN: revisar la vista previa. Las "nuevas" deben ser canciones que no existen en Releven (si una existe con otro nombre, agregar su alias en Releven y en `RELEVEN_TITLE_ALIASES`). En las "actualizadas" no debe cambiar ni origen ni etapa sin motivo. Luego CONFIRMAR ENVÍO.
+  3. TRAER DE RELEVEN y APLICAR. Revisar que la cuenta dé las 77 de Releven más las que solo estaban en Bandait, que los setlists sigan apuntando a las mismas canciones y que los stems sigan donde estaban.
+  4. Releven (opcional): que `extraerCamposCancion` no ponga "original"/"idea" cuando el campo no viene.
+
+### [2026-12-13] - SYNC RELEVEN: entrar con usuario y contraseña en vez de pegar un JWT, y CORS del hub en Releven
+* **Estado encontrado:**
+  - El modal pedía un "BEARER TOKEN" pegado a mano. Desde el 2026-11-18 el access de Releven dura 15 minutos y el panel lo guarda solo en memoria, así que Daniel Castaneda no tenía de dónde sacarlo.
+  - Además, `api.releven.cc` no aceptaba llamadas desde el hub. Se hizo una sola prueba de preflight con curl: `OPTIONS /api/core/tracks/bandait-sync/` y `/api/auth/login/` con `Origin: https://bandait.releven.cc` respondieron 200 sin `Access-Control-Allow-Origin`; con `Origin: https://ecosystem.releven.cc` sí lo trajeron. El sync no podía funcionar en producción aunque hubiera token. El PR #79 no lo detectó porque sus pruebas simulan Releven.
+* **Corrección:**
+  - `services/relevenSync.ts`:
+    - `loginToReleven` hace `POST /api/auth/login/` sin `use_cookie`: Releven devuelve access y refresh en el cuerpo, como al MCP. Si el identificador trae `@` se manda como `email`.
+    - `relevenRequest`: ante un 401 renueva una vez con `/api/auth/token/refresh/` (el refresh rota) y repite la llamada. Si el refresh no sirve, avisa con `onSession(null)` y pide volver a entrar. El GET y el POST de un mismo envío usan la sesión renovada.
+    - `logoutFromReleven` revoca access y refresh.
+    - Los fallos de red o de CORS dan un mensaje que nombra CORS.
+  - `RelevenSyncModal.tsx`:
+    - formulario "USUARIO O CORREO DE RELEVEN" + "CONTRASEÑA" + ENTRAR A RELEVEN; con sesión muestra "CONECTADO COMO ..." y SALIR;
+    - TRAER y ENVIAR quedan deshabilitados sin sesión;
+    - la sesión va en `sessionStorage` (`bandait.releven.session`), se borra al cerrar la pestaña, y la clave vieja `bandait.releven.authToken` se elimina al abrir. La contraseña no se guarda.
+  - Releven, PR DanAndCastRod/Releven#36: `https://bandait.releven.cc` entra en `ORIGENES_POR_DEFECTO`. La cookie del panel sigue limitada a sus orígenes. Bitácora allá: `docs/bitacora/2026-12-13_cors-hub-bandait.md`.
+* **Verificación:**
+  - Hub: `npm run lint` limpio; `npx tsc -b` limpio; `npm run verify:logic` exit 0; `npm run build` OK.
+  - `scripts/verify-releven-sync.ts`, casos 8 a 11 nuevos:
+    - cuerpo del login con usuario y con correo;
+    - error 400 y error de red;
+    - 401, refresh, reintento con el access nuevo y POST con la sesión renovada;
+    - refresh rechazado sin bucle;
+    - logout.
+  - Playwright `e2e/releven-sync.leader-web.spec.ts`: `2 passed`. Las dos pruebas entran con un login simulado; ENVIAR verifica `Authorization: Bearer` en GET y POST, y que SALIR revoca y borra la sesión. Se corrió con un config temporal en el puerto 5183 porque el 5173 lo ocupaba otro proyecto; ese config no se versiona.
+  - Releven: `npm test` 495/495.
+  - No verificado:
+    - el login real contra `api.releven.cc`, porque falta el despliegue de Releven;
+    - la apariencia del formulario: no se tomó captura.
+* **Decisiones:**
+  - Usuario y contraseña en lugar de "Entrar con Google": el login externo de Releven termina en una cookie del panel y en un redirect a `ecosystem.releven.cc`, y no sirve para otro origen.
+  - Si Daniel Castaneda entra a Releven solo con Google, tiene que crear una contraseña con la recuperación por correo de Releven.
+  - Se descartó un proxy en el Worker de Bandait: suma un salto y otro lugar por donde pasan las credenciales.
+* **Pendientes:**
+  1. Daniel Castaneda: fusionar Releven#36 y desplegar `releven-api-d1`. Antes, confirmar que en Cloudflare no exista el secreto `CORS_ALLOWED_ORIGINS`; si existe, agregarle el dominio del hub.
+  2. Fusionar el PR de Bandait. Después, repetir una vez el preflight y entrar desde el hub.
+  3. Luego seguir con la migración del 2026-12-12, desde el paso 1.
+* **Cierre (2026-12-13, mismo día):** Daniel Castaneda fusionó Bandait#80 y Releven#36.
+  - `wrangler secret list` (vía ClipVault) no mostró `CORS_ALLOWED_ORIGINS`.
+  - `wrangler deploy` de `releven-api-d1` dio la versión `97a97231-23d2-4a1c-8642-90ce4daebc32`.
+  - Se repitió una vez el preflight con `Origin: https://bandait.releven.cc`; ahora responde `Access-Control-Allow-Origin: https://bandait.releven.cc`.
+
+### [2026-12-13] - Letras de [SIC] desde Google Drive: importar llena la letra de las canciones que no tienen
+* **Estado encontrado:**
+  - Daniel Castaneda pidió cargar en Bandait, y después enviar a Releven, las letras de la carpeta de Drive `[SIC] letras` (cuenta de la banda). Se leyeron con el MCP remoto de Google Drive (`drivemcp.googleapis.com`, solo lectura): 27 documentos, de los cuales 5 están vacíos (Another song, Mijmain, Wherever we go, Out of control, Show me what to do) y 22 tienen letra.
+  - De esas 22, 20 corresponden a canciones del catálogo y 2 no están en él (Where is my love, Desnudos al aire).
+  - Con el PR #79, importar desde Releven o desde un JSON maestro nunca tocaba las secciones de una canción que ya existe, porque lo musical es de Bandait. Así no había forma de cargar letras en canciones ya creadas.
+* **Corrección (`services/relevenSync.ts`):**
+  - `mergeIntoExisting`: si la canción no tiene letra en ninguna sección, toma la del ChordPro que llega.
+  - `fillLyrics`:
+    - sin secciones, entran las que llegan;
+    - con estructura sin letra (por ejemplo, del análisis), cada sección existente toma en orden la letra de la siguiente sección que llega del mismo tipo y conserva su id, nombre y compases;
+    - las que sobran van al final con un id que no choca.
+  - Si la canción ya tiene letra, la que llega no entra.
+  - De paso, una canción nueva sin `id` ya no arma ids de sección `undefined-sec-N`: usa el mismo id que recibe la canción.
+* **Datos (fuera del repo, la letra no se versiona):** `Documents/Bandait/letras-sic/` en el PC de Daniel Castaneda:
+  - el texto limpio de Drive;
+  - `sic-letras-json-maestro.json`, con 22 canciones y las 2 nuevas con id `sic-where-is-my-love` y `sic-desnudos-al-aire`;
+  - `sic-letras-secciones.md`, con las secciones propuestas.
+
+  Las secciones se dedujeron porque los documentos no traen nombres de sección: el bloque que se repite es Coro; dos bloques repetidos seguidos son Pre coro + Coro; `[Solo]` es una sección Solo; lo demás son Estrofas. El script de conversión quedó en el scratchpad de la sesión y no se versiona.
+* **Verificación:**
+  - `scripts/verify-releven-sync.ts`, caso 12 nuevo:
+    - canción sin secciones;
+    - canción con estructura sin letra (ids, nombres, compases y orden conservados, la sección que sobra al final);
+    - canción con letra propia que no cambia;
+    - el diff marca `chordpro`.
+  - `npm run lint`, `npx tsc -b`, `npm run verify:logic` (exit 0) y `npm run build`: OK.
+  - El JSON maestro pasó por `diffRelevenImport` real contra un catálogo con los 20 títulos de Releven y sin letras: 2 nuevas y 20 actualizadas, todas con su id original.
+  - No verificado: la importación en el hub real de Daniel Castaneda. No se sabe si alguna de esas canciones ya tenía letra en Bandait; si la tiene, no se toca.
+* **Pendientes (Daniel Castaneda):**
+  1. Fusionar el PR.
+  2. En el hub: CANCIONES, SYNC RELEVEN, IMPORTAR JSON MAESTRO con `Documents/Bandait/letras-sic/sic-letras-json-maestro.json`; revisar la vista previa y aplicar.
+  3. Revisar en el editor las secciones deducidas (sobre todo Desnudos al aire, Kaveh y Sabes Bien!, donde se propuso Pre coro).
+  4. ENVIAR A RELEVEN y confirmar.
+* **Cierre (2026-12-13):** Daniel Castaneda fusionó el PR #81 e hizo los 4 pasos. En Releven, las 20 canciones quedaron con letra y se crearon Where is my love (id 86) y Desnudos al aire (id 87), comprobado con `list_songs` del MCP de Releven.
+
+### [2026-12-13] - Catálogo de [SIC] desde el Drive: las notas que llegan al importar ya cuentan como cambio
+* **Agente:** Claude Code (Opus 5.5).
+* **Alcance:** poblar el catálogo con lo que hay en las carpetas de [SIC] en Google Drive, y un arreglo en la importación del hub.
+* **Estado encontrado:**
+  - Inventario de solo lectura del Drive (fuera del repo, en `Documents/Bandait/drive-sic/inventario.md` e `inventario.json`): 1.968 elementos y 16,9 GB.
+  - Partituras de Guitar Pro del EP:
+    - Al revés: 4/4, tempo 90;
+    - El juego: 4/4, tempo 130;
+    - Nuevo Corazón: 4/4, tempo 123.
+  - En Releven esas tres canciones tienen BPM 120, tono Am y 210 s, valores de relleno. Las pistas de Waves sí traen la duración real: 267, 253 y 296 s.
+  - `diffRelevenImport` (`src/services/relevenSync.ts`) no comparaba `notes`. Una canción que solo recibía notas salía como "sin cambios" y la nota no se aplicaba. Se vio al pasar el JSON del catálogo por el diff real: 9 actualizadas y 7 sin cambios, aunque las 16 traían notas.
+* **Corrección:** `notes` entra en `changedFields`. Lo demás no cambia: las notas solo llenan una canción que no tiene.
+* **Verificación:**
+  - `scripts/verify-releven-sync.ts`, caso 13: una nota nueva cuenta como cambio; una nota propia se conserva.
+  - `npm run lint`, `npx tsc -b`, `npm run verify:logic` (exit 0), `npm run build` y `npm run build:landing`: OK.
+* **Datos (fuera del repo):** `Documents/Bandait/drive-sic/sic-catalogo-json-maestro.json`, con 16 canciones:
+  - créditos de las partituras;
+  - disco y fecha de los masters;
+  - primeras fechas de ensayo, tomadas del nombre de los archivos;
+  - enlace de Spotify del álbum en las 9 canciones publicadas.
+
+  No lleva BPM, tono ni duración porque el hub conserva los de Bandait.
+* **Limitaciones encontradas:**
+  - La herramienta de descarga del MCP de Google Drive pide una confirmación que Claude Code no muestra (`requires user confirmation, which this client does not support`). Sin descarga no se pudieron medir los audios ni leer los `.gp5`.
+  - Las partituras en PDF solo dejan leer títulos, créditos, tempo y algunos nombres de sección; los acordes no salen como texto.
+* **Pendientes (Daniel Castaneda):**
+  1. Fusionar el PR.
+  2. IMPORTAR JSON MAESTRO con `sic-catalogo-json-maestro.json` y ENVIAR A RELEVEN.
+  3. Corregir a mano en el editor el BPM y la duración de Al revés, El juego y Nuevo Corazón.
