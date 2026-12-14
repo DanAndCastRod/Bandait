@@ -82,7 +82,7 @@ define(['./workbox-611d2886'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "index.html",
-    "revision": "c7e0fb624ad7aa90784d7e2dd4cdc55c"
+    "revision": "dc1bbfbb4ac7966cda0f6581b90ea957"
   }, {
     "url": "icon-maskable-512.png",
     "revision": "961bbff372e7e46ebc0e022bb8205595"
@@ -102,16 +102,16 @@ define(['./workbox-611d2886'], (function (workbox) { 'use strict';
     "url": "apple-touch-icon.png",
     "revision": "b63474384d0290c2d7989f1870f430ab"
   }, {
+    "url": "assets/index-DzukRz7Q.js",
+    "revision": null
+  }, {
+    "url": "assets/index-Dkz1kz2O.js",
+    "revision": null
+  }, {
     "url": "assets/index-DeEg3qc2.js",
     "revision": null
   }, {
-    "url": "assets/index-CAYSrdK8.css",
-    "revision": null
-  }, {
-    "url": "assets/index-Bwf0d0I8.js",
-    "revision": null
-  }, {
-    "url": "assets/index-BwM6l6fH.js",
+    "url": "assets/index-B4Pocybt.css",
     "revision": null
   }, {
     "url": "./icon-192x192.png",

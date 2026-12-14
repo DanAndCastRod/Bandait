@@ -442,8 +442,8 @@ export const AuthScreen: React.FC = () => {
                 <span>CONTINUAR CON GOOGLE (PERFIL LOCAL)</span>
               </button>
               <div style={disabledExplainStyle}>
-                <span style={{ color: 'var(--b-cobalt)', fontWeight: 700 }}>Deshabilitado: </span>
-                no hay un Google Client ID configurado (VITE_GOOGLE_CLIENT_ID).{' '}
+                <span style={{ color: 'var(--b-cobalt)', fontWeight: 700 }}>No disponible: </span>
+                Inicio con Google no disponible en este despliegue. Usa correo y contraseña arriba o un perfil local abajo.{' '}
                 <button
                   type="button"
                   onClick={() => {
@@ -452,9 +452,9 @@ export const AuthScreen: React.FC = () => {
                   }}
                   style={linkButtonStyle}
                 >
-                  Agregar un Client ID
-                </button>{' '}
-                o usa la cuenta de nube.
+                  Configurar Client ID propio
+                </button>
+                .
               </div>
             </>
           )}

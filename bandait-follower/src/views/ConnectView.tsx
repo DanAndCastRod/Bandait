@@ -16,6 +16,7 @@ import {
   LogOutIcon,
   CloudIcon,
 } from '../components/Icons'
+import { applyTheme, browserStorage, resolveTheme, saveTheme, ThemeStyle } from '../services/theme'
 import {
   getMusicianProfile,
   saveMusicianProfile,
@@ -46,6 +47,8 @@ interface Props {
   onSettings?: () => void
   onLibrary?: () => void
   onManual?: () => void
+  theme?: ThemeStyle
+  onThemeChange?: (theme: ThemeStyle) => void
 }
 
 interface UrlOverrides {
@@ -95,7 +98,24 @@ const IP_PRESETS = [
   { label: 'LOCALHOST', ip: '127.0.0.1' },
 ]
 
-export default function ConnectView({ onConnect, onArmAudio, onSettings, onLibrary, onManual }: Props) {
+export default function ConnectView({
+  onConnect,
+  onArmAudio,
+  onSettings,
+  onLibrary,
+  onManual,
+  theme: controlledTheme,
+  onThemeChange,
+}: Props) {
+  const [localTheme, setLocalTheme] = useState<ThemeStyle>(() => resolveTheme(browserStorage()))
+  const activeTheme = controlledTheme ?? localTheme
+  const handleSelectTheme = (nextTheme: ThemeStyle) => {
+    setLocalTheme(nextTheme)
+    saveTheme(nextTheme)
+    applyTheme(nextTheme)
+    onThemeChange?.(nextTheme)
+  }
+
   const [ip, setIp] = useState(readStorage('bandait_last_ip') || '192.168.1.100')
   const [port, setPort] = useState(readStorage('bandait_last_port') || '4040')
   const [sessionId, setSessionId] = useState(readStorage('bandait_last_session') || 'default')
@@ -366,9 +386,9 @@ export default function ConnectView({ onConnect, onArmAudio, onSettings, onLibra
       {/* TOP RACK BAR */}
       <div className="connect-topbar">
         <div className="connect-rack-badge">
-          <span style={{ color: 'var(--accent-active)', fontWeight: 800 }}>BANDAIT F-3000</span>
-          <span>//</span>
-          <span>TERMINAL STAGE</span>
+          <span className="connect-rack-brand">BANDAIT F-3000</span>
+          <span className="connect-rack-sep">//</span>
+          <span className="connect-rack-sub">TERMINAL STAGE</span>
         </div>
 
         <div className="connect-actions">
@@ -532,26 +552,10 @@ export default function ConnectView({ onConnect, onArmAudio, onSettings, onLibra
         )}
 
         {/* MUSICIAN IDENTITY & CLOUD SYNC CARD */}
-        <div
-          style={{
-            marginTop: '16px',
-            padding: '12px',
-            background: 'var(--bg-surface, #141820)',
-            border: '1px solid var(--border-subtle, #252d3d)',
-            borderRadius: '4px',
-            fontFamily: "'IBM Plex Mono', monospace",
-          }}
-        >
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'space-between',
-              marginBottom: '10px',
-            }}
-          >
+        <div className="identity-card">
+          <div className="identity-card-head">
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <UserIcon size={14} style={{ color: 'var(--accent-active, #0066ff)' }} />
+              <UserIcon size={14} style={{ color: 'var(--accent-active)' }} />
               <span style={{ fontSize: '11px', fontWeight: 700, letterSpacing: '0.5px' }}>
                 IDENTIDAD DE ESCENARIO
               </span>
@@ -559,16 +563,16 @@ export default function ConnectView({ onConnect, onArmAudio, onSettings, onLibra
             <span
               style={{
                 fontSize: '10px',
-                color: cloudUser ? 'var(--accent-success, #00ff66)' : 'var(--text-secondary, #888)',
+                color: cloudUser ? 'var(--accent-success)' : 'var(--text-secondary)',
               }}
             >
               {cloudUser ? 'NUBE ACTIVA' : cloudConfigured ? 'PERFIL LOCAL' : 'PERFIL LOCAL (NUBE NO CONFIGURADA)'}
             </span>
           </div>
 
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1.2fr) minmax(0, 1fr)', gap: '8px', marginBottom: '10px' }}>
+          <div className="identity-fields-grid">
             <div>
-              <label style={{ fontSize: '10px', color: 'var(--text-secondary, #888)', display: 'block', marginBottom: '3px' }}>
+              <label style={{ fontSize: '10px', color: 'var(--text-secondary)', display: 'block', marginBottom: '3px' }}>
                 ALIAS EN TARIMA
               </label>
               <input
@@ -581,7 +585,7 @@ export default function ConnectView({ onConnect, onArmAudio, onSettings, onLibra
               />
             </div>
             <div>
-              <label style={{ fontSize: '10px', color: 'var(--text-secondary, #888)', display: 'block', marginBottom: '3px' }}>
+              <label style={{ fontSize: '10px', color: 'var(--text-secondary)', display: 'block', marginBottom: '3px' }}>
                 ROL MUSICAL
               </label>
               <select
@@ -596,6 +600,28 @@ export default function ConnectView({ onConnect, onArmAudio, onSettings, onLibra
                   </option>
                 ))}
               </select>
+            </div>
+          </div>
+
+          <div className="theme-switch-bar">
+            <span className="theme-switch-label">MODO VISUAL</span>
+            <div className="theme-switch-group" role="group" aria-label="Tema visual de tarima">
+              <button
+                type="button"
+                className="theme-switch-btn"
+                aria-pressed={activeTheme === 'theme-grafito'}
+                onClick={() => handleSelectTheme('theme-grafito')}
+              >
+                Grafito
+              </button>
+              <button
+                type="button"
+                className="theme-switch-btn"
+                aria-pressed={activeTheme === 'theme-oled'}
+                onClick={() => handleSelectTheme('theme-oled')}
+              >
+                OLED Tarima
+              </button>
             </div>
           </div>
 

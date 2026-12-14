@@ -1,42 +1,40 @@
 # Risk Assessment & Mitigation Strategies
 
-Este documento rastrea los riesgos técnicos y de producto de alto nivel para el proyecto Bandait, junto con las estrategias para mitigarlos.
+Este documento rastrea los riesgos tecnicos y de producto de alto nivel para el proyecto Bandait, junto con las estrategias para mitigarlos.
 
-## 🔴 Riesgo Crítico: iOS Background Execution & WebSocket Death
+## [CRITICO] Riesgo Critico: iOS Background Execution & WebSocket Death
 **Nivel de Riesgo:** ALTO
-**Impacto:** Pérdida de sincronización en dispositivos "Seguidores" si el músico bloquea la pantalla o cambia de app. iOS cierra conexiones socket agresivamente en background.
+**Impacto:** Perdida de sincronizacion en dispositivos "Seguidores" si el musico bloquea la pantalla o cambia de app. iOS cierra conexiones socket agresivamente en background.
 
-### Descripción
-El sistema operativo iOS suspende la ejecución de apps en background después de unos segundos, cortando la conexión WebSocket con el Líder. Esto rompe la continuidad del metrónomo o la recepción de comandos.
+### Descripcion
+El sistema operativo iOS suspende la ejecucion de apps en background despues de unos segundos, cortando la conexion WebSocket con el Lider. Esto rompe la continuidad del metronomo o la recepcion de comandos.
 
-### Estrategias de Mitigación
+### Estrategias de Mitigacion
 
-#### 1. Wakelock (Prevención de Bloqueo)
-*   **Estrategia:** Mantener la pantalla encendida siempre que el "Modo Escenario" esté activo.
-*   **Implementación:** Usar el plugin `wakelock_plus`.
-*   **Trade-off:** Mayor consumo de batería (aceptable en gigs de 1-2 horas).
+#### 1. Wakelock (Prevencion de Bloqueo)
+* **Estrategia:** Mantener la pantalla encendida siempre que el "Modo Escenario" este activo.
+* **Implementacion:** Screen Wake Lock API en contextos seguros y video mudo `playsinline` (`keepawake`) en HTTP LAN (`wakeLock.ts`).
+* **Trade-off:** Mayor consumo de bateria (aceptable en gigs de 1-2 horas; mitigado en pantallas OLED con Modo Tarima `#000000`).
 
-#### 2. Background Audio Entitlement (Hack Técnico)
-*   **Estrategia:** Declarar la app como una aplicación de reproducción de música. Reproducir un track de silencio infinito o el propio click generado nativamente permite que el OS mantenga la CPU y la red activas.
-*   **Implementación:** Configurar `UIBackgroundModes` -> `audio` en `Info.plist`.
-*   **Riesgo:** Apple puede rechazar la app si considera que no es una app de audio "real" (aunque un metrónomo LO ES, así que es defendible).
+#### 2. Web Audio Armado por Gesto del Usuario
+* **Estrategia:** Desbloquear `AudioContext` dentro del gesto de entrada y ofrecer banner explicito `ACTIVAR AUDIO` cuando la sesion arranca por `auto=1` sin gesto previo.
+* **Implementacion:** `flywheelClock.armAudio()` y `AudioArmButton.tsx`.
 
-#### 3. Reconexión Agresiva ("Catch-up")
-*   **Estrategia:** Si la app muere y el usuario vuelve, reconectar instantáneamente y solicitar el estado actual.
-*   **Implementación:** El offset de reloj se mantiene válido por minutos. Al volver a foreground, solo se necesita resincronizar el "Playhead" (dónde va la canción).
+#### 3. Reconexion Agresiva y Motor Flywheel ("Catch-up")
+* **Estrategia:** Si la app pierde red o vuelve de segundo plano, mantener el pulso local por inercia y resincronizar el estado y fase al reconectar.
+* **Implementacion:** Oscilador/programador Web Audio local (`flywheelClock.ts`) con soft phase-alignment y reconexion Socket.IO.
 
-#### 4. Guided Access (Solución Operativa)
-*   **Estrategia:** Educar al usuario para usar "Guided Access" (Acceso Guiado) en iOS durante el show.
-*   **Implementación:** Mostrar un tutorial en la app sugiriendo bloquear el dispositivo en modo quiosco para evitar interrupciones por notificaciones o gestos accidentales.
+#### 4. Guided Access (Solucion Operativa)
+* **Estrategia:** Educar al usuario para usar "Guided Access" (Acceso Guiado) en iOS durante el show.
+* **Implementacion:** Documentar la recomendacion en el manual de escenario para evitar interrupciones por notificaciones o gestos accidentales.
 
 ---
 
-## 🟠 Riesgo Medio: Sincronización en Redes Congestionadas
+## [MEDIO] Riesgo Medio: Sincronizacion en Redes Congestionadas
 **Nivel de Riesgo:** MEDIO
-**Impacto:** Jitter alto en entornos con mucha interferencia RF (bares, escenarios con muchos móviles).
+**Impacto:** Jitter alto en entornos con mucha interferencia RF (bares, escenarios con muchos moviles).
 
-### Estrategias de Mitigación
-1.  **Clock Drift Smoothing:** No confiar en un solo paquete NTP. Usar una ventana deslizante de los mejores 5 de los últimos 20 pings.
-2.  **Panic UI:** Si el Jitter > 50ms, mostrar alerta visual discreta (semáforo amarillo) para que el músico sepa que puede haber una micro-desviación.
-3.  **Local "Flywheel":** El metrónomo de audio debe correr con su propio timer de cristal local una vez iniciado, usando la red solo para correcciones macro, no para triggerear cada beat individualmente.
-
+### Estrategias de Mitigacion
+1. **Clock Drift Smoothing:** No confiar en un solo paquete NTP. Usar filtro de minimo retardo sobre ventana de muestras recientes (`clockSync.ts`).
+2. **Beacon UI (Color + Forma):** Si el Jitter o perdida de enlace sube, mostrar alerta visual clara (`LOCKED`, `DEGRADED`, `UNSTABLE`, `FLYWHEEL`, `LOST`) combinando color y forma para accesibilidad.
+3. **Local "Flywheel":** El metronomo de audio corre con su propio reloj de audio local (`AudioContext.currentTime`) una vez iniciado, usando la red solo para anclaje y correcciones suaves acotadas, no para disparar cada beat individualmente.

@@ -303,8 +303,13 @@ ul, ol { padding: 0; list-style: none; }
 }
 .btn:hover { background: var(--ground); color: var(--ink); }
 .btn:active { transform: scale(0.97); }
-.btn-ghost { background: rgba(11, 31, 30, 0.12); color: var(--on-accent); }
-.btn-ghost:hover { background: var(--on-accent); color: var(--accent); }
+.btn-ghost {
+  background: rgba(11, 31, 30, 0.18);
+  color: #061312;
+  border: 1.5px solid rgba(11, 31, 30, 0.5);
+  font-weight: 700;
+}
+.btn-ghost:hover { background: var(--on-accent); color: var(--accent); border-color: var(--on-accent); }
 .btn-small { min-height: 40px; padding: 0 16px; background: var(--tile-3); color: var(--ink); }
 .btn-small:hover { background: var(--accent); color: var(--on-accent); }
 
@@ -321,7 +326,9 @@ ul, ol { padding: 0; list-style: none; }
 .footer-cols ul a:hover { color: var(--accent); }
 .credits { font-size: var(--t-note); color: var(--ink); line-height: 1.55; }
 .credits a { text-decoration: underline; text-underline-offset: 3px; }
-.footer-last { display: flex; justify-content: space-between; align-items: center; gap: 16px; margin-top: 40px; font-size: var(--t-note); }
+.footer-last { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; margin-top: 40px; font-size: var(--t-note); }
+.footer-last a:not(.btn) { text-decoration: underline; text-underline-offset: 3px; }
+.footer-last a:not(.btn):hover { color: var(--accent); }
 
 /* ---------------- Entrada al hacer scroll ---------------- */
 .js .rise { opacity: 0; transform: translateY(24px); }

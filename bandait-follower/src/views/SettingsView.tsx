@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { SettingsIcon, ShieldIcon, FlywheelIcon, VolumeIcon } from '../components/Icons'
 import { flywheelClock } from '../services/flywheelClock'
-import { THEME_KEY, ThemeStyle, browserStorage, resolveTheme } from '../services/theme'
+import { applyTheme, browserStorage, resolveTheme, saveTheme, ThemeStyle } from '../services/theme'
 import {
   ChordInstrument,
   loadChordDiagrams,
@@ -15,6 +15,8 @@ export type { ThemeStyle } from '../services/theme'
 
 interface Props {
   onBack: () => void
+  theme?: ThemeStyle
+  onThemeChange?: (theme: ThemeStyle) => void
 }
 
 interface ThemeOption {
@@ -32,6 +34,13 @@ const THEMES: ThemeOption[] = [
     subtitle: 'Predeterminado • Suave para la vista en escenario oscuro',
     fonts: 'Space Grotesk + IBM Plex Mono',
     colors: ['#15181C', '#D5DAE0', '#5CC8C2', '#B8CF7A'],
+  },
+  {
+    id: 'theme-oled',
+    name: 'OLED TARIMA',
+    subtitle: 'Negro puro #000000 • Alto contraste neón/cian en escenario',
+    fonts: 'Space Grotesk + IBM Plex Mono',
+    colors: ['#000000', '#F0F0F0', '#00FFFF', '#CCFF00'],
   },
   {
     id: 'theme-swiss',
@@ -63,10 +72,11 @@ const THEMES: ThemeOption[] = [
   },
 ]
 
-export default function SettingsView({ onBack }: Props) {
-  const [currentTheme, setCurrentTheme] = useState<ThemeStyle>(() => {
+export default function SettingsView({ onBack, theme: controlledTheme, onThemeChange }: Props) {
+  const [localTheme, setLocalTheme] = useState<ThemeStyle>(() => {
     return resolveTheme(browserStorage())
   })
+  const currentTheme = controlledTheme ?? localTheme
 
   const [clickVolume, setClickVolume] = useState<number>(() => {
     const saved = localStorage.getItem('bandait_click_vol')
@@ -84,12 +94,8 @@ export default function SettingsView({ onBack }: Props) {
   })
 
   useEffect(() => {
-    try {
-      localStorage.setItem(THEME_KEY, currentTheme)
-    } catch {
-      // almacenamiento bloqueado: el tema vale solo en esta sesion
-    }
-    document.body.className = currentTheme
+    saveTheme(currentTheme)
+    applyTheme(currentTheme)
   }, [currentTheme])
 
   const [chordDiagrams, setChordDiagrams] = useState<boolean>(loadChordDiagrams)
@@ -104,7 +110,10 @@ export default function SettingsView({ onBack }: Props) {
   }
 
   const handleThemeChange = (themeId: ThemeStyle) => {
-    setCurrentTheme(themeId)
+    setLocalTheme(themeId)
+    saveTheme(themeId)
+    applyTheme(themeId)
+    onThemeChange?.(themeId)
   }
 
   const handleVolumeChange = (type: 'click' | 'guide' | 'stems', val: number) => {

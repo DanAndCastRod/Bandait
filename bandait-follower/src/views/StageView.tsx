@@ -21,6 +21,7 @@ import { useSectionIndex, useSongContent } from '../hooks/usePrompter'
 import { songContentStore } from '../services/songContent'
 import StageChordStrip from '../components/StageChordStrip'
 import { loadChordDiagrams, loadChordInstrument } from '../services/stageChords'
+import { applyTheme, browserStorage, DEFAULT_THEME, OLED_THEME, resolveTheme, saveTheme, ThemeStyle } from '../services/theme'
 import {
   LibraryIcon,
   SettingsIcon,
@@ -38,6 +39,8 @@ interface Props {
   onSettings: () => void
   /** Explicit SALIR: the parent leaves the session. */
   onExit: () => void
+  theme?: ThemeStyle
+  onThemeChange?: (theme: ThemeStyle) => void
 }
 
 const INEAR_KEY = 'bandait_inear_vol'
@@ -65,10 +68,20 @@ function saveNumber(key: string, value: number): void {
   }
 }
 
-export default function StageView({ setlistId, onLibrary, onSettings, onExit }: Props) {
+export default function StageView({ setlistId, onLibrary, onSettings, onExit, theme: controlledTheme, onThemeChange }: Props) {
   const snap = useSession()
   const { state, connected, role, linkState, clock } = snap
   const isDirector = role === 'director'
+  const [localTheme, setLocalTheme] = useState<ThemeStyle>(() => resolveTheme(browserStorage()))
+  const activeTheme = controlledTheme ?? localTheme
+  const isOled = activeTheme === OLED_THEME
+  const handleToggleOled = useCallback(() => {
+    const next = isOled ? DEFAULT_THEME : OLED_THEME
+    setLocalTheme(next)
+    saveTheme(next)
+    applyTheme(next)
+    onThemeChange?.(next)
+  }, [isOled, onThemeChange])
 
   const [inEarVolume, setInEarVolume] = useState(() => flywheelClock.getVolume())
   const [showDirectorControls, setShowDirectorControls] = useState(true)
@@ -326,6 +339,17 @@ export default function StageView({ setlistId, onLibrary, onSettings, onExit }: 
               <RemoteIcon size={16} />
             </button>
           )}
+
+          <button
+            type="button"
+            className={`btn-stage-icon btn-oled-toggle ${isOled ? 'active' : ''}`}
+            onClick={handleToggleOled}
+            aria-pressed={isOled}
+            aria-label={isOled ? 'Desactivar Modo Tarima OLED' : 'Activar Modo Tarima OLED'}
+            title="Alternar Grafito / Modo Tarima OLED (#000000)"
+          >
+            OLED
+          </button>
 
           <button type="button" className="btn-stage-icon" onClick={onSettings} title="Ajustes de temas y audio" aria-label="Configuracion">
             <SettingsIcon size={16} />

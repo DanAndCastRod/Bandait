@@ -4,7 +4,7 @@
 
 ---
 
-## 📅 Desglose de Sprints
+## Desglose de Sprints
 
 ### Sprint 8: Session Lobby & Roles
 **Objetivo:** Gestión de Identidad y Sesión.
@@ -32,14 +32,14 @@
     - **Componente Stitch:** `network_&_sync_diagnostic`.
     - Monitor de Latencia (Ping/RTT) y Jitter en tiempo real via `HEARTBEAT`.
 - [x] **UI Semáforo:**
-    - 🟢 Ping < 10ms.
-    - 🟡 Ping < 50ms (Advertencia).
-    - 🔴 Ping > 100ms (Crítico).
+    - [OK] Ping < 10ms.
+    - [WARN] Ping < 50ms (Advertencia).
+    - [CRITICO] Ping > 100ms (Crítico).
 - [x] **Reconexión Inteligente:**
     - Lógica de reintento exponencial.
     - Alertas pasivas inteligentes ("Mala conexión WiFi") sin bloquear UI.
 
-## 🧪 Criterios de Aceptación
+## Criterios de Aceptación
 1.  Un usuario puede unirse a una sesión escaneando un QR.
 2.  Cada dispositivo tiene un "Nombre" y un "Instrumento" asociado.
 3.  La app notifica si la calidad de red degrada.

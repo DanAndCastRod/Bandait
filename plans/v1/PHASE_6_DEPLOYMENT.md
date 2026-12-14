@@ -2,12 +2,12 @@
 
 **Objetivo Crítico:** Transformar el código en un producto instalable, verificable y actualizable en los dispositivos de los músicos sin fricción.
 
-## 🚀 Estrategia de Lanzamiento
+## Estrategia de Lanzamiento
 El despliegue no es el final, es el comienzo del soporte. Bandait debe ser distribuido a través de canales oficiales (Stores) para garantizar confianza y actualizaciones automáticas.
 
 ---
 
-## 📅 Desglose de Sprints
+## Desglose de Sprints
 
 ### Sprint 13: Infraestructura de CI/CD y Compliance
 **Objetivo:** Automatizar la construcción y cumplir con los requisitos legales/técnicos de las tiendas.
@@ -46,7 +46,7 @@ El despliegue no es el final, es el comienzo del soporte. Bandait debe ser distr
     - Enviar a revisión (Review Process).
     - Monitoreo de "Vitals" (Crashlytics) post-lanzamiento.
 
-## 🧪 Criterios de Aceptación
+## Criterios de Aceptación
 1.  Push a `main` dispara automáticamente un build que termina en TestFlight/Google Play Console.
 2.  La aplicación pasa la revisión de Apple/Google sin rechazos por permisos o política.
 3.  Mecanismo de "Force Update" funcionando (si hay un bug crítico en la v1.0, la v1.1 debe obligar a actualizar).

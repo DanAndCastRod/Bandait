@@ -10,13 +10,13 @@
 > *   **Tipografía:** Space Grotesk (Técnica, legible)
 > *   **Estilo:** Industrial, alto contraste, controles grandes.
 
-## 🧠 Estrategia de Audio
+## Estrategia de Audio
 Usar archivos de audio (mp3/wav) introduce latencia de lectura de disco y decodificación impredecible.
 **Solución:** Síntesis de ondas en tiempo real o uso de buffers pre-cargados PCM muy pequeños gestionados por el motor de audio nativo.
 
 ---
 
-## 📅 Desglose de Sprints
+## Desglose de Sprints
 
 ### Sprint 3: Motor de Audio de Baja Latencia
 **Objetivo:** Lograr emitir sonido instantáneamente.
@@ -47,11 +47,11 @@ Usar archivos de audio (mp3/wav) introduce latencia de lectura de disco y decodi
     - `Play`: Implementado en `MetronomeController`.
     - **Drift Correction:** Implementado re-calculo de `tick` en cada frame del `Ticker` si la desviación > threshold.
 
-## 🚧 Integración UI (Stitch)
+## Integración UI (Stitch)
 - [x] **Debug Audio Page:** Implementada (`DebugAudioPage`) siguiendo el diseño OLED/Black de Stitch.
 - [x] **Audio Settings:** Implementada (`AudioSettingsScreen`) para configuración de buffer y latencia.
 
-## 🧪 Criterios de Aceptación
+## Criterios de Aceptación
 1.  Metrónomo estable a 120 BPM durante 10 minutos sin "tartamudear".
 2.  Dos dispositivos suenan al unísono al oído humano (desfase < 20ms es imperceptible para clicks, < 10ms es ideal).
 3.  Cambio de BPM fluido.
