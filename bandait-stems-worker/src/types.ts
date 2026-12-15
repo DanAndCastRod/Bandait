@@ -200,6 +200,18 @@ export interface Env {
    * ClipVault: bandait-mcp-token.
    */
   MCP_TOKENS?: string;
+  /**
+   * Secreto (wrangler secret put): tokens de escritura/colaboracion DAW para `POST /mcp`,
+   * separados por coma. Formatos: `<token>`, `sha256:<64 hex>`, `band:<uuid>:sha256:<64 hex>` o
+   * `user:<uuid>:sha256:<64 hex>`. Habilitan bandait_sesion_leer, bandait_sesion_vcs y
+   * bandait_sesion_aplicar. Sin el, solo operan los tokens de lectura (MCP_TOKENS).
+   */
+  MCP_WRITE_TOKENS?: string;
+  /**
+   * Secreto opcional para emitir Broadcast HTTP a Supabase Realtime si los canales pasan a ser
+   * privados; si falta, se usa SUPABASE_ANON_KEY.
+   */
+  SUPABASE_REALTIME_KEY?: string;
 }
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;

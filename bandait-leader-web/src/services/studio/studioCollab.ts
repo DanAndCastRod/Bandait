@@ -439,8 +439,8 @@ export interface StudioCollaboratorPresence {
 
 export type StudioCollabEvent =
   | { type: 'session_catalog_changed'; sessionId: string; senderId: string; title: string }
-  | { type: 'session_saved'; sessionId: string; etag: string; senderId: string; updatedAt: string }
-  | { type: 'vcs_updated'; sessionId: string; branch: string; commitId: string; senderId: string }
+  | { type: 'session_saved'; sessionId: string; etag: string; senderId: string; senderName?: string; updatedAt: string }
+  | { type: 'vcs_updated'; sessionId: string; branch: string; commitId: string; senderId: string; senderName?: string }
 
 export interface RealtimeChannelLike {
   on(type: 'broadcast', filter: { event: string }, callback: (payload: { payload?: unknown }) => void): RealtimeChannelLike
@@ -493,6 +493,17 @@ interface SharedChannel {
 /** Un canal por (cliente, banda). WeakMap: un cliente descartado no retiene sus canales. */
 const sharedChannels = new WeakMap<object, Map<string, SharedChannel>>()
 
+function cleanSenderName(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  let out = ''
+  for (let i = 0; i < raw.length; i++) {
+    const code = raw.charCodeAt(i)
+    out += code < 0x20 || code === 0x7f ? ' ' : raw[i]
+  }
+  const clean = out.replace(/\s+/g, ' ').trim().slice(0, 60)
+  return clean || undefined
+}
+
 function parseEvent(payload: unknown): StudioCollabEvent | null {
   if (typeof payload !== 'object' || payload === null) return null
   const p = payload as Record<string, unknown>
@@ -500,10 +511,26 @@ function parseEvent(payload: unknown): StudioCollabEvent | null {
     return { type: 'session_catalog_changed', sessionId: p.sessionId, senderId: String(p.senderId ?? ''), title: typeof p.title === 'string' ? p.title : '' }
   }
   if (p.type === 'session_saved' && typeof p.sessionId === 'string' && typeof p.etag === 'string') {
-    return { type: 'session_saved', sessionId: p.sessionId, etag: p.etag, senderId: String(p.senderId ?? ''), updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : '' }
+    const senderName = cleanSenderName(p.senderName)
+    return {
+      type: 'session_saved',
+      sessionId: p.sessionId,
+      etag: p.etag,
+      senderId: String(p.senderId ?? ''),
+      ...(senderName ? { senderName } : {}),
+      updatedAt: typeof p.updatedAt === 'string' ? p.updatedAt : '',
+    }
   }
   if (p.type === 'vcs_updated' && typeof p.sessionId === 'string' && typeof p.commitId === 'string') {
-    return { type: 'vcs_updated', sessionId: p.sessionId, branch: typeof p.branch === 'string' ? p.branch : 'main', commitId: p.commitId, senderId: String(p.senderId ?? '') }
+    const senderName = cleanSenderName(p.senderName)
+    return {
+      type: 'vcs_updated',
+      sessionId: p.sessionId,
+      branch: typeof p.branch === 'string' ? p.branch : 'main',
+      commitId: p.commitId,
+      senderId: String(p.senderId ?? ''),
+      ...(senderName ? { senderName } : {}),
+    }
   }
   return null
 }

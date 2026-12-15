@@ -72,6 +72,16 @@ El Worker guarda cada fallo y cada trabajo terminado en R2, `studio/_events/AAAA
 | `bandait_prueba_proveedor` | Llamada mínima a un proveedor para comprobar que responde (por ejemplo `GET /v1/consumer` de URiT, gratis). Las que gastan piden `confirm: true` y muestran el costo antes |
 | `bandait_reintentar_copia` | Reintenta la copia a R2 de un trabajo ya pagado que quedó en `IMPORTING` |
 
+### 2.4B Herramientas, etapa 2B — Colaboración DAW (`MCP_WRITE_TOKENS`)
+
+Separado de `MCP_TOKENS` (que permanece estrictamente solo lectura de diagnóstico): solo los tokens cargados en `MCP_WRITE_TOKENS` (con soporte opcional de alcance `band:<uuid>:sha256:<hex>` o `user:<uuid>:sha256:<hex>`) ven y pueden invocar:
+
+| Herramienta | Qué hace |
+|---|---|
+| `bandait_sesion_leer` | Lee el documento JSON completo de la sesión (o una rama VCS) y su `etag` actual |
+| `bandait_sesion_vcs` | Lista ramas y commits recientes del historial VCS |
+| `bandait_sesion_aplicar` | Aplica un lote atómico de operaciones DAW (`src/studioOps.ts`) validado con `validateSession`. En `target: "live"` exige `etag` (`If-Match`), crea commit automático en VCS y dispara Broadcast HTTP best-effort a Supabase Realtime (`bandait-studio:<band>` con `senderName`); en `target: "branch"` guarda en una rama aislada sin tocar `session.json` |
+
 ### 2.5 Verificación
 
 - Pruebas con el cliente oficial `@modelcontextprotocol/sdk` (devDependency) contra `handle`, sin

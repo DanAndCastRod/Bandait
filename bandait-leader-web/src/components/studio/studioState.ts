@@ -3905,6 +3905,10 @@ export class StudioController {
     if (this.disposed || event.sessionId !== this.sessionId) return
     if (event.type === 'vcs_updated') {
       await this.refreshVcsFromCloud()
+      if (event.senderId.startsWith('mcp:') && event.branch && event.branch !== 'main') {
+        const peer = event.senderName ?? 'Agente MCP'
+        this.notify('info', `${peer} guardó en la rama ${event.branch}.`)
+      }
       return
     }
     // Grabando o subiendo no se toca nada: el proximo guardado choca (412) y fusiona solo.
@@ -3917,7 +3921,7 @@ export class StudioController {
         const now = this.snapshot()
         if (now.recording || now.save.cloud === 'saving') return
         this.markInCloud(remote.session)
-        const peer = this.snap.collaborators.find((p) => p.userId === event.senderId)?.name ?? 'otro integrante'
+        const peer = this.snap.collaborators.find((p) => p.userId === event.senderId)?.name ?? event.senderName ?? 'otro integrante'
         // Con la referencia B sonando, lo de la banda va a la mezcla A (la que vuelve al soltar B).
         const working = this.abWorkingBackup ?? this.snap.session
         let next: StudioSession
@@ -3960,6 +3964,8 @@ export class StudioController {
         if (dirty) this.scheduleSave()
         if (conflicts > 0) {
           this.notify('warn', `Cambios de ${peer} combinados. ${conflicts} ${conflicts === 1 ? 'ajuste chocó' : 'ajustes chocaron'} con los tuyos: se mantuvo tu versión.`)
+        } else if (event.senderId.startsWith('mcp:')) {
+          this.notify('info', `${peer} actualizó la sesión en vivo.`)
         }
       } catch {
         // La sesion seguira sincronizandose en el proximo guardado.

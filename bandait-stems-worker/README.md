@@ -381,6 +381,16 @@ como `users/<uuid>`.
 | `bandait_stems` | `band` | canciones con stems en R2: archivos, bytes, manifiesto, análisis y total |
 | `bandait_contrato` | `codigo` (opcional) | qué significa un código de error y qué secciones de `STUDIO_V1.md` / `STUDIO_V2.md` lo explican; sin código, la lista. La tabla va empaquetada en `src/mcp.ts` (el Worker no tiene sistema de archivos): si cambia el contrato, se actualiza ahí |
 
+### Etapa 2 — Colaboración DAW (`MCP_WRITE_TOKENS`)
+
+Para que un agente externo (Antigravity, Claude Code CLI, etc.) lea y edite sesiones del Estudio DAW en vivo sin romper la garantía de solo lectura de `MCP_TOKENS`, se configura un secreto separado `MCP_WRITE_TOKENS` (formato `<token>`, `sha256:<64 hex>`, `band:<uuid>:sha256:<64 hex>` o `user:<uuid>:sha256:<64 hex>`).
+
+| Herramienta | Argumentos | Qué hace |
+|---|---|---|
+| `bandait_sesion_leer` | `band`, `session`, `branch` (opcional) | devuelve el `SessionDocument` completo, `etag` actual y ramas VCS (sin audio binario) |
+| `bandait_sesion_vcs` | `band`, `session`, `limite` (opcional) | lista las ramas y los commits recientes del historial VCS |
+| `bandait_sesion_aplicar` | `band`, `session`, `ops[]`, `etag` (en `live`), `target` (`live` \| `branch`), `branch`, `message`, `actor` | aplica un lote atómico (1 a 32 operaciones DAW) validado con `validateSession`, guarda commit automático en VCS y emite Broadcast HTTP a Supabase Realtime (`bandait-studio:<band>`) para reflejar el cambio en vivo en el Hub Web |
+
 ## Variables y secretos
 
 Variables (en `wrangler.jsonc`, públicas): `SUPABASE_URL`, `SUPABASE_ANON_KEY`,

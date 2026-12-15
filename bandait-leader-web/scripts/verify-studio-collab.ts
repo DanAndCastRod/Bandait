@@ -176,9 +176,12 @@ await check('Realtime: lista y controlador comparten el canal de la banda; se ci
   assert.equal(channel.removed, false)
   assert.equal(channel.state, 'joined')
   assert.equal(studioCollabSubscriberCount(client, 'band_1'), 1)
-  channel.deliver({ type: 'session_saved', sessionId: 'ses_1', etag: 'e2', senderId: 'u_bajo', updatedAt: '' })
+  channel.deliver({ type: 'session_saved', sessionId: 'ses_1', etag: 'e2', senderId: 'mcp:claude-cli', senderName: 'Agente (claude-cli)', updatedAt: '' })
+  channel.deliver({ type: 'vcs_updated', sessionId: 'ses_1', branch: 'agent-arreglos', commitId: 'cmt_1', senderId: 'mcp:claude-cli', senderName: 'Agente\n(claude-cli)', updatedAt: '' })
   channel.deliver({ type: 'session_saved', sessionId: 'ses_1', etag: 'e3', senderId: 'u_daniel', updatedAt: '' })
-  assert.equal(ctrlEvents.length, 1, 'recibe los eventos de los demas, no los propios')
+  assert.equal(ctrlEvents.length, 2, 'recibe los eventos de los demas, no los propios')
+  assert.equal(ctrlEvents[0].type === 'session_saved' ? ctrlEvents[0].senderName : undefined, 'Agente (claude-cli)')
+  assert.equal(ctrlEvents[1].type === 'vcs_updated' ? ctrlEvents[1].senderName : undefined, 'Agente (claude-cli)')
   assert.equal(listEvents.length, 0)
 
   // 4) Presencia de otros: la propia no se cuenta.

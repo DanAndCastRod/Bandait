@@ -550,7 +550,7 @@ export async function handle(
   // MCP de operador (src/mcp.ts): sin CORS (no es para navegadores) y con su propio acceso.
   if (new URL(req.url).pathname === '/mcp') {
     try {
-      return await handleMcp(req, env, { ...defaultStudioDeps(), ...deps });
+      return await handleMcp(req, env, { ...defaultStudioDeps(), ...deps }, fetchFn);
     } catch {
       return json(500, { error: 'internal' });
     }
