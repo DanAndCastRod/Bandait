@@ -565,6 +565,56 @@ creó, y los demás integrantes no lo ven. Esta ruta lo trae:
 - Con `move: true`, después de copiar todo borra el origen.
 - Respuesta 200: `{ "session": "<id>", "copied": <objetos copiados>, "removed": <objetos borrados> }`.
 
+### 3.3 Subida de audios por partes (Worker 1.8.0)
+
+Cloudflare corta en el borde toda petición con un cuerpo de más de **100 MB** en los planes Free y
+Pro (413 sin cabeceras CORS: el navegador lo ve como un error de red). El tope de un audio sigue
+siendo 200 MB (v1 2.8), así que un audio de más de 100 MB entra por partes. `PUT .../assets/{file}`
+(v1) no cambia y sigue sirviendo para los audios chicos. El Hub usa las partes desde 90 MiB.
+
+Todas las rutas van sobre `.../studio/{session}/assets/{file}`, con el permiso de escritura de
+`PUT .../assets/{file}` (edición colaborativa, 7.1) y las mismas reglas de nombre (`bad_asset`).
+
+1. **Abrir.** `POST .../assets/{file}?uploads`, cuerpo JSON `{"size": <bytes>}` (máximo 1 KiB,
+   `Content-Type: application/json`; otro tipo: 415 `bad_upload`). El tipo del audio sale de la
+   extensión de `{file}`.
+   - `size` entero, 1..209715200; si no: 413 `file_too_large` o 400 `bad_upload`.
+   - Si el audio ya existe con ese tamaño: 200 `{"file", "size", "complete": true}` (no hay nada
+     que subir). Con otro tamaño: 409 `asset_exists`.
+   - Con la sesión llena: 409 `too_many_assets`, como en el `PUT`.
+   - 200 `{"upload_id": "<id>", "part_size": 33554432, "parts": <n>}`. `parts` es
+     `ceil(size / part_size)`, como mucho 7.
+2. **Subir cada parte.** `PUT .../assets/{file}?upload_id=<id>&part=<n>`, `n` de 1 a `parts`.
+   Cada parte mide exactamente `part_size` bytes, salvo la última, que mide el resto. Exige
+   `Content-Length` (411 `length_required`); vacía o de más de `part_size`: 400 `bad_part`. Que
+   las partes midan lo debido se comprueba al cerrar (R2 rechaza partes desiguales y el total debe
+   ser `size`). Repetir una parte es seguro: la última subida reemplaza a la anterior.
+   200 `{"part": <n>, "etag": "<etag>"}`.
+3. **Cerrar.** `POST .../assets/{file}?upload_id=<id>&complete`, cuerpo
+   `{"size": <bytes>, "parts": [{"part": 1, "etag": "..."}, ...]}` con todas las partes en orden
+   (máximo 4 KiB). Si el audio ya existe con ese tamaño (otra subida ganó), se descarta esta y se
+   responde 200 como si hubiera terminado. Si lo guardado no mide `size`, se borra y responde
+   400 `incomplete_upload`. 200 `{"file", "size"}`, igual que el `PUT`.
+4. **Abandonar.** `DELETE .../assets/{file}?upload_id=<id>`: 200 `{"aborted": true}`. Una subida
+   que nadie cierra ni abandona la borra R2 sola a los 7 días.
+
+`upload_id` desconocido o vencido: 404 `no_upload`. Errores nuevos en `StemCloudError` del Hub:
+`bad_upload`, `bad_part`, `no_upload`.
+
+### 3.4 URL firmada de un audio para un proveedor (Worker 1.8.0)
+
+`separate` con `demucs` (4.8) no manda el audio en el cuerpo: le da a URiT IA una URL HTTPS que
+sirve el audio sin cabeceras de autenticación y vence a la hora.
+
+`GET` o `HEAD` `/v1/studio-input/{scope}/{uuid}/{session}/{file}?exp=<unix s>&sig=<hex>`
+
+- `{scope}` es `bands` o `users`; `{file}` es un audio de `assets/` de esa sesión.
+- `sig` es HMAC-SHA256, en hexadecimal, de `{scope}/{uuid}/{session}/{file}\n{exp}` con el
+  secreto `STUDIO_INPUT_URL_KEY`. `exp` vence a lo sumo 2 h después de ahora.
+- Firma inválida, vencida o sin el secreto cargado: 403 `bad_signature`. Audio que no existe:
+  404 `no_asset`. Admite `Range` como `GET .../assets/{file}`.
+- Solo la arma el Worker, al lanzar un trabajo. El Hub no la ve ni la pide.
+
 ## 4. Trabajos nuevos
 
 Mismas reglas de v1 para todo trabajo (v1 6): solo Owner y MusicDirector y, si la variable tiene
@@ -1114,6 +1164,61 @@ brief
 | La síntesis la rechaza el proveedor | `FAILED`, con el costo de la escucha |
 | La síntesis responde algo sin un prompt usable | `FAILED` ("Gemini no devolvió un prompt que se pueda usar. Intenta de nuevo."), con costo |
 
+### 4.8 `separate` con proveedor elegible: `demucs` por URiT IA (Worker 1.8.0)
+
+Decisión de Daniel Castañeda del 2026-12-14: separar con Music AI cuesta unos USD 0,50 por
+minuto; Demucs en GPU cuesta centavos por canción. Replicate lo administra URiT IA (la clave vive
+en URiT, no en Bandait). Music AI sigue directo en el Worker como opción.
+
+Cuerpo de `separate` (cambia v1 6.1): se suma el campo **opcional** `provider`.
+
+```
+separate
+  asset_id      string, como en v1
+  duration_s    number, > 0 y <= 1200
+  provider      "demucs" | "musicai". Opcional: si falta, "musicai" (los Hub anteriores no lo mandan)
+```
+
+- `demucs`: modelo `htdemucs_ft` (variable `STUDIO_DEMUCS_MODEL`: `htdemucs_ft` o `htdemucs_6s`).
+  Deja batería, bajo, voz y otros; `htdemucs_6s` agrega guitarra y piano.
+- Exige `URIT_AI_TOKEN` y `STUDIO_INPUT_URL_KEY`; sin alguno, 503 `provider_unavailable` (también
+  al estimar, para que el Hub muestre la opción como no disponible).
+- Tarifa para estimar y reservar: `STUDIO_RATE_DEMUCS_USD_PER_MIN` (por defecto 0.04) por minuto
+  de audio, con la duración real del audio en R2 como en v1. Al terminar, el gasto se ajusta al
+  `usage.estimated_usd` que informa URiT (costo real).
+- Entrada del gasto y registro de eventos: `provider` `urit`, `model` el de Demucs. El trabajo y sus
+  audios llevan `source.provider: "demucs"`.
+
+Llamadas a URiT IA (contrato propio: `URiT/workers/ai/CONTRACT_V1.md`, sección de
+`/v1/audio/separate`; mismas cabeceras que `/v1/text`):
+
+1. `POST {URIT_AI_URL}/v1/audio/separate`, cabecera `Idempotency-Key: <job_id>.<intento>` (una
+   por intento de lanzamiento: URiT responde a una clave repetida con el trabajo viejo, aunque haya
+   fallado, y un 202 que trae un trabajo `failed` se trata como rechazo, sin costo), cuerpo
+   `{"task": "studio_separate", "input": {"url", "content_type", "size_bytes", "duration_s"},
+   "model", "output_format": "flac"}`. `input.url` es la URL firmada de 3.4. Respuesta 202 con
+   `id` (`sep_...`), que queda como id externo del trabajo.
+2. Cada `GET .../jobs/{job}` consulta `GET {URIT_AI_URL}/v1/audio/separate/{id}`. `queued` y
+   `running`: `STARTED`. `failed` y `canceled`: `FAILED` con un texto en español. `succeeded`:
+   copia **un** stem por `GET` (`IMPORTING`, como Music AI) desde
+   `outputs.{stem}.url`, con las mismas cabeceras de URiT. URiT guarda los stems 7 días.
+
+| Respuesta de URiT al lanzar | Resultado del `POST .../jobs` |
+|---|---|
+| 202 con `id` | 202 `STARTED` |
+| 401 `unauthorized`, 403 `consumer_disabled`, 422 `model_not_allowed`, 503 `provider_not_configured` o `provider_unavailable` | 503 `provider_unavailable`, sin costo ni registro |
+| 429 `consumer_quota_exceeded`, `consumer_budget_exceeded` o `provider_quota` | 502 `provider_failed`, sin costo ni registro |
+| 400, 409, 413, 422 `input_unreadable`, 502, otro error o red | 502 `provider_failed`, sin costo ni registro |
+
+| Al consultar o copiar | Resultado |
+|---|---|
+| Red, 5xx o respuesta ilegible | `STARTED` (o `IMPORTING`); el siguiente `GET` reintenta; evento `TRANSIENT` |
+| 404 `not_found` | `FAILED` ("URiT ya no tiene este trabajo. Lánzalo de nuevo.") |
+| 410 `outputs_expired` al copiar | `FAILED` ("Los stems vencieron en URiT antes de copiarlos. Lánzalo de nuevo.") |
+| `succeeded` sin stems reconocibles | `FAILED` ("Demucs no devolvió stems.") |
+
+Nombres de stems: `vocals`, `drums`, `bass`, `other`, `guitar`, `piano`, con los roles de v1 6.2.
+
 ## 5. Variables del Worker (se suman a v1 8)
 
 | Nombre | Tipo | Uso |
@@ -1127,6 +1232,9 @@ brief
 | `STUDIO_CHAT_LISTEN` | variable | `"1"` acepta fragmentos de audio en el chat (4.3.5); cualquier otro valor, no. En `wrangler.jsonc` vale `"0"` |
 | `STUDIO_RATE_CHAT_LISTEN_USD` | variable | recargo de `chat` cuando escucha un fragmento |
 | `STUDIO_RATE_BRIEF_LISTEN_USD`, `STUDIO_RATE_BRIEF_USD` | variables | tarifas de `brief` (4.7): por tramo escuchado y por la síntesis. `brief` también exige `STUDIO_CHAT_LISTEN` = `"1"` |
+| `STUDIO_RATE_DEMUCS_USD_PER_MIN` | variable | tarifa de `separate` con `demucs` (4.8), por minuto de audio |
+| `STUDIO_DEMUCS_MODEL` | variable | modelo de Demucs: `htdemucs_ft` (por defecto) o `htdemucs_6s` |
+| `STUDIO_INPUT_URL_KEY` | secreto | firma de las URL de entrada (3.4). No es una clave de proveedor |
 
 `compose` y `chat` usan las mismas variables del proveedor que `assist` (`ASSIST_PROVIDER`,
 `URIT_AI_TOKEN`, `URIT_AI_URL`, `URIT_AI_CONSUMER`, `ASSIST_API_KEY`, `ASSIST_MODEL` solo con

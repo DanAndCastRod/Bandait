@@ -1431,6 +1431,52 @@ async function main() {
     assert.equal(worker.calls.at(-1)?.type, 'audio/mpeg')
   })
 
+  await check('un audio de mas de 90 MiB sube por partes: abrir, partes en orden, cerrar; una parte cortada se reintenta', async () => {
+    const { worker, target } = newCloud()
+    const size = 95 * 1024 * 1024
+    const bytes = new Uint8Array(size)
+    bytes[0] = 1
+    bytes[size - 1] = 9
+    worker.failPartOnce = true
+    assert.deepStrictEqual(await putAsset(target, 'ses_nube', 'ast_big.wav', new Blob([bytes])), { file: 'ast_big.wav', size })
+    const stored = worker.assets.get(`${band}/ses_nube/ast_big.wav`)!
+    assert.equal(stored.length, size)
+    assert.deepStrictEqual([stored[0], stored[size - 1]], [1, 9], 'las partes se unen en orden')
+    const steps = worker.calls.map((c) => `${c.method} ${c.search.replace(/upload_id=[^&]+/, 'upload_id=X')}`)
+    assert.deepStrictEqual(steps, [
+      'POST ?uploads',
+      'PUT ?upload_id=X&part=1',
+      'PUT ?upload_id=X&part=1',
+      'PUT ?upload_id=X&part=2',
+      'PUT ?upload_id=X&part=3',
+      'POST ?upload_id=X&complete',
+    ])
+    assert.equal(worker.calls[0].type, 'application/json')
+    assert.deepStrictEqual(worker.calls[0].body, { size })
+    assert.ok(!worker.calls.some((c) => c.method === 'PUT' && c.search === ''), 'nunca un PUT entero de mas de 90 MiB')
+
+    // Ya subido con ese tamano: la nube responde complete y no se manda ninguna parte.
+    const before = worker.calls.length
+    assert.deepStrictEqual(await putAsset(target, 'ses_nube', 'ast_big.wav', new Blob([bytes])), { file: 'ast_big.wav', size })
+    assert.equal(worker.calls.length, before + 1)
+
+    // Una falla que no es de red abandona la subida (DELETE) y llega al usuario en espanol.
+    worker.failWith = null
+    const other = new Uint8Array(size)
+    const failing = newCloud()
+    const realFetch = failing.worker.fetch
+    failing.target.fetchFn = async (input: string, init?: RequestInit) => {
+      const url = new URL(input)
+      if (init?.method === 'PUT' && url.searchParams.get('part') === '2') return Response.json({ error: 'bad_part' }, { status: 400 })
+      return realFetch(input, init)
+    }
+    const err = await cloudError(putAsset(failing.target, 'ses_nube', 'ast_x.wav', new Blob([other])), 'bad_part', 400)
+    assert.match(err.message, /parte del audio/)
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.ok(failing.worker.calls.some((c) => c.method === 'DELETE' && c.search.includes('upload_id=')), 'la subida se abandona')
+    assert.equal(failing.worker.uploads.size, 0)
+  })
+
   await check('getAsset devuelve los bytes; 404 no_asset si falta', async () => {
     const { target } = newCloud()
     const bytes = new Uint8Array([1, 2, 3, 4, 5])
@@ -1504,6 +1550,13 @@ async function main() {
       target_lufs: -14,
     })
     assert.deepStrictEqual(jobRequestToWire({ kind: 'separate', assetId: 'ast_mix', durationS: 240 }), { kind: 'separate', asset_id: 'ast_mix', duration_s: 240 })
+    // STUDIO_V2.md 4.8: el proveedor de separate viaja solo si el Hub lo eligio.
+    assert.deepStrictEqual(jobRequestToWire({ kind: 'separate', assetId: 'ast_mix', durationS: 240, provider: 'demucs' }), {
+      kind: 'separate',
+      asset_id: 'ast_mix',
+      duration_s: 240,
+      provider: 'demucs',
+    })
     assert.deepStrictEqual(jobRequestToWire({ kind: 'generate', provider: 'lyria', prompt: 'Pad', durationS: 30, bpm: 128, key: 'C#m', instrumental: true }), {
       kind: 'generate',
       provider: 'lyria',
@@ -1614,7 +1667,7 @@ async function main() {
     assert.ok(final?.status === 'SUCCEEDED' && final.kind !== 'assist' && final.assets[0].role === 'vocals')
     assert.deepStrictEqual(noSleep.sleeps, [3000, 3000, 3000, 3000, 3000], 'intervalo de 3 s entre consultas')
     assert.equal(worker.jobGets, 6)
-    assert.deepStrictEqual(states.map(jobStatusText), ['SEPARANDO EN MUSIC AI...', 'COPIANDO AUDIOS 1/2...', 'COPIANDO AUDIOS 2/2...', 'LISTO: 1 AUDIO NUEVO'])
+    assert.deepStrictEqual(states.map(jobStatusText), ['SEPARANDO EN STEMS...', 'COPIANDO AUDIOS 1/2...', 'COPIANDO AUDIOS 2/2...', 'LISTO: 1 AUDIO NUEVO'])
   })
 
   await check('sondeo: se rinde tras 8 reintentos seguidos; un error que no se reintenta se lanza de inmediato', async () => {
@@ -2454,6 +2507,11 @@ class FakeStudioWorker {
   /** El proximo POST de trabajo se acepta, pero su respuesta se pierde (corte de red). */
   dropJobResponse = false
   jobGets = 0
+  /** Partes de 40 MiB: una subida de 95 MiB son 3 partes. */
+  static PART_SIZE = 40 * 1024 * 1024
+  uploads = new Map<string, { key: string; parts: Map<number, Uint8Array> }>()
+  /** La proxima parte se corta por la red (el cliente debe reintentarla). */
+  failPartOnce = false
   private scripts = new Map<string, JobStep[]>()
   private versions = 0
 
@@ -2534,6 +2592,46 @@ class FakeStudioWorker {
       if (method === 'GET') {
         const data = this.assets.get(assetKey)
         return data ? new Response(data, { status: 200 }) : json(404, { error: 'no_asset' })
+      }
+      // Subida por partes (STUDIO_V2.md 3.3).
+      const uploadId = url.searchParams.get('upload_id')
+      if (method === 'POST' && url.searchParams.has('uploads')) {
+        const size = (body as Json).size as number
+        const existing = this.assets.get(assetKey)
+        if (existing) return existing.length === size ? json(200, { file, size, complete: true }) : json(409, { error: 'asset_exists' })
+        const id = `up/${++this.versions}+=`
+        this.uploads.set(id, { key: assetKey, parts: new Map() })
+        return json(200, { upload_id: id, part_size: FakeStudioWorker.PART_SIZE, parts: Math.ceil(size / FakeStudioWorker.PART_SIZE) })
+      }
+      if (uploadId !== null) {
+        const upload = this.uploads.get(uploadId)
+        if (!upload || upload.key !== assetKey) return json(404, { error: 'no_upload' })
+        if (method === 'DELETE') {
+          this.uploads.delete(uploadId)
+          return json(200, { aborted: true })
+        }
+        if (method === 'PUT') {
+          if (this.failPartOnce) {
+            this.failPartOnce = false
+            throw new TypeError('fetch failed')
+          }
+          const n = Number(url.searchParams.get('part'))
+          const part = new Uint8Array(await (init?.body as Blob).arrayBuffer())
+          upload.parts.set(n, part)
+          return json(200, { part: n, etag: `e${n}-${part.length}` })
+        }
+        const done = body as { size: number; parts: { part: number; etag: string }[] }
+        const chunks = done.parts.map((p) => upload.parts.get(p.part)!)
+        const all = new Uint8Array(chunks.reduce((sum, c) => sum + c.length, 0))
+        let at = 0
+        for (const c of chunks) {
+          all.set(c, at)
+          at += c.length
+        }
+        this.uploads.delete(uploadId)
+        if (all.length !== done.size) return json(400, { error: 'incomplete_upload' })
+        this.assets.set(assetKey, all)
+        return json(200, { file, size: all.length })
       }
       const bytes = new Uint8Array(await (init?.body as Blob).arrayBuffer())
       const existing = this.assets.get(assetKey)

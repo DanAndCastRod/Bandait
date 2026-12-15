@@ -75,6 +75,7 @@ import * as studioCloud from '../../services/studio/studioCloud'
 import type {
   ComposeRole,
   MixSuggestion,
+  SeparateProvider,
   StudioBrief,
   StudioJobAsset,
   StudioJobEstimateV2,
@@ -877,36 +878,53 @@ const MasterSection: React.FC<{ controller: StudioController; canRun: boolean; h
 }
 
 // ---------------------------------------------------------------------------
-// SEPARAR un audio en stems (Music AI)
+// SEPARAR un audio en stems: Demucs por URiT IA o Music AI (STUDIO_V2.md 4.8)
 // ---------------------------------------------------------------------------
 
 interface SeparateContext {
   assetId: string
+  /** Ausente en un trabajo guardado antes de 1.8.0: era Music AI. */
+  provider?: SeparateProvider
 }
 
 const SEPARATE_CODEC: ContextCodec<SeparateContext> = {
   save: (context) => context,
   restore: (saved) => {
-    const assetId = (saved as { assetId?: unknown } | null)?.assetId
-    return typeof assetId === 'string' ? { context: { assetId } } : null
+    const raw = saved as { assetId?: unknown; provider?: unknown } | null
+    if (typeof raw?.assetId !== 'string') return null
+    const provider = raw.provider === 'demucs' || raw.provider === 'musicai' ? raw.provider : 'musicai'
+    return { context: { assetId: raw.assetId, provider } }
   },
 }
+
+/** Quien separa, para el selector y para el aviso de cobro. */
+const SEPARATE_PROVIDERS: { id: SeparateProvider; label: string; hint: string; payer: string }[] = [
+  { id: 'demucs', label: 'DEMUCS', hint: 'Demucs en GPU por URiT IA: unos USD 0,04 por minuto. Batería, bajo, voz y otros.', payer: 'URiT IA (Demucs)' },
+  { id: 'musicai', label: 'MUSIC AI', hint: 'Music AI: más stems y más fino en voces, unos USD 0,50 por minuto.', payer: 'Music AI' },
+]
+const DEFAULT_SEPARATE_PROVIDER: SeparateProvider = 'demucs'
 
 const SeparateSection: React.FC<{ controller: StudioController; session: StudioSession; canRun: boolean }> = ({ controller, session, canRun }) => {
   const candidates = session.assets.filter((asset) => asset.kind !== 'stem')
   const [picked, setPicked] = useState('')
+  // Demucs por URiT IA por defecto (desde 2026-12-15, con /v1/audio/separate en produccion): unos
+  // USD 0,03 por cancion contra unos USD 2 de Music AI. Sin STUDIO_INPUT_URL_KEY el Worker responde 503.
+  const [provider, setProvider] = useState<SeparateProvider>(DEFAULT_SEPARATE_PROVIDER)
   const { flow, quote, confirm, reset, resume, forget } = useJobFlow<SeparateContext>(controller, 'separate', SEPARATE_CODEC)
   const [accepting, setAccepting] = useState<{ done: number; total: number } | null>(null)
   const assetId = candidates.some((asset) => asset.id === picked) ? picked : (candidates.find((asset) => asset.kind === 'import')?.id ?? candidates[0]?.id ?? '')
   const idle = flow.kind === 'idle' || flow.kind === 'failed'
+  // El aviso de cobro nombra a quien corre el trabajo en curso (puede venir de antes de recargar).
+  const running = flow.kind !== 'idle' && 'prepared' in flow ? (flow.prepared.context.provider ?? 'musicai') : provider
+  const payer = SEPARATE_PROVIDERS.find((p) => p.id === running)?.payer ?? 'Music AI'
 
   const start = () => {
     const asset = controller.snapshot().session.assets.find((item) => item.id === assetId)
     if (!asset) return
     void quote(async () => ({
-      request: { kind: 'separate', assetId: asset.id, durationS: Math.min(STUDIO_MAX_SESSION_SECONDS, asset.durationS) },
+      request: { kind: 'separate', assetId: asset.id, durationS: Math.min(STUDIO_MAX_SESSION_SECONDS, asset.durationS), provider },
       upload: () => controller.ensureAssetInCloud(asset.file),
-      context: { assetId: asset.id },
+      context: { assetId: asset.id, provider },
     }))
   }
 
@@ -946,10 +964,33 @@ const SeparateSection: React.FC<{ controller: StudioController; session: StudioS
     <details className="stu-job" data-testid="studio-job-separate">
       <summary>
         <span>SEPARAR EN STEMS</span>
-        <span className="stu-label">Music AI</span>
+        <span className="stu-label">Demucs · Music AI</span>
       </summary>
       <div className="stu-job-body">
         <p className="stu-help">Separa un audio de la sesión en voz, batería, bajo y demás. Cada stem entra como una pista nueva, alineada con el original.</p>
+        <div className="stu-form-row">
+          <span className="stu-label" id="studio-separate-provider">
+            Proveedor
+          </span>
+          <div className="stu-seg" role="group" aria-labelledby="studio-separate-provider">
+            {SEPARATE_PROVIDERS.map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                className="stu-btn"
+                data-on={provider === p.id}
+                aria-pressed={provider === p.id}
+                disabled={!idle}
+                title={p.hint}
+                onClick={() => setProvider(p.id)}
+                data-testid={`studio-separate-provider-${p.id}`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="stu-help">{SEPARATE_PROVIDERS.find((p) => p.id === provider)?.hint}</p>
         {candidates.length === 0 ? (
           <p className="stu-help">Importa primero un audio completo (una canción o una maqueta) a la sesión.</p>
         ) : (
@@ -970,7 +1011,7 @@ const SeparateSection: React.FC<{ controller: StudioController; session: StudioS
             SEPARAR...
           </button>
         )}
-        <JobFlowView flow={flow} provider="Music AI" onConfirm={() => void confirm()} onCancel={reset} onRetry={start} onResume={() => void resume()} onForget={forget} testId="studio-separate" />
+        <JobFlowView flow={flow} provider={payer} onConfirm={() => void confirm()} onCancel={reset} onRetry={start} onResume={() => void resume()} onForget={forget} testId="studio-separate" />
         {stems && flow.kind === 'done' && (
           <div className="stu-result" data-testid="studio-separate-result">
             <strong>{jobStatusTextV2(flow.state)}</strong>

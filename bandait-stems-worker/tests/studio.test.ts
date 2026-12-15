@@ -8,7 +8,7 @@ import { ASSIST_SYSTEM_PROMPT, SUGGESTIONS_SCHEMA } from '../src/providers/anthr
 import { providerSchema } from '../src/providers/types.ts';
 import { CHAT_TOOLS, COMPOSE_SCHEMA } from '../src/studioV2.ts';
 import { audioFromMusic, detectAudioExt, lyriaModel, lyriaPrompt } from '../src/providers/lyria.ts';
-import { parseRange } from '../src/studio.ts';
+import { UPLOAD_PART_SIZE, parseRange } from '../src/studio.ts';
 import { audioSecondsFloor, sanitizeSuggestions } from '../src/studioJobs.ts';
 import { SESSION_MAX_BYTES } from '../src/studioSession.ts';
 import { FX_PARAM_SPECS, ROLES, SessionError, validateSession } from '../src/studioSession.ts';
@@ -116,6 +116,53 @@ class FakeR2 implements R2Bucket {
   json(key: string) {
     return JSON.parse(new TextDecoder().decode(this.objects.get(key)!.bytes));
   }
+
+  /** Subidas por partes abiertas: id -> clave, tipo y partes recibidas. */
+  uploads = new Map<string, { key: string; type?: string; parts: Map<number, Uint8Array> }>();
+
+  async createMultipartUpload(key: string, options?: R2PutOptions) {
+    const id = `up${++this.versions}`;
+    this.uploads.set(id, { key, type: options?.httpMetadata?.contentType, parts: new Map() });
+    return this.resumeMultipartUpload(key, id);
+  }
+
+  resumeMultipartUpload(key: string, uploadId: string) {
+    const uploads = this.uploads;
+    const open = () => {
+      const u = uploads.get(uploadId);
+      if (!u || u.key !== key) throw new Error('NoSuchUpload');
+      return u;
+    };
+    return {
+      key, uploadId,
+      uploadPart: async (partNumber: number, value: ReadableStream | ArrayBuffer | Uint8Array | string) => {
+        const u = open();
+        const bytes = value instanceof ReadableStream ? new Uint8Array(await new Response(value).arrayBuffer())
+          : typeof value === 'string' ? new TextEncoder().encode(value) : new Uint8Array(value as ArrayBuffer);
+        u.parts.set(partNumber, bytes);
+        return { partNumber, etag: `e${partNumber}-${bytes.byteLength}` };
+      },
+      abort: async () => {
+        open();
+        uploads.delete(uploadId);
+      },
+      complete: async (parts: { partNumber: number; etag: string }[]) => {
+        const u = open();
+        const chunks = parts.map((p) => {
+          const bytes = u.parts.get(p.partNumber);
+          if (!bytes || `e${p.partNumber}-${bytes.byteLength}` !== p.etag) throw new Error('InvalidPart');
+          return bytes;
+        });
+        const all = new Uint8Array(chunks.reduce((n, c) => n + c.byteLength, 0));
+        let at = 0;
+        for (const c of chunks) { all.set(c, at); at += c.byteLength; }
+        this.objects.set(key, { bytes: all, type: u.type, version: ++this.versions });
+        this.puts.push(key);
+        uploads.delete(uploadId);
+        return this.describe(key);
+      },
+    };
+  }
 }
 
 interface Call { url: string; method: string; headers: Headers; body: unknown }
@@ -205,7 +252,9 @@ function setup(vars: Partial<Env> = {}) {
   };
   const post = (path: string, body: unknown, token = OWNER) => call('POST', path, { token, body: JSON.stringify(body), type: 'application/json' });
   const external = () => calls.filter((c) => !c.url.startsWith('https://x.supabase.co/'));
-  return { bucket, env, call, post, calls, external, clock, world, waited };
+  /** Peticion a cualquier ruta del Worker (la URL firmada de STUDIO_V2.md 3.4 no va bajo /studio). */
+  const raw = (url: string, init?: RequestInit) => handle(new Request(url, init), env, fetchFn, deps);
+  return { bucket, env, call, post, calls, external, clock, world, waited, raw };
 }
 
 /** Primeros bytes de un audio real de cada formato: el Worker decide el formato por ellos. */
@@ -1258,4 +1307,207 @@ test('limites: documento normalizado, cuerpo sin Content-Length, audios por sesi
   const list = await (await many.call('GET', '', { token: MUSICIAN })).json();
   assert.equal(list.truncated, true, 'la respuesta avisa que no estan todas');
   assert.equal(list.sessions.length, 500);
+});
+
+// --------------------------------------------------------------------------- Worker 1.8.0
+
+test('subida por partes (STUDIO_V2.md 3.3): abrir, partes, cerrar; reintento, choque y errores', async () => {
+  const { call, bucket } = setup();
+  const json = (body: unknown) => ({ token: OWNER, body: JSON.stringify(body), type: 'application/json' });
+  const PART = UPLOAD_PART_SIZE;
+
+  // Dos partes: la primera de 32 MiB justos y la ultima con el resto.
+  const size = PART + 5;
+  const opened = await call('POST', '/ses_a/assets/ast_big.wav?uploads', json({ size }));
+  assert.equal(opened.status, 200);
+  const { upload_id: uploadId, part_size: partSize, parts } = await opened.json();
+  assert.deepEqual([partSize, parts], [PART, 2]);
+  const first = new Uint8Array(PART).fill(7);
+  const last = new Uint8Array([1, 2, 3, 4, 5]);
+  const q = `upload_id=${encodeURIComponent(uploadId)}`;
+  const p1 = await (await call('PUT', `/ses_a/assets/ast_big.wav?${q}&part=1`, { token: DIRECTOR, body: first })).json();
+  const p2 = await (await call('PUT', `/ses_a/assets/ast_big.wav?${q}&part=2`, { token: DIRECTOR, body: last })).json();
+  assert.deepEqual([p1.part, p2.part], [1, 2]);
+  const done = await call('POST', `/ses_a/assets/ast_big.wav?${q}&complete`, json({ size, parts: [p1, p2] }));
+  assert.equal(done.status, 200);
+  assert.deepEqual(await done.json(), { file: 'ast_big.wav', size });
+  const stored = bucket.objects.get(`${prefix}ses_a/assets/ast_big.wav`)!;
+  assert.equal(stored.bytes.byteLength, size);
+  assert.equal(stored.type, 'audio/wav', 'el tipo sale de la extension');
+  assert.equal(bucket.uploads.size, 0);
+
+  // Abrir de nuevo un audio que ya existe: nada que subir; con otro tamano, choque.
+  assert.deepEqual(await (await call('POST', '/ses_a/assets/ast_big.wav?uploads', json({ size }))).json(), { file: 'ast_big.wav', size, complete: true });
+  assert.equal((await call('POST', '/ses_a/assets/ast_big.wav?uploads', json({ size: 9 }))).status, 409);
+
+  // Una sola parte; la ultima parte puede repetirse; un tamano que no cuadra se descarta.
+  const small = await (await call('POST', '/ses_a/assets/ast_s.flac?uploads', json({ size: 10 }))).json();
+  const qs = `upload_id=${encodeURIComponent(small.upload_id)}`;
+  await call('PUT', `/ses_a/assets/ast_s.flac?${qs}&part=1`, { token: OWNER, body: new Uint8Array(4) });
+  const again = await (await call('PUT', `/ses_a/assets/ast_s.flac?${qs}&part=1`, { token: OWNER, body: audio })).json();
+  const bad = await call('POST', `/ses_a/assets/ast_s.flac?${qs}&complete`, json({ size: 11, parts: [again] }));
+  assert.deepEqual([bad.status, (await bad.json()).error], [400, 'incomplete_upload']);
+  assert.ok(!bucket.objects.has(`${prefix}ses_a/assets/ast_s.flac`), 'lo que no mide lo declarado no queda');
+
+  // Abandonar; un id ya cerrado o inventado es 404 no_upload.
+  const gone = await (await call('POST', '/ses_a/assets/ast_g.mp3?uploads', json({ size: 10 }))).json();
+  const qg = `upload_id=${encodeURIComponent(gone.upload_id)}`;
+  assert.deepEqual(await (await call('DELETE', `/ses_a/assets/ast_g.mp3?${qg}`, { token: OWNER })).json(), { aborted: true });
+  const lost = await call('PUT', `/ses_a/assets/ast_g.mp3?${qg}&part=1`, { token: OWNER, body: audio });
+  assert.deepEqual([lost.status, (await lost.json()).error], [404, 'no_upload']);
+
+  const code = async (method: string, path: string, opts: Parameters<typeof call>[2]) => {
+    const r = await call(method, path, opts);
+    return [r.status, (await r.json()).error];
+  };
+  assert.deepEqual(await code('POST', '/ses_a/assets/ast_x.wav?uploads', json({ size: 201 * 1024 * 1024 })), [413, 'file_too_large']);
+  assert.deepEqual(await code('POST', '/ses_a/assets/ast_x.wav?uploads', json({ size: 0 })), [400, 'bad_upload']);
+  assert.deepEqual(await code('POST', '/ses_a/assets/ast_x.wav', json({ size: 10 })), [400, 'bad_upload']);
+  assert.deepEqual(await code('PUT', `/ses_a/assets/ast_x.wav?${qg}&part=0`, { token: OWNER, body: audio }), [400, 'bad_part']);
+  assert.deepEqual(await code('PUT', `/ses_a/assets/ast_x.wav?${qg}&part=8`, { token: OWNER, body: audio }), [400, 'bad_part']);
+  assert.deepEqual(await code('PUT', `/ses_a/assets/ast_x.wav?${qg}&part=1`, { token: OWNER, body: audio, length: PART + 1 }), [400, 'bad_part']);
+  assert.deepEqual(await code('POST', `/ses_a/assets/ast_x.wav?${qg}&complete`, json({ size: 10, parts: [] })), [400, 'bad_upload']);
+  assert.deepEqual(await code('POST', '/ses_a/assets/ast_x.wav?uploads', { token: SUBSTITUTE, body: '{"size":10}', type: 'application/json' }), [403, 'not_an_editor']);
+});
+
+/** URiT IA simulado para `separate` con `demucs` (STUDIO_V2.md 4.8). */
+function demucsWorld(world: ReturnType<typeof setup>['world']) {
+  const state = {
+    launch: (() => Response.json({ id: 'sep_1', status: 'queued', model: 'htdemucs_ft', usage: { estimated_usd: '0.04' } }, { status: 202 })) as () => Response,
+    job: { id: 'sep_1', status: 'queued' } as Record<string, unknown>,
+    outputs: {} as Record<string, Response | (() => Response)>,
+  };
+  world.extra = (c) => {
+    if (c.url === 'https://ai.urit.services/v1/audio/separate') return state.launch();
+    if (c.url === 'https://ai.urit.services/v1/audio/separate/sep_1') return Response.json(state.job);
+    const out = state.outputs[c.url];
+    if (out) return typeof out === 'function' ? out() : out;
+    return undefined;
+  };
+  return state;
+}
+
+const DEMUCS_ENV = { URIT_AI_TOKEN: 'urit-token', STUDIO_INPUT_URL_KEY: 'clave-de-firma' };
+const SEPARATE_DEMUCS = { kind: 'separate', asset_id: 'ast_song', duration_s: 120, provider: 'demucs' };
+
+test('separate con demucs por URiT IA: URL firmada, Idempotency-Key, un stem por GET y costo real', async () => {
+  // Sin token de URiT o sin la clave de firma, la opcion no esta disponible (tambien al estimar).
+  for (const vars of [{ STUDIO_INPUT_URL_KEY: 'k' }, { URIT_AI_TOKEN: 't' }]) {
+    const off = setup(vars);
+    await off.call('PUT', '/ses_a/assets/ast_song.mp3', { token: OWNER, body: audio, type: 'audio/mpeg' });
+    const r = await off.post('/ses_a/jobs?estimate=1', SEPARATE_DEMUCS);
+    assert.deepEqual([r.status, (await r.json()).error], [503, 'provider_unavailable']);
+  }
+
+  const { call, post, bucket, external, world, raw, clock } = setup(DEMUCS_ENV);
+  const urit = demucsWorld(world);
+  await call('PUT', '/ses_a/assets/ast_song.mp3', { token: OWNER, body: audio, type: 'audio/mpeg' });
+  const quote = await (await post('/ses_a/jobs?estimate=1', SEPARATE_DEMUCS)).json();
+  assert.equal(quote.estimated_cost_usd, 0.08, '2 minutos a USD 0,04');
+
+  assert.equal((await post('/ses_a/jobs?job_id=job_sep', SEPARATE_DEMUCS)).status, 202);
+  const [launch] = external();
+  assert.equal(launch.url, 'https://ai.urit.services/v1/audio/separate');
+  assert.equal(launch.headers.get('Authorization'), 'Bearer urit-token');
+  assert.equal(launch.headers.get('X-URiT-Consumer'), 'bandait');
+  assert.match(launch.headers.get('Idempotency-Key') ?? '', /^job_sep\.[0-9a-z]+$/, 'una clave por intento de lanzamiento');
+  const sent = JSON.parse(String(launch.body));
+  assert.deepEqual({ ...sent, input: { ...sent.input, url: 'firmada' } }, {
+    task: 'studio_separate', model: 'htdemucs_ft', output_format: 'flac',
+    input: { url: 'firmada', content_type: 'audio/mpeg', size_bytes: 10, duration_s: 120 },
+  });
+  assert.match(sent.input.url, new RegExp(`^https://stems\\.test/v1/studio-input/bands/${BAND}/ses_a/ast_song\\.mp3\\?exp=\\d+&sig=[0-9a-f]{64}$`));
+  const usage = bucket.json(`${prefix}_usage/2026-11.json`);
+  assert.deepEqual(usage.entries.map((e: Record<string, unknown>) => [e.kind, e.provider, e.cost_usd]), [['separate', 'urit', 0.08]]);
+  const record = bucket.json(`${prefix}ses_a/jobs/job_sep.json`);
+  assert.deepEqual([record.engine, record.external_id, record.provider], ['demucs', 'sep_1', 'urit']);
+
+  // La URL firmada sirve el audio sin token, con Range; alterada o vencida, 403.
+  const signed = await raw(sent.input.url);
+  assert.equal(signed.status, 200);
+  assert.deepEqual(new Uint8Array(await signed.arrayBuffer()), audio);
+  assert.equal((await raw(sent.input.url, { headers: { Range: 'bytes=2-3' } })).status, 206);
+  assert.equal((await raw(sent.input.url, { method: 'HEAD' })).headers.get('Content-Length'), '10');
+  const tampered = sent.input.url.replace('ast_song.mp3', 'ast_otra.mp3');
+  assert.deepEqual([(await raw(tampered)).status], [403]);
+  assert.equal((await (await raw(sent.input.url.replace(/sig=./, 'sig=0'))).json()).error, 'bad_signature');
+
+  const poll = async () => (await call('GET', '/ses_a/jobs/job_sep', { token: MUSICIAN })).json();
+  assert.deepEqual(await poll(), { job_id: 'job_sep', kind: 'separate', status: 'STARTED' }, 'en cola');
+  urit.job = {
+    id: 'sep_1', status: 'succeeded', model: 'htdemucs_ft', usage: { estimated_usd: '0.0312' },
+    outputs: {
+      vocals: { url: 'https://ai.urit.services/v1/audio/separate/sep_1/outputs/vocals', content_type: 'audio/flac', size_bytes: 4 },
+      Drums: { url: 'https://ai.urit.services/v1/audio/separate/sep_1/outputs/drums', content_type: 'audio/flac', size_bytes: 4 },
+      // Una URL fuera de URiT nunca recibe el token de consumidor: se ignora.
+      bass: { url: 'https://otro.test/bass.flac', content_type: 'audio/flac', size_bytes: 4 },
+    },
+  };
+  const FLAC = new Uint8Array([0x66, 0x4c, 0x61, 0x43]);
+  const flac = () => new Response(FLAC, { headers: { 'Content-Type': 'audio/flac', 'Content-Length': '4' } });
+  urit.outputs['https://ai.urit.services/v1/audio/separate/sep_1/outputs/vocals'] = flac;
+  urit.outputs['https://ai.urit.services/v1/audio/separate/sep_1/outputs/drums'] = flac;
+  assert.deepEqual(await poll(), { job_id: 'job_sep', kind: 'separate', status: 'IMPORTING', done: 1, total: 2 });
+  const done = await poll();
+  assert.equal(done.status, 'SUCCEEDED');
+  assert.equal(done.cost_usd, 0.0312, 'costo real informado por URiT');
+  assert.deepEqual(done.assets.map((a: Record<string, unknown>) => [a.file, a.role, a.label, (a.source as Record<string, unknown>).provider]), [
+    ['ast_t1.flac', 'vocals', 'Voz', 'demucs'], ['ast_t2.flac', 'drums', 'Batería', 'demucs'],
+  ]);
+  const copies = external().filter((c) => c.url.includes('/outputs/'));
+  assert.equal(copies.length, 2);
+  assert.ok(copies.every((c) => c.headers.get('Authorization') === 'Bearer urit-token'), 'las salidas de URiT piden el token de consumidor');
+  assert.ok(!external().some((c) => c.url.startsWith('https://otro.test/')));
+  assert.equal(bucket.json(`${prefix}_usage/2026-11.json`).total_usd, 0.0312, 'el gasto se ajusta al costo real');
+  assert.equal(bucket.json('studio/_usage/2026-11.json').total_usd, 0.0312);
+
+  // La URL firmada vence: a las 2 h ya no sirve.
+  clock.now = new Date(clock.now.getTime() + 2 * 3600 * 1000);
+  assert.equal((await raw(sent.input.url)).status, 403);
+});
+
+test('separate con demucs: rechazos de URiT, fallo del trabajo y stems vencidos', async () => {
+  const { call, post, bucket, world } = setup(DEMUCS_ENV);
+  const urit = demucsWorld(world);
+  await call('PUT', '/ses_a/assets/ast_song.wav', { token: OWNER, body: audio, type: 'audio/wav' });
+  const launch = async () => {
+    const r = await post('/ses_a/jobs', SEPARATE_DEMUCS);
+    return [r.status, await r.json()];
+  };
+  const reply = (status: number, error: string) => () => Response.json({ error, detail: 'x' }, { status });
+
+  urit.launch = reply(429, 'consumer_budget_exceeded');
+  assert.deepEqual(await launch(), [502, { error: 'provider_failed', detail: 'provider_quota' }]);
+  // Clave repetida de un intento rechazado: URiT devuelve 202 con el trabajo viejo ya fallido.
+  urit.launch = () => Response.json({ id: 'sep_viejo', status: 'failed', error: 'provider_quota' }, { status: 202 });
+  assert.deepEqual(await launch(), [502, { error: 'provider_failed' }], 'un 202 con un trabajo fallido es un rechazo');
+  urit.launch = reply(503, 'provider_not_configured');
+  assert.deepEqual(await launch(), [503, { error: 'provider_unavailable' }]);
+  urit.launch = reply(422, 'model_not_allowed');
+  assert.deepEqual(await launch(), [503, { error: 'provider_unavailable' }]);
+  urit.launch = reply(422, 'input_unreadable');
+  assert.deepEqual(await launch(), [502, { error: 'provider_failed' }]);
+  urit.launch = () => Response.json({ status: 'queued' }, { status: 202 });
+  assert.deepEqual(await launch(), [502, { error: 'provider_failed' }], 'sin id no hay trabajo');
+  assert.equal(bucket.json(`${prefix}_usage/2026-11.json`).total_usd, 0, 'ningun rechazo se cobra');
+
+  urit.launch = () => Response.json({ id: 'sep_1', status: 'queued' }, { status: 202 });
+  const [, started] = await launch();
+  const poll = async () => (await call('GET', `/ses_a/jobs/${started.job_id}`, { token: OWNER })).json();
+  urit.job = { id: 'sep_1', status: 'failed', error: 'provider_error', detail: 'CUDA out of memory' };
+  assert.deepEqual(await poll(), { job_id: started.job_id, kind: 'separate', status: 'FAILED', error: 'Demucs no pudo separar el audio. (CUDA out of memory)' });
+
+  const [, second] = await launch();
+  urit.job = { id: 'sep_1', status: 'succeeded', outputs: { vocals: { url: 'https://ai.urit.services/v1/audio/separate/sep_1/outputs/vocals' } } };
+  urit.outputs['https://ai.urit.services/v1/audio/separate/sep_1/outputs/vocals'] = () => Response.json({ error: 'outputs_expired' }, { status: 410 });
+  const expired = await (await call('GET', `/ses_a/jobs/${second.job_id}`, { token: OWNER })).json();
+  assert.equal(expired.status, 'FAILED');
+  assert.match(expired.error, /vencieron en URiT/);
+
+  const [, third] = await launch();
+  urit.job = { id: 'sep_1', status: 'succeeded', outputs: {} };
+  assert.equal((await (await call('GET', `/ses_a/jobs/${third.job_id}`, { token: OWNER })).json()).error, 'Demucs no devolvió stems.');
+
+  const bad = await post('/ses_a/jobs', { ...SEPARATE_DEMUCS, provider: 'spleeter' });
+  assert.deepEqual([bad.status, (await bad.json()).error], [400, 'bad_job']);
 });

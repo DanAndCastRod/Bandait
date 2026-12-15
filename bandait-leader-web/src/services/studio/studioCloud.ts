@@ -145,6 +145,9 @@ const MESSAGES: Record<string, string> = {
   document_too_large: 'La sesión supera 1 MB, el máximo que admite la nube. Quita clips, notas o audios sin uso.',
   job_too_large: 'La petición es demasiado grande para la nube del Estudio. Si es el chat, empieza una conversación nueva.',
   file_too_large: 'Un audio supera los 200 MB que admite la nube.',
+  bad_upload: 'La nube rechazó la subida por partes del audio. Reintenta.',
+  bad_part: 'Una parte del audio no llegó completa a la nube. Reintenta.',
+  no_upload: 'La subida del audio se cortó y la nube ya no la tiene. Reintenta desde el principio.',
   not_audio: 'La nube solo acepta archivos de audio.',
   bad_range: 'La nube no pudo entregar ese tramo del audio.',
   precondition_required: 'El guardado no indicó sobre qué versión se editó. Recarga la sesión.',
@@ -231,8 +234,13 @@ async function failure(res: Response): Promise<StemCloudError> {
     .catch(() => null)
   const err = await failFrom(res)
   if (err.code === 'provider_unavailable' && detail === 'listen_disabled') return new StemCloudError(err.code, err.status, LISTEN_DISABLED_MESSAGE)
+  if (err.code === 'provider_failed' && detail === 'provider_quota') return new StemCloudError(err.code, err.status, PROVIDER_QUOTA_MESSAGE)
   return studioError(err.code, err.status)
 }
+
+/** `provider_failed` con `detail` `provider_quota` (STUDIO_V2.md 4.8): cuota o tope de URiT IA. */
+export const PROVIDER_QUOTA_MESSAGE =
+  'URiT IA llegó a su cuota o a su tope de gasto. El trabajo no se lanzó ni se cobró: prueba con Music AI o vuelve más tarde.'
 
 async function jsonBody(res: Response): Promise<unknown> {
   try {
@@ -423,10 +431,19 @@ export function cleanOrphans(target: CloudTarget): Promise<StudioCleanupReport> 
 // Audios
 // ---------------------------------------------------------------------------
 
+/**
+ * Desde este tamano el audio sube por partes (STUDIO_V2.md 3.3): Cloudflare corta en el borde todo
+ * cuerpo de mas de 100 MB (Free y Pro) con un 413 sin CORS, que el navegador ve como error de red.
+ */
+export const STUDIO_MULTIPART_THRESHOLD_BYTES = 90 * 1024 * 1024
+/** Reintentos de una parte ante un corte de red o un 5xx: en una tablet por Wi-Fi pasa. */
+const PART_ATTEMPTS = 3
+
 export async function putAsset(target: CloudTarget, sessionId: string, file: string, data: Blob): Promise<{ file: string; size: number }> {
   const url = assetUrl(target, sessionId, file)
   if (data.size === 0) throw studioError('empty_body', 400)
   if (data.size > STUDIO_MAX_ASSET_BYTES) throw studioError('file_too_large', 413)
+  if (data.size > STUDIO_MULTIPART_THRESHOLD_BYTES) return putAssetInParts(target, url, file, data)
   const headers = await auth(target)
   headers['Content-Type'] = ASSET_MIME[assetExtension(file) ?? ''] ?? 'application/octet-stream'
   // El navegador pone Content-Length a partir del Blob.
@@ -437,6 +454,58 @@ export async function putAsset(target: CloudTarget, sessionId: string, file: str
     return { file, size: finite(body.size) ? body.size : data.size }
   } catch {
     return { file, size: data.size }
+  }
+}
+
+/** Subida por partes (STUDIO_V2.md 3.3): abrir, una parte a la vez, cerrar; si algo falla, abandona. */
+async function putAssetInParts(target: CloudTarget, url: string, file: string, data: Blob): Promise<{ file: string; size: number }> {
+  const jsonInit = async (body: unknown): Promise<RequestInit> => ({
+    method: 'POST',
+    headers: { ...(await auth(target)), 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const opened = await request(target, `${url}?uploads`, await jsonInit({ size: data.size }))
+  if (!opened.ok) throw await failure(opened)
+  const o = await jsonBody(opened)
+  if (!isObject(o)) throw studioError('bad_response', opened.status)
+  // El audio ya estaba en la nube con ese tamano: no hay nada que subir.
+  if (o.complete === true) return { file, size: finite(o.size) ? o.size : data.size }
+  const uploadId = o.upload_id
+  const partSize = o.part_size
+  const count = o.parts
+  if (typeof uploadId !== 'string' || !uploadId || !finite(partSize) || partSize < 1 || !finite(count) || count !== Math.ceil(data.size / partSize)) {
+    throw studioError('bad_response', opened.status)
+  }
+  const query = `upload_id=${encodeURIComponent(uploadId)}`
+  try {
+    const parts: { part: number; etag: string }[] = []
+    for (let n = 1; n <= count; n++) {
+      const chunk = data.slice((n - 1) * partSize, Math.min(n * partSize, data.size))
+      let res: Response | null = null
+      for (let attempt = 1; ; attempt++) {
+        try {
+          res = await request(target, `${url}?${query}&part=${n}`, { method: 'PUT', headers: await auth(target), body: chunk })
+        } catch (err) {
+          if (attempt >= PART_ATTEMPTS || !(err instanceof StemCloudError) || err.code !== 'network') throw err
+          continue
+        }
+        if (res.ok || res.status < 500 || attempt >= PART_ATTEMPTS) break
+      }
+      if (!res || !res.ok) throw res ? await failure(res) : studioError('network', 0)
+      const p = await jsonBody(res)
+      if (!isObject(p) || typeof p.etag !== 'string' || !p.etag) throw studioError('bad_response', res.status)
+      parts.push({ part: n, etag: p.etag })
+    }
+    const done = await request(target, `${url}?${query}&complete`, await jsonInit({ size: data.size, parts }))
+    if (!done.ok) throw await failure(done)
+    const body = await jsonBody(done)
+    return { file, size: isObject(body) && finite(body.size) ? body.size : data.size }
+  } catch (err) {
+    // Sin abandonar, R2 la borra sola a los 7 dias; abandonarla libera el espacio ya.
+    void auth(target)
+      .then((headers) => request(target, `${url}?${query}`, { method: 'DELETE', headers }))
+      .catch(() => {})
+    throw err
   }
 }
 
@@ -489,7 +558,9 @@ export function jobRequestToWire(req: StudioJobRequest): Record<string, unknown>
     case 'master':
       return { kind: 'master', asset_id: req.assetId, duration_s: req.durationS, target_lufs: req.targetLufs }
     case 'separate':
-      return { kind: 'separate', asset_id: req.assetId, duration_s: req.durationS }
+      return req.provider
+        ? { kind: 'separate', asset_id: req.assetId, duration_s: req.durationS, provider: req.provider }
+        : { kind: 'separate', asset_id: req.assetId, duration_s: req.durationS }
     case 'generate':
       return {
         kind: 'generate',

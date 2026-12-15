@@ -22,6 +22,7 @@ import { ID_RE } from './studioSession.ts';
 import { EVENTS_PREFIX, EVENT_RETENTION_DAYS, OpBudget, cleanText, eventDays, sanitizeDetail } from './events.ts';
 import { DEFAULT_URIT_AI_CONSUMER, uritAiConsumer, uritAiUrl } from './providers/urit.ts';
 import { lyriaModel } from './providers/lyria.ts';
+import { demucsModel } from './providers/demucs.ts';
 import type { Env, R2Object, StudioDeps } from './types.ts';
 
 export const PROTOCOL_VERSIONS = ['2025-11-25', '2025-06-18', '2025-03-26'] as const;
@@ -298,6 +299,10 @@ const TOOLS: Tool[] = [
             configurado: has(env.URIT_AI_TOKEN), url: uritAiUrl(env), consumidor: uritAiConsumer(env),
             consumidor_por_defecto: uritAiConsumer(env) === DEFAULT_URIT_AI_CONSUMER,
           },
+          demucs: {
+            configurado: has(env.URIT_AI_TOKEN) && has(env.STUDIO_INPUT_URL_KEY), clave_de_firma: has(env.STUDIO_INPUT_URL_KEY),
+            modelo: demucsModel(env), via: 'urit',
+          },
           gemini_directo: has(env.GEMINI_API_KEY),
           assist_api_key: has(env.ASSIST_API_KEY),
           suno: { clave: has(env.SUNO_API_KEY), nota: 'generate con suno responde 501 aunque exista la clave' },
@@ -309,6 +314,7 @@ const TOOLS: Tool[] = [
         tarifas_usd: {
           master_por_min: effectiveRate(env.STUDIO_RATE_MASTER_USD_PER_MIN, DEFAULT_RATES.masterPerMin),
           separate_por_min: effectiveRate(env.STUDIO_RATE_SEPARATE_USD_PER_MIN, DEFAULT_RATES.separatePerMin),
+          demucs_por_min: effectiveRate(env.STUDIO_RATE_DEMUCS_USD_PER_MIN, DEFAULT_RATES.demucsPerMin),
           lyria_clip: effectiveRate(env.STUDIO_RATE_LYRIA_CLIP_USD, DEFAULT_RATES.lyriaClip),
           lyria_cancion: effectiveRate(env.STUDIO_RATE_LYRIA_SONG_USD, DEFAULT_RATES.lyriaSong),
           assist: effectiveRate(env.STUDIO_RATE_ASSIST_USD, DEFAULT_RATES.assist),
