@@ -15,6 +15,7 @@
 //   GET    /v1/bands/{band}/songs/{song}/analysis        any member: state and draft; for a
 //          separation, each call copies one stem to R2 (IMPORTING) and then writes the manifest
 //   *      /v1/bands/{band}/studio/...                   Estudio: see src/studio.ts
+//   GET    /v1/studio-input/{scope}/{uuid}/{session}/{file}?exp=&sig=   signed audio URL for URiT IA (src/studioInput.ts)
 //   POST   /mcp                                          operator MCP (src/mcp.ts), Bearer from MCP_TOKENS
 //   cron   scheduled()                                   daily: drops Estudio events older than 30 days
 //          and sweeps orphan Estudio audios (src/studioCleanup.ts)
@@ -28,11 +29,12 @@ import { ASSEMBLER_VERSION, assemble } from './analysis.ts';
 import type { MusicAiResult } from './analysis.ts';
 import { assertSpender, defaultStudioDeps, studioRoute, tokenSubject } from './studio.ts';
 import { purgeEvents } from './events.ts';
+import { isInputPath, serveInput } from './studioInput.ts';
 import { sweepOrphans } from './studioCleanup.ts';
 import { handleMcp } from './mcp.ts';
 import type { Env, ExecutionContextLike, FetchLike, R2Bucket, ScheduledControllerLike, StudioDeps } from './types.ts';
 
-export const VERSION = '1.7.0';
+export const VERSION = '1.8.0';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SONG = /^[A-Za-z0-9_-]{1,80}$/;
 const FILE = /^[A-Za-z0-9 ._()-]{1,120}$/;
@@ -190,6 +192,8 @@ export async function listAll(bucket: R2Bucket, prefix: string): Promise<string[
 async function route(req: Request, env: Env, fetchFn: FetchLike, deps: StudioDeps): Promise<Response> {
   const url = new URL(req.url);
   if (url.pathname === '/v1/health' && req.method === 'GET') return json(200, { ok: true, version: VERSION });
+  // URL firmada de un audio del Estudio para URiT IA (STUDIO_V2.md 3.4): sin token de Supabase.
+  if (isInputPath(url.pathname)) return serveInput(req, env, url, deps.now().getTime());
   // Estudio (bandait-protocol/STUDIO_V1.md and STUDIO_V2.md): sessions, audio and AI jobs live in src/studio.ts.
   if (/^\/v1\/bands\/[^/]+\/studio(?:\/|$)/.test(url.pathname)) return studioRoute(req, env, url, fetchFn, deps);
   const m =/^\/v1\/bands\/([^/]+)\/songs\/([^/]+)(?:\/(manifest|analysis|files\/([^/]+)))?$/.exec(url.pathname);

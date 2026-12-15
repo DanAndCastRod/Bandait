@@ -27,14 +27,19 @@
 // registro, y dos trabajos simultaneos no pasan los dos el tope. Cuando el proveedor informa el
 // costo real (URiT IA: usage.estimated_usd), la entrada se ajusta a ese valor (settle).
 
-import { ApiError, STEM_OUTPUTS, TransientOutputError, json, musicAi, readMusicAiOutputs } from './index.ts';
+import { ApiError, STEM_OUTPUTS, TransientOutputError, json, readMusicAiOutputs } from './index.ts';
 import type { MusicAiResult } from './analysis.ts';
 import { anthropic } from './providers/anthropic.ts';
+import { fixedLength, launchMusicAi, musicAiWorkflow, pollMusicAi } from './providers/musicai.ts';
+import type { MusicAiKind } from './providers/musicai.ts';
+import { assertDemucsAvailable, demucsModel, demucsOutputHeaders, launchDemucs, pollDemucs } from './providers/demucs.ts';
+import { signedInputUrl } from './studioInput.ts';
 import { gemini, geminiText } from './providers/gemini.ts';
 import { urit, uritText } from './providers/urit.ts';
 import { CLIP_SECONDS, detectAudioExt, lyria, lyriaModel } from './providers/lyria.ts';
 import { suno } from './providers/suno.ts';
 import { ProviderError } from './providers/types.ts';
+import type { AsyncPoll } from './providers/types.ts';
 import type { AssistProvider, GenerateProvider, GenerateRequest, ProviderMeta, TextProvider } from './providers/types.ts';
 import { recordEvent } from './events.ts';
 import type { EventStatus } from './events.ts';
@@ -68,7 +73,6 @@ const GLOBAL_USAGE_PREFIX = 'studio/_usage/';
  * Lyria o sube la mezcla a Music AI); pasado, se da por interrumpido.
  */
 const PENDING_GRACE_MS = 10 * 60 * 1000;
-const MUSICAI_BASE = 'https://api.music.ai/v1';
 /** Cabecera que se lee de un audio para conocer su duracion real. */
 const HEADER_PROBE_BYTES = 64 * 1024;
 
@@ -78,6 +82,9 @@ const HEADER_PROBE_BYTES = 64 * 1024;
  * Se cambian con las variables STUDIO_RATE_* sin tocar el codigo.
  *   master:   USD 0,20 por minuto.
  *   separate: USD 0,07 por minuto y stem, con 7 stems: USD 0,49, redondeado a 0,50 por minuto.
+ *   demucs:   separate por URiT IA (STUDIO_V2.md 4.8): USD 0,02 por minuto. NO VERIFICADO: las
+ *             paginas de Replicate estiman USD 0,02 a 0,04 por cancion (2026-12-14); el costo real
+ *             lo informa URiT al terminar y el gasto se ajusta a ese valor.
  *   lyria:    por cancion, como cobra URiT IA (CONTRACT_V1.md 4A): USD 0,04 el clip de 30 s
  *             (lyria-3-clip-preview) y USD 0,08 la cancion (lyria-3.5), sea cual sea su largo.
  *   assist:   USD 0,05 por consulta (unos 3 000 tokens de entrada y 4 000 de salida en un modelo
@@ -94,7 +101,7 @@ const HEADER_PROBE_BYTES = 64 * 1024;
  *             el costo real se ajusta con usage.estimated_usd cuando URiT lo informa.
  */
 export const DEFAULT_RATES = {
-  masterPerMin: 0.2, separatePerMin: 0.5, lyriaClip: 0.04, lyriaSong: 0.08, assist: 0.05, compose: 0.05, analyzePerMin: 0.8,
+  masterPerMin: 0.2, separatePerMin: 0.5, demucsPerMin: 0.02, lyriaClip: 0.04, lyriaSong: 0.08, assist: 0.05, compose: 0.05, analyzePerMin: 0.8,
   chat: 0.03, chatPer32Kb: 0.015, chatListen: 0.002, briefListen: 0.01, brief: 0.03,
 };
 
@@ -125,8 +132,12 @@ export interface Suggestion {
 interface JobRecord {
   job_id: string; kind: JobKind; provider: string; status: 'STARTED' | 'SUCCEEDED' | 'FAILED'; created_at: string;
   user: string | null; cost_usd: number;
-  /** Id del trabajo en Music AI (master, separate). */
+  /** Id del trabajo en Music AI (master, separate, analyze) o en URiT IA (separate con demucs). */
   external_id?: string;
+  /** Quien corre un trabajo asincrono. Ausente en los registros anteriores a 1.8.0: Music AI. */
+  engine?: SeparateProvider;
+  /** El costo real ya se ajusto al informe del proveedor (demucs): no se vuelve a ajustar. */
+  settled?: boolean;
   /** Nombre para mostrar del audio de un master. */
   label?: string;
   /** Salida de Music AI -> id de audio reservado. Fijo desde el primer GET: reintentar pisa el mismo objeto. */
@@ -165,18 +176,19 @@ interface Metrics { target_lufs: number; master: { lufs: number | null; true_pea
 
 type JobRequest =
   | { kind: 'master'; asset_id: string; duration_s: number; target_lufs: number }
-  | { kind: 'separate'; asset_id: string; duration_s: number }
+  | { kind: 'separate'; asset_id: string; duration_s: number; provider: SeparateProvider }
   | ({ kind: 'generate'; provider: 'lyria' | 'suno' } & GenerateRequest)
   | { kind: 'assist'; metrics: Metrics }
   | V2JobRequest
   | BriefRequest;
 
+/** Quien separa (STUDIO_V2.md 4.8): Music AI directo, o Demucs por URiT IA. */
+export type SeparateProvider = 'musicai' | 'demucs';
+
 const GENERATE_PROVIDERS: Record<'lyria' | 'suno', GenerateProvider> = { lyria, suno };
 const ASSIST_PROVIDERS: Record<string, AssistProvider> = { anthropic, gemini, urit };
 /** compose y chat: sin anthropic (STUDIO_V2.md 4). */
 const TEXT_PROVIDERS: Record<string, TextProvider> = { gemini: geminiText, urit: uritText };
-/** Workflow de analisis por defecto: el mismo de `POST .../songs/{song}/analysis` (index.ts). */
-const DEFAULT_ANALYSIS_WORKFLOW = 'stems-workflow-releven-bandait';
 
 function round4(n: number): number {
   return Math.round(n * 10000) / 10000;
@@ -269,8 +281,12 @@ export function validateJobRequest(raw: unknown): JobRequest {
     return { kind, asset_id: ident(o.asset_id), duration_s: duration(o.duration_s), target_lufs: num(o.target_lufs, -24, -6) };
   }
   if (kind === 'separate') {
-    const o = obj(raw, ['kind', 'asset_id', 'duration_s']);
-    return { kind, asset_id: ident(o.asset_id), duration_s: duration(o.duration_s) };
+    // `provider` es opcional (STUDIO_V2.md 4.8): los Hub anteriores a 1.8.0 no lo mandan.
+    const withProvider = (raw as Raw).provider !== undefined;
+    const o = obj(raw, withProvider ? ['kind', 'asset_id', 'duration_s', 'provider'] : ['kind', 'asset_id', 'duration_s']);
+    if (withProvider && o.provider !== 'musicai' && o.provider !== 'demucs') bad();
+    const provider: SeparateProvider = withProvider ? o.provider as SeparateProvider : 'musicai';
+    return { kind, asset_id: ident(o.asset_id), duration_s: duration(o.duration_s), provider };
   }
   if (kind === 'generate') {
     const o = obj(raw, ['kind', 'provider', 'prompt', 'duration_s', 'bpm', 'key', 'instrumental']);
@@ -357,7 +373,10 @@ export function estimateCost(env: Env, request: JobRequest): { cost: number; sec
     return { cost: round4((request.duration_s / 60) * rate(env.STUDIO_RATE_MASTER_USD_PER_MIN, DEFAULT_RATES.masterPerMin)), seconds: request.duration_s };
   }
   if (request.kind === 'separate') {
-    return { cost: round4((request.duration_s / 60) * rate(env.STUDIO_RATE_SEPARATE_USD_PER_MIN, DEFAULT_RATES.separatePerMin)), seconds: request.duration_s };
+    const perMin = request.provider === 'demucs'
+      ? rate(env.STUDIO_RATE_DEMUCS_USD_PER_MIN, DEFAULT_RATES.demucsPerMin)
+      : rate(env.STUDIO_RATE_SEPARATE_USD_PER_MIN, DEFAULT_RATES.separatePerMin);
+    return { cost: round4((request.duration_s / 60) * perMin), seconds: request.duration_s };
   }
   if (request.kind === 'generate') {
     // Una cancion por pedido: el clip corto (hasta 30 s, y siempre dura 30 s) o la cancion larga.
@@ -577,25 +596,19 @@ function textProvider(env: Env): TextProvider {
   return provider;
 }
 
-type MusicAiKind = 'master' | 'separate' | 'analyze';
-
-function musicAiWorkflow(env: Env, kind: MusicAiKind): string {
-  if (!(env.MUSICAI_API_KEY || '').trim()) throw new ProviderError(503, 'provider_unavailable', 'falta MUSICAI_API_KEY');
-  // separate usa el mismo workflow y el mismo valor por defecto que `POST .../analysis?separate=1`;
-  // analyze, el del analisis de canciones (`POST .../analysis`).
-  if (kind === 'analyze') return (env.MUSICAI_ANALYZE_WORKFLOW || '').trim() || (env.MUSICAI_WORKFLOW || '').trim() || DEFAULT_ANALYSIS_WORKFLOW;
-  const workflow = kind === 'master' ? (env.MUSICAI_MASTER_WORKFLOW || '').trim() : (env.MUSICAI_SPLIT_WORKFLOW || '').trim() || 'splited_stems_bandait';
-  if (!workflow) throw new ProviderError(503, 'provider_unavailable', 'falta MUSICAI_MASTER_WORKFLOW');
-  return workflow;
+/** Trabajos asincronos de audio: un audio de assets/ entra, el estado se consulta en cada GET. */
+function isAsyncAudioKind(kind: JobKind): kind is MusicAiKind {
+  return kind === 'master' || kind === 'separate' || kind === 'analyze';
 }
 
-function isMusicAiKind(kind: JobKind): kind is MusicAiKind {
-  return kind === 'master' || kind === 'separate' || kind === 'analyze';
+function isDemucs(request: JobRequest): boolean {
+  return request.kind === 'separate' && request.provider === 'demucs';
 }
 
 /** Lanza ProviderError si el trabajo no se puede lanzar con la configuracion actual. */
 function assertAvailable(env: Env, request: JobRequest): void {
-  if (isMusicAiKind(request.kind)) musicAiWorkflow(env, request.kind);
+  if (isDemucs(request)) assertDemucsAvailable(env);
+  else if (isAsyncAudioKind(request.kind)) musicAiWorkflow(env, request.kind);
   else if (request.kind === 'generate') GENERATE_PROVIDERS[request.provider].assertAvailable(env);
   else if (request.kind === 'compose' || request.kind === 'chat') {
     if (request.kind === 'chat' && chatHasListen(request) && !listenEnabled(env)) {
@@ -666,6 +679,8 @@ async function readListenAudio(ctx: StudioContext, input: { file: string; size: 
 function providerName(env: Env, request: JobRequest): string {
   if (request.kind === 'generate') return request.provider;
   if (request.kind === 'assist' || request.kind === 'compose' || request.kind === 'chat' || request.kind === 'brief') return textProviderName(env);
+  // Demucs corre en URiT IA: el gasto y el registro de eventos lo anotan como `urit`.
+  if (isDemucs(request)) return 'urit';
   return 'musicai';
 }
 
@@ -677,40 +692,30 @@ async function findAsset(ctx: StudioContext, assetId: string): Promise<{ file: s
   throw new ApiError(404, 'no_asset');
 }
 
-type FixedLength = new (n: number) => TransformStream;
-
-/** Las URL firmadas piden un largo conocido: FixedLengthStream en Workers, el cuerpo tal cual en las pruebas. */
-function fixedLength(body: ReadableStream, length: number): ReadableStream {
-  const FLS = (globalThis as unknown as { FixedLengthStream?: FixedLength }).FixedLengthStream;
-  if (!FLS) return body;
-  const fixed = new FLS(length);
-  body.pipeTo(fixed.writable).catch(() => {});
-  return fixed.readable;
+/**
+ * Lanza Demucs en URiT IA sobre un audio de assets/ (STUDIO_V2.md 4.8): arma la URL firmada
+ * (3.4) y llama a URiT con el job_id como Idempotency-Key.
+ */
+async function launchDemucsJob(
+  ctx: StudioContext, record: JobRecord, input: { file: string; size: number }, durationS: number,
+): Promise<{ id: string; meta: ProviderMeta }> {
+  const url = await signedInputUrl(ctx.env, ctx.origin, ctx.studioPrefix, ctx.session, input.file, ctx.deps.now().getTime());
+  const ext = input.file.slice(input.file.lastIndexOf('.') + 1);
+  return launchDemucs(ctx.env, ctx.fetchFn, {
+    jobId: record.job_id, inputUrl: url, contentType: ASSET_CONTENT_TYPES[ext], sizeBytes: input.size, durationS,
+  });
 }
 
-/** Sube un audio de assets/ a Music AI y lanza el workflow. Devuelve el id del trabajo en Music AI. */
-async function launchMusicAi(
-  ctx: StudioContext, kind: MusicAiKind, file: string, workflow: string, params: Record<string, unknown>,
-): Promise<string> {
-  const { env, fetchFn } = ctx;
-  const upload = await musicAi(env, fetchFn, '/upload', { method: 'GET' }) as { uploadUrl?: string; downloadUrl?: string };
-  if (!upload.uploadUrl || !upload.downloadUrl) throw new ProviderError(502, 'provider_failed', 'musicai: /upload sin URL');
-  const source = await env.STEMS.get(`${ctx.sessionPrefix}assets/${file}`);
-  if (!source) throw new ApiError(404, 'no_asset');
-  const type = ASSET_CONTENT_TYPES[file.slice(file.lastIndexOf('.') + 1)];
-  let put: Response;
-  try {
-    put = await fetchFn(upload.uploadUrl, { method: 'PUT', body: fixedLength(source.body, source.size), headers: { 'Content-Type': type } });
-  } catch {
-    throw new ProviderError(502, 'provider_failed', 'musicai: fallo la subida');
-  }
-  if (!put.ok) throw new ProviderError(502, 'provider_failed', `musicai: subida HTTP ${put.status}`);
-  const job = await musicAi(env, fetchFn, '/job', {
-    method: 'POST',
-    body: JSON.stringify({ name: `bandait-studio-${ctx.session}-${kind}`, workflow, params: { inputUrl: upload.downloadUrl, ...params } }),
-  }) as { id?: string };
-  if (!job.id || typeof job.id !== 'string') throw new ProviderError(502, 'provider_failed', 'musicai: /job sin id');
-  return job.id;
+/** Estado del trabajo asincrono en su proveedor. */
+function pollEngine(ctx: StudioContext, record: JobRecord): Promise<AsyncPoll> {
+  return record.engine === 'demucs'
+    ? pollDemucs(ctx.env, ctx.fetchFn, record.external_id!)
+    : pollMusicAi(ctx, record.external_id!);
+}
+
+/** Nombre del proveedor en los textos de error al usuario. */
+function engineLabel(record: JobRecord): string {
+  return record.engine === 'demucs' ? 'Demucs' : 'Music AI';
 }
 
 // --------------------------------------------------------------------------- registro de eventos
@@ -729,7 +734,7 @@ interface EventExtra {
 /** Workflow de Music AI de un tipo de trabajo, sin lanzar si falta la configuracion. */
 function workflowName(env: Env, kind: JobKind): string | null {
   try {
-    return isMusicAiKind(kind) ? musicAiWorkflow(env, kind) : null;
+    return isAsyncAudioKind(kind) ? musicAiWorkflow(env, kind) : null;
   } catch {
     return null;
   }
@@ -738,7 +743,9 @@ function workflowName(env: Env, kind: JobKind): string | null {
 /** Modelo que se anota cuando el proveedor no lo informa. */
 function fallbackModel(env: Env, kind: JobKind, provider: string, durationS: number | null): string | null {
   if (kind === 'generate' && provider === 'lyria' && durationS !== null) return lyriaModel(env, durationS);
-  if (isMusicAiKind(kind)) return workflowName(env, kind);
+  // separate por URiT IA es Demucs (STUDIO_V2.md 4.8).
+  if (kind === 'separate' && provider === 'urit') return demucsModel(env);
+  if (isAsyncAudioKind(kind)) return workflowName(env, kind);
   if (provider === 'gemini' || provider === 'anthropic') return (env.ASSIST_MODEL || '').trim() || null;
   return null;
 }
@@ -849,7 +856,7 @@ export async function startJob(req: Request, ctx: StudioContext, estimate: boole
     providerFailure(err);
   }
   // `input`: el audio de assets/ que usa el trabajo (Music AI) o el fragmento que escucha el chat.
-  const input = isMusicAiKind(parsed.kind) ? await findAsset(ctx, (parsed as { asset_id: string }).asset_id) : await findListenAsset(ctx, parsed);
+  const input = isAsyncAudioKind(parsed.kind) ? await findAsset(ctx, (parsed as { asset_id: string }).asset_id) : await findListenAsset(ctx, parsed);
   // `brief`: los tramos a escuchar, todos comprobados antes de estimar o cobrar.
   const briefInputs = await findBriefAssets(ctx, parsed);
   // master, separate y analyze se cobran por la duracion real del audio en R2, no por la que
@@ -1033,6 +1040,12 @@ async function runProvider(
         record.status = 'SUCCEEDED';
         record.brief = outcome.brief;
       }
+    } else if (request.kind === 'separate' && request.provider === 'demucs') {
+      // Demucs por URiT IA (STUDIO_V2.md 4.8): URiT lee el audio de la URL firmada.
+      const launched = await launchDemucsJob(ctx, record, input!, request.duration_s);
+      keep(launched.meta);
+      record.engine = 'demucs';
+      record.external_id = launched.id;
     } else if (request.kind === 'master' || request.kind === 'separate') {
       const params: Record<string, unknown> = {};
       if (request.kind === 'master') {
@@ -1123,23 +1136,34 @@ function mayBeAudioUrl(url: string): boolean {
 
 class UnsupportedOutput extends Error {}
 
-const NOT_AUDIO = 'Music AI devolvió una salida que no es audio WAV, FLAC ni MP3: revisa las salidas del workflow.';
+function notAudioText(record: JobRecord): string {
+  return record.engine === 'demucs'
+    ? 'Demucs devolvió una salida que no es audio WAV, FLAC ni MP3.'
+    : 'Music AI devolvió una salida que no es audio WAV, FLAC ni MP3: revisa las salidas del workflow.';
+}
 
 /**
- * Copia una salida de Music AI a assets/. Idempotente: el id esta reservado en `record.planned`.
- * El formato sale de los primeros bytes del contenido, no del tipo ni de la URL: un JSON o un
- * contenedor que el Estudio no admite nunca queda guardado como audio.
+ * Copia una salida del proveedor (Music AI, o Demucs por URiT IA) a assets/. Idempotente: el id
+ * esta reservado en `record.planned`. El formato sale de los primeros bytes del contenido, no del
+ * tipo ni de la URL: un JSON o un contenedor que el Estudio no admite nunca queda guardado como audio.
  */
 async function copyOutput(ctx: StudioContext, record: JobRecord, name: string, url: string): Promise<JobAsset> {
+  const NOT_AUDIO = notAudioText(record);
   let res: Response;
   try {
-    res = await ctx.fetchFn(url, {});
+    // Las salidas de URiT piden el token de consumidor (pollDemucs ya comprobo que la URL es de URiT).
+    res = await ctx.fetchFn(url, record.engine === 'demucs' ? { headers: demucsOutputHeaders(ctx.env) } : {});
   } catch {
     throw new ApiError(502, 'asset_copy_failed');
   }
+  // URiT guarda los stems 7 dias (STUDIO_V2.md 4.8): vencidos, no hay reintento que sirva.
+  if (record.engine === 'demucs' && res.status === 410) {
+    await res.body?.cancel().catch(() => {});
+    throw new UnsupportedOutput('Los stems vencieron en URiT antes de copiarlos. Lánzalo de nuevo.');
+  }
   const length = Number(res.headers.get('Content-Length') ?? NaN);
   if (!res.ok || !res.body || !Number.isSafeInteger(length) || length < 1) throw new ApiError(502, 'asset_copy_failed');
-  if (length > ASSET_MAX_BYTES) throw new UnsupportedOutput('Music AI devolvió un audio de más de 200 MB.');
+  if (length > ASSET_MAX_BYTES) throw new UnsupportedOutput(`${engineLabel(record)} devolvió un audio de más de 200 MB.`);
   const type = (res.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
   const reader = res.body.getReader();
   if (type.startsWith('text/') || type.includes('json') || type.includes('xml')) {
@@ -1208,7 +1232,7 @@ async function copyOutput(ctx: StudioContext, record: JobRecord, name: string, u
     label: master ? record.label || 'Master' : stem?.[1] ?? name.slice(0, 60),
     role: master ? null : stem?.[0] ?? 'other',
     size: length, channels: null, sample_rate: null, duration_s: null,
-    source: { provider: 'musicai', job_id: record.job_id },
+    source: { provider: record.engine ?? 'musicai', job_id: record.job_id },
   };
 }
 
@@ -1225,32 +1249,6 @@ function audioOutputs(kind: JobKind, result: Record<string, unknown>): [string, 
   if (candidates.length === 1) return candidates;
   if (candidates.length === 0) return [];
   throw new UnsupportedOutput('Music AI devolvió varias salidas y no se sabe cuál es el master: deja una sola salida de audio en el workflow, o llámala "master".');
-}
-
-/** Estado de un trabajo en Music AI. `transient`: no se pudo consultar ahora; `gone`: ya no existe. */
-type Poll =
-  | { kind: 'ok'; job: { status?: string; result?: Record<string, unknown>; error?: { message?: string } } }
-  /** `http`: estado del proveedor si respondio; `code`: que fallo (para el registro de eventos). */
-  | { kind: 'transient'; http?: number | null; code?: string } | { kind: 'gone' };
-
-async function pollMusicAi(ctx: StudioContext, externalId: string): Promise<Poll> {
-  const key = (ctx.env.MUSICAI_API_KEY || '').trim();
-  if (!key) return { kind: 'transient' };
-  let res: Response;
-  try {
-    res = await ctx.fetchFn(`${MUSICAI_BASE}/job/${encodeURIComponent(externalId)}`, {
-      method: 'GET', headers: { Authorization: key, 'Content-Type': 'application/json' },
-    });
-  } catch {
-    return { kind: 'transient', http: null, code: 'poll_network' };
-  }
-  if (res.status === 404) return { kind: 'gone' };
-  if (!res.ok) {
-    console.warn(`studio: sondeo de Music AI HTTP ${res.status}`);
-    return { kind: 'transient', http: res.status, code: 'poll_http' };
-  }
-  const job = await res.json().catch(() => null) as { status?: string } | null;
-  return job && typeof job === 'object' ? { kind: 'ok', job } : { kind: 'transient', http: res.status, code: 'poll_unreadable' };
 }
 
 function finalResponse(record: JobRecord): Response {
@@ -1328,20 +1326,33 @@ export async function jobStatus(ctx: StudioContext, jobId: string): Promise<Resp
     return failed('El trabajo quedó incompleto. Lánzalo de nuevo.', { code: 'incomplete' });
   }
 
-  const poll = await pollMusicAi(ctx, record.external_id);
+  const poll = await pollEngine(ctx, record);
   // Un fallo al consultar (red, 5xx) no es un fallo del trabajo, que ya esta pagado: se informa
   // STARTED y el siguiente GET vuelve a consultar. Solo un 404 del proveedor es definitivo.
   if (poll.kind === 'transient') {
     if (poll.code) emitJobEvent(ctx, record, 'TRANSIENT', { model, http: poll.http ?? null, code: poll.code, durationMs: elapsed() });
     return json(200, { ...base, status: 'STARTED' });
   }
-  if (poll.kind === 'gone') return failed('Music AI ya no tiene este trabajo. Lánzalo de nuevo.', { http: 404, code: 'job_gone' });
-  const job = poll.job;
-  if (job.status === 'FAILED') {
-    return failed(String(job.error?.message || 'Music AI no pudo procesar el audio.'), { code: 'job_failed', detail: job.error?.message ?? null });
+  if (poll.kind === 'gone') {
+    const who = record.engine === 'demucs' ? 'URiT' : 'Music AI';
+    return failed(`${who} ya no tiene este trabajo. Lánzalo de nuevo.`, { http: 404, code: 'job_gone' });
   }
+  if (poll.kind === 'failed') return failed(poll.message, { code: 'job_failed', detail: poll.detail });
   // Cualquier estado intermedio del proveedor (en cola, procesando) se informa como STARTED.
-  if (job.status !== 'SUCCEEDED' || !job.result) return json(200, { ...base, status: 'STARTED' });
+  if (poll.kind === 'running') return json(200, { ...base, status: 'STARTED' });
+  const job = { result: poll.result };
+  // Costo real informado por el proveedor (URiT: usage.estimated_usd en estado terminal). Se ajusta
+  // una sola vez, antes de reservar los ids; un fallo al ajustar deja la estimacion ya anotada.
+  if (!record.settled && poll.costUsd !== null && poll.costUsd !== undefined) {
+    const real = round4(poll.costUsd);
+    const slots = usageSlots(ctx);
+    if (Math.abs(real - record.cost_usd) >= 1e-9) {
+      await settleUsage(ctx, slots.band, record.job_id, real).catch(() => {});
+      await settleUsage(ctx, slots.global, record.job_id, real).catch(() => {});
+      record.cost_usd = real;
+    }
+    record.settled = true;
+  }
 
   if (record.kind === 'analyze') {
     // Salidas JSON del workflow (las de audio no se leen ni se copian) -> Analysis de STUDIO_V2.md 4.2.
@@ -1380,7 +1391,9 @@ export async function jobStatus(ctx: StudioContext, jobId: string): Promise<Resp
   if (!outputs.length) {
     return failed(record.kind === 'master'
       ? 'Music AI no devolvió el audio masterizado: revisa que el workflow de mastering tenga una salida de audio.'
-      : 'Music AI no devolvió stems: revisa que el workflow de separación los tenga como salidas.');
+      : record.engine === 'demucs'
+        ? 'Demucs no devolvió stems.'
+        : 'Music AI no devolvió stems: revisa que el workflow de separación los tenga como salidas.');
   }
   record.copied ??= {};
   if (!record.planned) {

@@ -218,3 +218,16 @@ export const FX_PARAM_KEYS = [
   'hpf_hz', 'low_db', 'mid_hz', 'mid_db', 'mid_q', 'high_db',
   'threshold_db', 'ratio', 'attack_ms', 'release_ms', 'knee_db', 'makeup_db', 'ceiling_db',
 ] as const;
+
+/**
+ * Estado de un trabajo asincrono de audio (Music AI, o Demucs por URiT IA) al consultarlo.
+ * `transient`: no se pudo consultar ahora (red, 5xx, respuesta ilegible); `gone`: ya no existe.
+ * `succeeded.result`: salidas por nombre (URL de audio, o JSON en el analisis de Music AI).
+ * `succeeded.costUsd`: costo real si el proveedor lo informa.
+ */
+export type AsyncPoll =
+  | { kind: 'running' }
+  | { kind: 'succeeded'; result: Record<string, unknown>; costUsd?: number | null }
+  | { kind: 'failed'; message: string; detail: string | null }
+  | { kind: 'transient'; http?: number | null; code?: string }
+  | { kind: 'gone' };

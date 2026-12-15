@@ -66,6 +66,23 @@ export interface R2Bucket {
     prefix?: string; cursor?: string; limit?: number; delimiter?: string; startAfter?: string;
     include?: ('httpMetadata' | 'customMetadata')[];
   }): Promise<R2Objects>;
+  /** Subida por partes (STUDIO_V2.md 3.3). */
+  createMultipartUpload(key: string, options?: R2PutOptions): Promise<R2MultipartUpload>;
+  /** No consulta a R2: un id desconocido falla recien al usar la subida. */
+  resumeMultipartUpload(key: string, uploadId: string): R2MultipartUpload;
+}
+
+export interface R2UploadedPart {
+  partNumber: number;
+  etag: string;
+}
+
+export interface R2MultipartUpload {
+  readonly key: string;
+  readonly uploadId: string;
+  uploadPart(partNumber: number, value: ReadableStream | ArrayBuffer | Uint8Array | string): Promise<R2UploadedPart>;
+  abort(): Promise<void>;
+  complete(parts: R2UploadedPart[]): Promise<R2Object>;
 }
 
 /** Lo que el Worker usa del ExecutionContext de Cloudflare. */
@@ -165,6 +182,15 @@ export interface Env {
   STUDIO_RATE_BRIEF_LISTEN_USD?: string;
   /** `brief`: por la sintesis del prompt (por defecto 0.03). */
   STUDIO_RATE_BRIEF_USD?: string;
+  /** `separate` con `demucs` (STUDIO_V2.md 4.8): por minuto de audio (por defecto 0.02). */
+  STUDIO_RATE_DEMUCS_USD_PER_MIN?: string;
+  /** Modelo de Demucs en URiT IA: `htdemucs_ft` (por defecto) o `htdemucs_6s`. */
+  STUDIO_DEMUCS_MODEL?: string;
+  /**
+   * Secreto (wrangler secret put): firma de las URL de entrada que se dan a URiT IA
+   * (STUDIO_V2.md 3.4). No es una clave de proveedor. Sin el, `demucs` responde 503.
+   */
+  STUDIO_INPUT_URL_KEY?: string;
 
   // ---- MCP de operador (docs/PLAN_MCP_BANDAIT_URIT.md, seccion 2; src/mcp.ts) ----
   /**

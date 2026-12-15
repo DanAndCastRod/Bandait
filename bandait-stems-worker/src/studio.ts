@@ -70,6 +70,8 @@ export interface StudioContext {
   user: string | null;
   /** Rol verificado por Supabase en la banda (`Owner` en el workspace personal). */
   role: string;
+  /** Origen publico del Worker (`https://...`): base de las URL firmadas (STUDIO_V2.md 3.4). */
+  origin: string;
   /** Nombre visible sacado del token verificado (STUDIO_V2.md 7.2: `author_name`). */
   userName: string;
 }
@@ -209,8 +211,9 @@ export async function studioRoute(
     access = method === 'PUT' ? 'collab' : false;
   } else if (what === 'assets' && rest.length === 3) {
     if (!isAssetFile(leaf)) throw new ApiError(400, 'bad_asset');
-    if (method !== 'GET' && method !== 'PUT') throw new ApiError(405, 'method_not_allowed');
-    access = method === 'PUT' ? 'collab' : false;
+    // POST y DELETE: subida por partes (STUDIO_V2.md 3.3).
+    if (method !== 'GET' && method !== 'PUT' && method !== 'POST' && method !== 'DELETE') throw new ApiError(405, 'method_not_allowed');
+    access = method === 'GET' ? false : 'collab';
   } else if (what === 'vcs' && rest.length === 2) {
     if (method !== 'GET' && method !== 'POST') throw new ApiError(405, 'method_not_allowed');
     access = method === 'POST' ? 'collab' : false;
@@ -239,12 +242,26 @@ export async function studioRoute(
   const studioPrefix = `${prefix}studio/`;
   const ctx: StudioContext = {
     env, fetchFn, deps, studioPrefix, sessionPrefix: `${studioPrefix}${session}/`, session, user: tokenSubject(req),
-    role, userName: tokenDisplayName(req),
+    role, userName: tokenDisplayName(req), origin: url.origin,
   };
 
   if (rest.length === 1) return deleteSession(ctx);
   if (what === 'session') return method === 'GET' ? getSession(ctx) : putSession(req, ctx);
-  if (what === 'assets') return method === 'GET' ? getAsset(req, ctx, leaf) : putAsset(req, ctx, leaf);
+  if (what === 'assets') {
+    if (method === 'GET') return getAsset(req, ctx, leaf);
+    const uploadId = url.searchParams.get('upload_id');
+    if (method === 'POST' && uploadId === null) {
+      if (!url.searchParams.has('uploads')) throw new ApiError(400, 'bad_upload');
+      return openUpload(req, ctx, leaf);
+    }
+    if (method === 'PUT' && uploadId === null) return putAsset(req, ctx, leaf);
+    if (method === 'DELETE' && uploadId === null) throw new ApiError(400, 'bad_upload');
+    if (uploadId === null || !UPLOAD_ID_RE.test(uploadId)) throw new ApiError(400, 'bad_upload');
+    if (method === 'PUT') return putUploadPart(req, ctx, leaf, uploadId, url.searchParams.get('part'));
+    if (method === 'DELETE') return abortUpload(ctx, leaf, uploadId);
+    if (!url.searchParams.has('complete')) throw new ApiError(400, 'bad_upload');
+    return completeUpload(req, ctx, leaf, uploadId);
+  }
   if (what === 'vcs' && rest.length === 4) return deleteVcsBranch(ctx, rest[3]);
   if (what === 'vcs') return method === 'GET' ? getVcs(ctx) : postVcs(req, ctx);
   if (what === 'commits') return getCommit(ctx, leaf);
@@ -486,6 +503,121 @@ async function putAsset(req: Request, ctx: StudioContext, file: string): Promise
     throw new ApiError(400, 'incomplete_upload');
   }
   return json(200, { file, size: stored.size });
+}
+
+// --------------------------------------------------------------------------- subida por partes
+
+/**
+ * Subida por partes (STUDIO_V2.md 3.3, Worker 1.8.0). Cloudflare corta en el borde todo cuerpo de
+ * mas de 100 MB en los planes Free y Pro, y un audio admite 200 MB: lo que pase de ese corte entra
+ * en partes de 32 MiB con la subida multiparte de R2. R2 exige partes iguales salvo la ultima, y
+ * de al menos 5 MiB.
+ */
+export const UPLOAD_PART_SIZE = 32 * 1024 * 1024;
+export const UPLOAD_MAX_PARTS = Math.ceil(ASSET_MAX_BYTES / UPLOAD_PART_SIZE);
+/** Id de subida de R2: opaco; se acota su forma para no pasarle cualquier cosa. */
+const UPLOAD_ID_RE = /^[A-Za-z0-9_.~+/=-]{1,1024}$/;
+
+async function readJsonBody(req: Request, limit: number, code: string): Promise<Record<string, unknown>> {
+  const text = await readLimited(req, limit);
+  if (text === null) throw new ApiError(413, code);
+  try {
+    const parsed = JSON.parse(text) as unknown;
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
+  } catch {
+    // cae al 400 de abajo
+  }
+  throw new ApiError(400, code);
+}
+
+function uploadSize(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isSafeInteger(raw) || raw < 1) throw new ApiError(400, 'bad_upload');
+  if (raw > ASSET_MAX_BYTES) throw new ApiError(413, 'file_too_large');
+  return raw;
+}
+
+/** `POST .../assets/{file}?uploads`, cuerpo `{"size"}`: abre la subida. */
+async function openUpload(req: Request, ctx: StudioContext, file: string): Promise<Response> {
+  const type = (req.headers.get('Content-Type') || 'application/octet-stream').split(';')[0].trim().toLowerCase();
+  // El cuerpo es JSON: el tipo del audio no viaja aqui, se toma de la extension al cerrar.
+  if (type !== 'application/json') throw new ApiError(415, 'bad_upload');
+  const body = await readJsonBody(req, 1024, 'bad_upload');
+  const size = uploadSize(body.size);
+  const bucket = ctx.env.STEMS;
+  const key = `${ctx.sessionPrefix}assets/${file}`;
+  const existing = await bucket.head(key);
+  if (existing) {
+    if (existing.size !== size) throw new ApiError(409, 'asset_exists');
+    return json(200, { file, size: existing.size, complete: true });
+  }
+  const listed = await bucket.list({ prefix: `${ctx.sessionPrefix}assets/`, limit: MAX_SESSION_ASSET_FILES + 1 });
+  if (listed.objects.length >= MAX_SESSION_ASSET_FILES) throw new ApiError(409, 'too_many_assets');
+  const upload = await bucket.createMultipartUpload(key, { httpMetadata: { contentType: ASSET_CONTENT_TYPES[assetExtension(file)!] } });
+  return json(200, { upload_id: upload.uploadId, part_size: UPLOAD_PART_SIZE, parts: Math.ceil(size / UPLOAD_PART_SIZE) });
+}
+
+/** Un id de subida que R2 no conoce (o ya cerrada) hace fallar la operacion: 404 `no_upload`. */
+async function onUpload<T>(op: () => Promise<T>): Promise<T> {
+  try {
+    return await op();
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError(404, 'no_upload');
+  }
+}
+
+/** `PUT .../assets/{file}?upload_id=<id>&part=<n>`: sube una parte de exactamente `part_size` bytes (la ultima, el resto). */
+async function putUploadPart(req: Request, ctx: StudioContext, file: string, uploadId: string, partRaw: string | null): Promise<Response> {
+  if (partRaw === null || !/^[1-9]\d{0,2}$/.test(partRaw) || Number(partRaw) > UPLOAD_MAX_PARTS) throw new ApiError(400, 'bad_part');
+  const part = Number(partRaw);
+  const lengthHeader = req.headers.get('Content-Length');
+  if (lengthHeader === null || !/^\d+$/.test(lengthHeader.trim())) throw new ApiError(411, 'length_required');
+  const length = Number(lengthHeader);
+  // Las partes que no son la ultima miden exactamente part_size; la ultima, entre 1 y part_size.
+  // Que esta sea de verdad la ultima se comprueba al cerrar, con el tamano total.
+  if (!req.body || length < 1 || length > UPLOAD_PART_SIZE) {
+    await req.body?.cancel().catch(() => {});
+    throw new ApiError(400, 'bad_part');
+  }
+  const upload = ctx.env.STEMS.resumeMultipartUpload(`${ctx.sessionPrefix}assets/${file}`, uploadId);
+  const uploaded = await onUpload(() => upload.uploadPart(part, req.body!));
+  return json(200, { part: uploaded.partNumber, etag: uploaded.etag });
+}
+
+/** `POST .../assets/{file}?upload_id=<id>&complete`, cuerpo `{"size", "parts"}`: cierra la subida. */
+async function completeUpload(req: Request, ctx: StudioContext, file: string, uploadId: string): Promise<Response> {
+  const body = await readJsonBody(req, 4096, 'bad_upload');
+  const size = uploadSize(body.size);
+  const expected = Math.ceil(size / UPLOAD_PART_SIZE);
+  if (!Array.isArray(body.parts) || body.parts.length !== expected) throw new ApiError(400, 'bad_upload');
+  const parts = body.parts.map((raw, i) => {
+    const p = raw as { part?: unknown; etag?: unknown } | null;
+    if (!p || p.part !== i + 1 || typeof p.etag !== 'string' || !p.etag || p.etag.length > 256) throw new ApiError(400, 'bad_upload');
+    return { partNumber: i + 1, etag: p.etag };
+  });
+  const bucket = ctx.env.STEMS;
+  const key = `${ctx.sessionPrefix}assets/${file}`;
+  const upload = bucket.resumeMultipartUpload(key, uploadId);
+  // Inmutable: si otra subida ya dejo el audio, esta se descarta (mismo tamano) o choca.
+  const existing = await bucket.head(key);
+  if (existing) {
+    await upload.abort().catch(() => {});
+    if (existing.size !== size) throw new ApiError(409, 'asset_exists');
+    return json(200, { file, size: existing.size });
+  }
+  const stored = await onUpload(() => upload.complete(parts));
+  if (stored.size !== size) {
+    await bucket.delete(key);
+    throw new ApiError(400, 'incomplete_upload');
+  }
+  return json(200, { file, size: stored.size });
+}
+
+/** `DELETE .../assets/{file}?upload_id=<id>`: abandona la subida. */
+async function abortUpload(ctx: StudioContext, file: string, uploadId: string): Promise<Response> {
+  const upload = ctx.env.STEMS.resumeMultipartUpload(`${ctx.sessionPrefix}assets/${file}`, uploadId);
+  await onUpload(() => upload.abort());
+  return json(200, { aborted: true });
 }
 
 /** `Range: bytes=a-b | a- | -n` (un solo rango) sobre un objeto de `size` bytes; null si es imposible. */
