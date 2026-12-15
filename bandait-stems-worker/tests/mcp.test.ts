@@ -120,9 +120,14 @@ function setup(vars: Partial<Env> = {}) {
   let ids = 0;
   const waited: Promise<unknown>[] = [];
   const deps = { now: () => clock.now, newId: (prefix: string) => `${prefix}_t${++ids}`, waitUntil: (p: Promise<unknown>) => { waited.push(p); } };
-  const world = { music: (): Response => Response.json({}) };
+  const broadcasts: Array<{ url: string; body: unknown; auth: string | null }> = [];
+  const world = { music: (): Response => Response.json({}), realtimeStatus: 202 };
   const fetchFn = async (url: string, init?: RequestInit): Promise<Response> => {
     const headers = new Headers(init?.headers);
+    if (url.endsWith('/realtime/v1/api/broadcast')) {
+      broadcasts.push({ url, body: JSON.parse(String(init?.body || '{}')), auth: headers.get('Authorization') });
+      return new Response('{}', { status: world.realtimeStatus });
+    }
     if (url.startsWith('https://x.supabase.co/')) {
       if (headers.get('Authorization') !== `Bearer ${OWNER}`) return new Response('{}', { status: 401 });
       if (url.endsWith('/auth/v1/user')) return Response.json({ id: USER });
@@ -169,7 +174,7 @@ function setup(vars: Partial<Env> = {}) {
     return { status: res.status, headers: res.headers, body: text ? JSON.parse(text) : null };
   };
   const flush = () => Promise.all(waited);
-  return { bucket, env, deps, clock, world, studio, connect, raw, seen, flush, waited };
+  return { bucket, env, deps, clock, world, studio, connect, raw, seen, flush, waited, broadcasts };
 }
 
 const GENERATE = { kind: 'generate', provider: 'lyria', prompt: PROMPT, duration_s: 30, bpm: 120, key: null, instrumental: true };
@@ -494,3 +499,169 @@ test('scheduled: borra los eventos de mas de 30 dias y respeta el tope de operac
   const rest = await purgeEvents(env, NOW);
   assert.deepEqual([rest.truncated, rest.deleted_days], [false, ['2026-10-01', '2026-10-20']]);
 });
+
+const MCP_WRITE_TOKEN = 'bandait-mcp-write-token-0123456789abcdef';
+
+function sampleSessionDoc(id = 'ses_live') {
+  return {
+    version: 2,
+    id,
+    title: 'Tema En Vivo',
+    song_id: null,
+    bpm: 120,
+    beats_per_bar: 4,
+    key: 'Am',
+    sample_rate: 48000,
+    latency_offset_ms: 0,
+    updated_at: '2026-11-20T03:00:00Z',
+    updated_by: USER,
+    assets: [],
+    tracks: [
+      {
+        id: 'trk_gtr',
+        kind: 'audio',
+        name: 'Guitarra',
+        role: 'guitar',
+        volume_db: 0,
+        pan: 0,
+        mute: false,
+        solo: false,
+        reverb_send_db: -60,
+        fx: [],
+        clips: [],
+      },
+    ],
+    markers: [],
+    master: { volume_db: 0, fx: [], reverb: { decay_s: 1.8, return_db: -12 } },
+  };
+}
+
+test('MCP Etapa 2: aislamiento de permisos entre MCP_TOKENS (read) y MCP_WRITE_TOKENS (write + scope)', async () => {
+  const writeDigest = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(MCP_WRITE_TOKEN))))
+    .map((b) => b.toString(16).padStart(2, '0')).join('');
+  const { bucket, connect } = setup({
+    MCP_WRITE_TOKENS: `band:${BAND}:sha256:${writeDigest}`,
+  });
+  bucket.write(`bands/${BAND}/studio/ses_live/session.json`, sampleSessionDoc('ses_live'));
+  bucket.write(`bands/${OTHER_BAND}/studio/ses_other/session.json`, sampleSessionDoc('ses_other'));
+
+  // Token solo lectura (MCP_TOKENS) NO ve herramientas de escritura y recibe error si intenta llamarlas.
+  const readClient = await connect(MCP_TOKEN);
+  const readTools = (await readClient.listTools()).tools.map((t) => t.name);
+  assert.ok(!readTools.includes('bandait_sesion_leer'));
+  assert.ok(!readTools.includes('bandait_sesion_aplicar'));
+  await assert.rejects(() => readClient.callTool({ name: 'bandait_sesion_leer', arguments: { band: BAND, session: 'ses_live' } }));
+  await readClient.close();
+
+  // Token de escritura acotado a BAND si ve las 3 herramientas DAW, lee BAND y rechaza OTHER_BAND.
+  const writeClient = await connect(MCP_WRITE_TOKEN);
+  const writeTools = (await writeClient.listTools()).tools.map((t) => t.name);
+  assert.ok(writeTools.includes('bandait_sesion_leer'));
+  assert.ok(writeTools.includes('bandait_sesion_vcs'));
+  assert.ok(writeTools.includes('bandait_sesion_aplicar'));
+
+  const okRead = await writeClient.callTool({ name: 'bandait_sesion_leer', arguments: { band: BAND, session: 'ses_live' } });
+  const okData = okRead.structuredContent as Record<string, any>;
+  assert.equal(okData.document.title, 'Tema En Vivo');
+  assert.ok(typeof okData.etag === 'string' && okData.etag.length > 0);
+
+  const denied = await writeClient.callTool({ name: 'bandait_sesion_leer', arguments: { band: OTHER_BAND, session: 'ses_other' } });
+  assert.equal(denied.isError, true);
+  assert.match(String((denied.content as any)[0].text), /forbidden_scope/);
+  await writeClient.close();
+});
+
+test('MCP Etapa 2: bandait_sesion_aplicar en live (If-Match, VCS auto-commit, Realtime broadcast) y branch', async () => {
+  const { bucket, connect, flush, broadcasts, world } = setup({ MCP_WRITE_TOKENS: MCP_WRITE_TOKEN });
+  bucket.write(`bands/${BAND}/studio/ses_live/session.json`, sampleSessionDoc('ses_live'));
+
+  const client = await connect(MCP_WRITE_TOKEN);
+  const initial = (await client.callTool({ name: 'bandait_sesion_leer', arguments: { band: BAND, session: 'ses_live' } })).structuredContent as Record<string, any>;
+
+  // ETag equivocado -> session_conflict sin modificar nada.
+  const conflict = await client.callTool({
+    name: 'bandait_sesion_aplicar',
+    arguments: {
+      band: BAND,
+      session: 'ses_live',
+      etag: 'etag-vencido',
+      ops: [{ op: 'set_session_meta', args: { bpm: 132 } }],
+    },
+  });
+  assert.equal(conflict.isError, true);
+  assert.match(String((conflict.content as any)[0].text), /session_conflict/);
+
+  // Aplicacion valida en live: actualiza session.json, crea commit en VCS y emite Broadcast.
+  const applied = await client.callTool({
+    name: 'bandait_sesion_aplicar',
+    arguments: {
+      band: BAND,
+      session: 'ses_live',
+      etag: initial.etag,
+      actor: 'claude-cli',
+      message: 'Ajusta tempo y agrega pad',
+      ops: [
+        { op: 'set_session_meta', args: { bpm: 130 } },
+        { op: 'add_instrument_track', args: { name: 'Pad', instrument_type: 'synth', role: 'keys', preset: 'pad_calido' } },
+      ],
+    },
+  });
+  assert.ok(!applied.isError);
+  const appliedData = applied.structuredContent as Record<string, any>;
+  assert.equal(appliedData.ok, true);
+  assert.equal(appliedData.target, 'live');
+  assert.ok(appliedData.commit_id);
+  assert.notEqual(appliedData.etag, initial.etag);
+
+  await flush();
+  assert.equal(broadcasts.length, 1);
+  const bcBody = broadcasts[0].body as { messages: Array<{ topic: string; event: string; payload: Record<string, unknown> }> };
+  assert.equal(bcBody.messages[0].topic, `bandait-studio:${BAND}`);
+  assert.equal(bcBody.messages[0].event, 'studio_event');
+  assert.equal(bcBody.messages[0].payload.type, 'session_saved');
+  assert.equal(bcBody.messages[0].payload.senderName, 'Agente (claude-cli)');
+  assert.equal(bcBody.messages[1].payload.type, 'vcs_updated');
+
+  const storedDoc = bucket.json(`bands/${BAND}/studio/ses_live/session.json`) as Record<string, any>;
+  assert.equal(storedDoc.bpm, 130);
+  assert.equal(storedDoc.updated_by, 'mcp:claude-cli');
+  assert.equal(storedDoc.tracks.length, 2);
+
+  // Modo branch: crea rama en VCS sin tocar session.json, incluso si Realtime falla (500).
+  world.realtimeStatus = 500;
+  const branchRes = await client.callTool({
+    name: 'bandait_sesion_aplicar',
+    arguments: {
+      band: BAND,
+      session: 'ses_live',
+      target: 'branch',
+      branch: 'agent-arreglos',
+      actor: 'antigravity',
+      ops: [{ op: 'set_session_meta', args: { bpm: 145 } }],
+    },
+  });
+  assert.ok(!branchRes.isError);
+  const branchData = branchRes.structuredContent as Record<string, any>;
+  assert.equal(branchData.target, 'branch');
+  assert.equal(branchData.branch, 'agent-arreglos');
+  await flush();
+
+  // session.json sigue en 130 BPM; la rama agent-arreglos tiene 145 BPM.
+  assert.equal((bucket.json(`bands/${BAND}/studio/ses_live/session.json`) as any).bpm, 130);
+  const branchRead = (await client.callTool({
+    name: 'bandait_sesion_leer',
+    arguments: { band: BAND, session: 'ses_live', branch: 'agent-arreglos' },
+  })).structuredContent as Record<string, any>;
+  assert.equal(branchRead.document.bpm, 145);
+
+  const vcsList = (await client.callTool({
+    name: 'bandait_sesion_vcs',
+    arguments: { band: BAND, session: 'ses_live' },
+  })).structuredContent as Record<string, any>;
+  assert.ok(vcsList.branches.main);
+  assert.ok(vcsList.branches['agent-arreglos']);
+  assert.equal(vcsList.total_commits, 2);
+
+  await client.close();
+});
+

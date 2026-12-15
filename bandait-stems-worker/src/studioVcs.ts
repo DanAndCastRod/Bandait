@@ -18,7 +18,7 @@
 import { ApiError, json } from './index.ts';
 import { createOnly, readLimited, type StudioContext } from './studio.ts';
 import { ID_RE, SESSION_MAX_BYTES, SessionError, validateSession, type SessionDocument } from './studioSession.ts';
-import type { R2ObjectBody } from './types.ts';
+import type { Env, R2ObjectBody, StudioDeps } from './types.ts';
 
 export const MAX_VCS_COMMITS = 128;
 export const MAX_VCS_BRANCHES = 16;
@@ -169,14 +169,125 @@ export function finalizeVcsIndex(
   return { index, evicted };
 }
 
-async function readIndex(ctx: StudioContext): Promise<{ obj: R2ObjectBody | null; index: VcsIndex }> {
-  const obj = await ctx.env.STEMS.get(`${ctx.sessionPrefix}vcs.json`);
+export async function readVcsIndex(env: Env, sessionPrefix: string): Promise<{ obj: R2ObjectBody | null; index: VcsIndex }> {
+  const obj = await env.STEMS.get(`${sessionPrefix}vcs.json`);
   if (!obj) return { obj: null, index: emptyVcsIndex() };
   try {
     return { obj, index: parseVcsIndex(JSON.parse(await obj.text())) };
   } catch {
     throw new ApiError(500, 'vcs_corrupt');
   }
+}
+
+async function readIndex(ctx: StudioContext): Promise<{ obj: R2ObjectBody | null; index: VcsIndex }> {
+  return readVcsIndex(ctx.env, ctx.sessionPrefix);
+}
+
+export interface CommitVcsSnapshotOptions {
+  env: Env;
+  deps: StudioDeps;
+  sessionPrefix: string;
+  sessionId: string;
+  doc: SessionDocument;
+  branch: string;
+  message: string;
+  authorId: string | null;
+  authorName: string;
+  expectedParent?: string | null;
+  /** Si es true, verifica que cada asset del documento exista en R2 con el tamano declarado. */
+  verifyAssets?: boolean;
+}
+
+export interface CommitVcsSnapshotResult {
+  commit: VcsCommitMeta;
+  vcs: VcsIndex;
+  etag: string;
+  httpEtag: string;
+}
+
+/**
+ * Guarda un snapshot inmutable en `commits/<id>.json` y actualiza `vcs.json` con reintentos
+ * condicionales. Reutilizado tanto por POST .../vcs como por el MCP Etapa 2.
+ */
+export async function commitVcsSnapshot(opts: CommitVcsSnapshotOptions): Promise<CommitVcsSnapshotResult> {
+  const branch = opts.branch.trim();
+  if (!BRANCH_RE.test(branch)) throw new ApiError(400, 'bad_vcs');
+  const message = opts.message.trim().slice(0, 160);
+  if (!message) throw new ApiError(400, 'bad_vcs');
+
+  let doc: SessionDocument;
+  try {
+    doc = validateSession(opts.doc);
+  } catch (err) {
+    if (err instanceof SessionError) throw new ApiError(400, 'bad_session');
+    throw err;
+  }
+  if (doc.id !== opts.sessionId) throw new ApiError(400, 'bad_session');
+
+  const now = opts.deps.now();
+  const nowIso = now.toISOString();
+  doc.updated_at = nowIso;
+  doc.updated_by = opts.authorId ?? doc.updated_by;
+  const docJson = JSON.stringify(doc);
+  if (new TextEncoder().encode(docJson).byteLength > SESSION_MAX_BYTES) throw new ApiError(413, 'session_too_large');
+
+  const bucket = opts.env.STEMS;
+  if (opts.verifyAssets !== false) {
+    for (const asset of doc.assets) {
+      const head = await bucket.head(`${opts.sessionPrefix}assets/${asset.file}`);
+      if (!head || head.size !== asset.size) throw new ApiError(409, 'missing_asset');
+    }
+  }
+
+  {
+    const { index } = await readVcsIndex(opts.env, opts.sessionPrefix);
+    checkHead(index, branch, opts.expectedParent);
+  }
+
+  const commitId = opts.deps.newId('cmt');
+  const commitKey = `${opts.sessionPrefix}commits/${commitId}.json`;
+  const commitStored = await bucket.put(commitKey, docJson, {
+    httpMetadata: { contentType: 'application/json' },
+    onlyIf: createOnly(),
+  });
+  if (!commitStored) throw new ApiError(409, 'commit_conflict');
+
+  const vcsKey = `${opts.sessionPrefix}vcs.json`;
+  try {
+    for (let attempt = 0; attempt < VCS_WRITE_ATTEMPTS; attempt++) {
+      const { obj, index } = await readVcsIndex(opts.env, opts.sessionPrefix);
+      checkHead(index, branch, opts.expectedParent);
+      const meta: VcsCommitMeta = {
+        id: commitId,
+        branch,
+        parent_id: index.branches[branch] ?? null,
+        message,
+        author_id: opts.authorId,
+        author_name: opts.authorName,
+        created_at: nowIso,
+        track_count: doc.tracks.length,
+        bpm: doc.bpm,
+        key: doc.key,
+        asset_files: doc.assets.map((a) => a.file),
+      };
+      const branches: Record<string, string> = { ...index.branches, [branch]: commitId };
+      const { index: next, evicted } = finalizeVcsIndex(index, branches, [meta, ...index.commits], now);
+      const stored = await bucket.put(vcsKey, JSON.stringify(next), {
+        httpMetadata: { contentType: 'application/json' },
+        onlyIf: obj ? { etagMatches: obj.etag } : createOnly(),
+      });
+      if (!stored) continue;
+      if (evicted.length > 0) {
+        await bucket.delete(evicted.map((c) => `${opts.sessionPrefix}commits/${c.id}.json`)).catch(() => {});
+      }
+      return { commit: meta, vcs: next, etag: stored.etag, httpEtag: stored.httpEtag };
+    }
+  } catch (err) {
+    await bucket.delete(commitKey).catch(() => {});
+    throw err;
+  }
+  await bucket.delete(commitKey).catch(() => {});
+  throw new ApiError(409, 'vcs_conflict');
 }
 
 export async function getVcs(ctx: StudioContext): Promise<Response> {
@@ -207,90 +318,27 @@ export async function postVcs(req: Request, ctx: StudioContext): Promise<Respons
   }
 
   const branch = typeof raw.branch === 'string' ? raw.branch.trim() : 'main';
-  if (!BRANCH_RE.test(branch)) throw new ApiError(400, 'bad_vcs');
   const message = typeof raw.message === 'string' ? raw.message.trim().slice(0, 160) : '';
-  if (!message) throw new ApiError(400, 'bad_vcs');
-  // `parent_id` ausente: la cabeza actual de la rama. Presente (id o null): debe ser la cabeza
-  // actual (null = la rama todavia no existe); si no, 409 vcs_conflict.
   const hasParent = Object.prototype.hasOwnProperty.call(raw, 'parent_id');
   if (hasParent && raw.parent_id !== null && !(typeof raw.parent_id === 'string' && ID_RE.test(raw.parent_id))) {
     throw new ApiError(400, 'bad_vcs');
   }
   const expectedParent = hasParent ? (raw.parent_id as string | null) : undefined;
 
-  let doc: SessionDocument;
-  try {
-    doc = validateSession(raw.session);
-  } catch (err) {
-    if (err instanceof SessionError) throw new ApiError(400, 'bad_session');
-    throw err;
-  }
-  if (doc.id !== ctx.session) throw new ApiError(400, 'bad_session');
-
-  const now = ctx.deps.now();
-  const nowIso = now.toISOString();
-  doc.updated_at = nowIso;
-  doc.updated_by = ctx.user;
-  const docJson = JSON.stringify(doc);
-  if (new TextEncoder().encode(docJson).byteLength > SESSION_MAX_BYTES) throw new ApiError(413, 'session_too_large');
-
-  const bucket = ctx.env.STEMS;
-  for (const asset of doc.assets) {
-    const head = await bucket.head(`${ctx.sessionPrefix}assets/${asset.file}`);
-    if (!head || head.size !== asset.size) throw new ApiError(409, 'missing_asset');
-  }
-
-  // Comprobaciones baratas antes de escribir nada.
-  {
-    const { index } = await readIndex(ctx);
-    checkHead(index, branch, expectedParent);
-  }
-
-  const commitId = ctx.deps.newId('cmt');
-  const commitKey = `${ctx.sessionPrefix}commits/${commitId}.json`;
-  const commitStored = await bucket.put(commitKey, docJson, {
-    httpMetadata: { contentType: 'application/json' },
-    onlyIf: createOnly(),
+  const result = await commitVcsSnapshot({
+    env: ctx.env,
+    deps: ctx.deps,
+    sessionPrefix: ctx.sessionPrefix,
+    sessionId: ctx.session,
+    doc: raw.session as SessionDocument,
+    branch,
+    message,
+    authorId: ctx.user,
+    authorName: ctx.userName,
+    expectedParent,
+    verifyAssets: true,
   });
-  if (!commitStored) throw new ApiError(409, 'commit_conflict');
-
-  const vcsKey = `${ctx.sessionPrefix}vcs.json`;
-  try {
-    for (let attempt = 0; attempt < VCS_WRITE_ATTEMPTS; attempt++) {
-      const { obj, index } = await readIndex(ctx);
-      checkHead(index, branch, expectedParent);
-      const meta: VcsCommitMeta = {
-        id: commitId,
-        branch,
-        parent_id: index.branches[branch] ?? null,
-        message,
-        author_id: ctx.user,
-        // Identidad verificada (token de Supabase), nunca el `author_name` del cuerpo.
-        author_name: ctx.userName,
-        created_at: nowIso,
-        track_count: doc.tracks.length,
-        bpm: doc.bpm,
-        key: doc.key,
-        asset_files: doc.assets.map((a) => a.file),
-      };
-      const branches: Record<string, string> = { ...index.branches, [branch]: commitId };
-      const { index: next, evicted } = finalizeVcsIndex(index, branches, [meta, ...index.commits], now);
-      const stored = await bucket.put(vcsKey, JSON.stringify(next), {
-        httpMetadata: { contentType: 'application/json' },
-        onlyIf: obj ? { etagMatches: obj.etag } : createOnly(),
-      });
-      if (!stored) continue; // otra peticion escribio vcs.json entre la lectura y la escritura
-      if (evicted.length > 0) {
-        await bucket.delete(evicted.map((c) => `${ctx.sessionPrefix}commits/${c.id}.json`)).catch(() => {});
-      }
-      return json(201, { commit: meta, vcs: next }, { ETag: stored.httpEtag });
-    }
-  } catch (err) {
-    await bucket.delete(commitKey).catch(() => {});
-    throw err;
-  }
-  await bucket.delete(commitKey).catch(() => {});
-  throw new ApiError(409, 'vcs_conflict');
+  return json(201, { commit: result.commit, vcs: result.vcs }, { ETag: result.httpEtag });
 }
 
 /** Cabeza esperada y tope de ramas. Lanza 409 `vcs_conflict` o 409 `too_many_branches`. */
