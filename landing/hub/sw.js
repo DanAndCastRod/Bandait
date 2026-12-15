@@ -10,8 +10,8 @@
  * - Una version nueva se instala en segundo plano y toma el control al cerrar las pestanas del Hub
  *   (sin skipWaiting): una pestana abierta nunca pierde los trozos de su version a mitad de uso.
  */
-const VERSION = "eb88e99c0ddf"
-const PRECACHE = ["apple-touch-icon.png","assets/StudioHubView-BDk0RTpD.css","assets/StudioHubView-OyZKjCM-.js","assets/browser-CLtBEmfJ.js","assets/dist-DoppBKhl.js","assets/dspAnalysis.worker-DSCgV1FX.js","assets/esm-9tgZ7_5h.js","assets/group1-shard1of1-3NSb0UoC.js","assets/group1-shard1of1-CnbItfYs.bin","assets/index-B6bpW-eo.js","assets/index-BvmRWe0Q.css","assets/limiter.worklet-D_RF6SPC.js","assets/limiterModule-DqXCLj9y.js","assets/model-1Le92sfx.json","assets/model-BX-yrPKn.js","assets/opfsWriter.worker-DbmadeWX.js","assets/pitchShifter.worklet-CMy0KPl5.js","assets/pitchShifterModule-SYaiwA2y.js","assets/recorder.worklet-Da3gC8Ga.js","favicon.svg","icon-192.png","icon-512.png","icon-maskable-192.png","icon-maskable-512.png","icons.svg","manifest.webmanifest"]
+const VERSION = "584d4a7ea153"
+const PRECACHE = ["apple-touch-icon.png","assets/StudioHubView-BDk0RTpD.css","assets/StudioHubView-BXiFzlyB.js","assets/browser-NZ_Wq5yM.js","assets/dist-B7IcYhMB.js","assets/dspAnalysis.worker-DSCgV1FX.js","assets/esm-B7-kXm8P.js","assets/group1-shard1of1-3NSb0UoC.js","assets/group1-shard1of1-CnbItfYs.bin","assets/index-BZDtWsy9.js","assets/index-BvmRWe0Q.css","assets/limiter.worklet-D_RF6SPC.js","assets/limiterModule-DqXCLj9y.js","assets/model-1Le92sfx.json","assets/model-BX-yrPKn.js","assets/opfsWriter.worker-DbmadeWX.js","assets/pitchShifter.worklet-CMy0KPl5.js","assets/pitchShifterModule-SYaiwA2y.js","assets/recorder.worklet-Da3gC8Ga.js","favicon.svg","icon-192.png","icon-512.png","icon-maskable-192.png","icon-maskable-512.png","icons.svg","manifest.webmanifest"]
 const CACHE = `bandait-hub-${VERSION}`
 const SCOPE = new URL(self.registration.scope)
 // La raiz del alcance, no index.html: Cloudflare Pages redirige /hub/index.html a /hub/, y una
