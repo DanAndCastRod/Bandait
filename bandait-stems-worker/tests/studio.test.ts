@@ -1403,7 +1403,7 @@ test('separate con demucs por URiT IA: URL firmada, Idempotency-Key, un stem por
   const urit = demucsWorld(world);
   await call('PUT', '/ses_a/assets/ast_song.mp3', { token: OWNER, body: audio, type: 'audio/mpeg' });
   const quote = await (await post('/ses_a/jobs?estimate=1', SEPARATE_DEMUCS)).json();
-  assert.equal(quote.estimated_cost_usd, 0.04, '2 minutos a USD 0,02');
+  assert.equal(quote.estimated_cost_usd, 0.08, '2 minutos a USD 0,04');
 
   assert.equal((await post('/ses_a/jobs?job_id=job_sep', SEPARATE_DEMUCS)).status, 202);
   const [launch] = external();
@@ -1418,7 +1418,7 @@ test('separate con demucs por URiT IA: URL firmada, Idempotency-Key, un stem por
   });
   assert.match(sent.input.url, new RegExp(`^https://stems\\.test/v1/studio-input/bands/${BAND}/ses_a/ast_song\\.mp3\\?exp=\\d+&sig=[0-9a-f]{64}$`));
   const usage = bucket.json(`${prefix}_usage/2026-11.json`);
-  assert.deepEqual(usage.entries.map((e: Record<string, unknown>) => [e.kind, e.provider, e.cost_usd]), [['separate', 'urit', 0.04]]);
+  assert.deepEqual(usage.entries.map((e: Record<string, unknown>) => [e.kind, e.provider, e.cost_usd]), [['separate', 'urit', 0.08]]);
   const record = bucket.json(`${prefix}ses_a/jobs/job_sep.json`);
   assert.deepEqual([record.engine, record.external_id, record.provider], ['demucs', 'sep_1', 'urit']);
 

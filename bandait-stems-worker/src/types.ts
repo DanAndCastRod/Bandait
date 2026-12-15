@@ -176,13 +176,13 @@ export interface Env {
    * solo cuando URiT IA acepte audio en /v1/text.
    */
   STUDIO_CHAT_LISTEN?: string;
-  /** Recargo del chat por vuelta que escucha un fragmento (por defecto 0.02). */
+  /** Recargo del chat por vuelta que escucha un fragmento (por defecto 0.04). */
   STUDIO_RATE_CHAT_LISTEN_USD?: string;
   /** `brief` (STUDIO_V2.md 4.7): por tramo escuchado (por defecto 0.01). */
   STUDIO_RATE_BRIEF_LISTEN_USD?: string;
   /** `brief`: por la sintesis del prompt (por defecto 0.03). */
   STUDIO_RATE_BRIEF_USD?: string;
-  /** `separate` con `demucs` (STUDIO_V2.md 4.8): por minuto de audio (por defecto 0.02). */
+  /** `separate` con `demucs` (STUDIO_V2.md 4.8): por minuto de audio (por defecto 0.04). */
   STUDIO_RATE_DEMUCS_USD_PER_MIN?: string;
   /** Modelo de Demucs en URiT IA: `htdemucs_ft` (por defecto) o `htdemucs_6s`. */
   STUDIO_DEMUCS_MODEL?: string;

@@ -86,7 +86,7 @@
     //   STUDIO_RATE_CHAT_LISTEN_USD (0.002 por vuelta que escucha un fragmento)
     //   brief (STUDIO_V2.md 4.7, exige STUDIO_CHAT_LISTEN = "1"): STUDIO_RATE_BRIEF_LISTEN_USD (0.01 por
     //   tramo escuchado) y STUDIO_RATE_BRIEF_USD (0.03 por la sintesis)
-    //   separate con demucs (STUDIO_V2.md 4.8): STUDIO_RATE_DEMUCS_USD_PER_MIN (0.02),
+    //   separate con demucs (STUDIO_V2.md 4.8): STUDIO_RATE_DEMUCS_USD_PER_MIN (0.04),
     //   STUDIO_DEMUCS_MODEL (htdemucs_ft; o htdemucs_6s, que agrega guitarra y piano)
   }
 }

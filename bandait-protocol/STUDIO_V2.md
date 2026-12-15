@@ -1183,7 +1183,7 @@ separate
   Deja batería, bajo, voz y otros; `htdemucs_6s` agrega guitarra y piano.
 - Exige `URIT_AI_TOKEN` y `STUDIO_INPUT_URL_KEY`; sin alguno, 503 `provider_unavailable` (también
   al estimar, para que el Hub muestre la opción como no disponible).
-- Tarifa para estimar y reservar: `STUDIO_RATE_DEMUCS_USD_PER_MIN` (por defecto 0.02) por minuto
+- Tarifa para estimar y reservar: `STUDIO_RATE_DEMUCS_USD_PER_MIN` (por defecto 0.04) por minuto
   de audio, con la duración real del audio en R2 como en v1. Al terminar, el gasto se ajusta al
   `usage.estimated_usd` que informa URiT (costo real).
 - Entrada del gasto y registro de eventos: `provider` `urit`, `model` el de Demucs. El trabajo y sus

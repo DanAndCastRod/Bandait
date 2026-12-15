@@ -2248,19 +2248,19 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
     - Music AI pasa a un módulo de proveedor (`src/providers/musicai.ts`) y se agrega `src/providers/demucs.ts`.
     - Demucs se llama a través de URiT IA (`POST /v1/audio/separate`, URiT CONTRACT_V1.md 4B, PR #29 de URiT) con el `URIT_AI_TOKEN` de siempre. La clave de Replicate vive en URiT, nunca en este Worker (decisión de Daniel Castaneda, transmitida por la sesión de coordinación de URiT).
     - La `Idempotency-Key` es `<job_id>.<intento>`: URiT responde a una clave repetida con el trabajo viejo aunque haya fallado. Un 202 con un trabajo `failed` cuenta como rechazo y no cobra.
-    - El costo se reserva con la tarifa (0.02 USD/min) y se ajusta una sola vez al costo real que devuelve URiT (`usage.estimated_usd`).
+    - El costo se reserva con la tarifa (0.04 USD/min) y se ajusta una sola vez al costo real que devuelve URiT (`usage.estimated_usd`).
     - El token de consumidor solo se manda a URL que empiezan con `URIT_AI_URL`.
     - Si un stem venció en URiT (410), el trabajo queda FAILED.
     - El MCP de operador informa en `bandait_salud` si Demucs está configurado.
   - Hub:
-    - En SEPARAR hay un selector DEMUCS / MUSIC AI. Demucs es el proveedor por defecto y el aviso de cobro nombra a quien cobra.
+    - En SEPARAR hay un selector DEMUCS / MUSIC AI. El aviso de cobro nombra a quien cobra.
     - El texto de progreso pasó de "SEPARANDO EN MUSIC AI..." a "SEPARANDO EN STEMS...".
     - Los audios de 90 MiB o más suben por partes. Cada parte se reintenta 3 veces ante cortes de red o 5xx. Si algo falla, la subida se abandona con un DELETE.
     - Los formatos con pérdida (M4A, AAC, OGG, Opus, WebM) se guardan en WAV de 16 bits y no de 24: un tercio menos de memoria y de subida, y la fuente no tiene más resolución que eso.
 * **Decisiones:**
   - Se mantiene la conversión a WAV: el navegador no codifica FLAC ni MP3 sin una librería extra, y con la subida por partes un WAV de hasta 200 MB entra igual. Eso son unos 18 min de un M4A a 16 bits y 48 kHz, o unos 11 min de un original de 24 bits.
-  - El modelo (`htdemucs_ft`) y la tarifa (0.02 USD/min) son valores que Daniel Castaneda todavía no confirmó de forma explícita. Se cambian con `STUDIO_DEMUCS_MODEL` y `STUDIO_RATE_DEMUCS_USD_PER_MIN`.
-  - El selector arranca en MUSIC AI (`DEFAULT_SEPARATE_PROVIDER` en `StudioJobsPanel.tsx`) mientras URiT no tenga `/v1/audio/separate` arriba. `STUDIO_INPUT_URL_KEY` todavía no se carga: sin ella, Demucs responde 503 ya en la estimación, en vez de cobrar y fallar al lanzar. Cuando URiT funcione, se carga la clave y el valor por defecto pasa a `'demucs'`.
+  - Tarifa de reserva de Demucs: 0.04 USD/min, aprobada por Daniel Castaneda el 2026-12-15. URiT estima un costo real de USD 0,10 a 0,15 por canción con `htdemucs_ft` (sin medir), y con 0.02 una canción de 4 min reservaba solo 0,08. El modelo `htdemucs_ft` sigue sin confirmar; se cambia con `STUDIO_DEMUCS_MODEL`.
+  - El selector arranca en MUSIC AI (`DEFAULT_SEPARATE_PROVIDER` en `StudioJobsPanel.tsx`) mientras URiT no tenga `/v1/audio/separate` arriba. `STUDIO_INPUT_URL_KEY` todavía no se carga: sin ella, Demucs responde 503 ya en la estimación, en vez de cobrar y fallar al lanzar. Decisión de Daniel Castaneda (2026-12-15): no se carga la clave ni se cambia el valor por defecto hasta que la sesión de URiT confirme la prueba real en el sandbox. Si `flac` falla en esa prueba, `output_format` pasa a `wav`.
   - Orden de despliegue: el Worker 1.7.0 rechaza (400 `bad_job`) un `separate` con `provider`. Por eso el Worker 1.8.0 se despliega antes de fusionar, porque fusionar publica el Hub.
   - Fuera de alcance: el análisis de canciones de la página de stems (`/v1/bands/.../songs/.../analysis`) sigue en Music AI directo.
 * **Verificación:**

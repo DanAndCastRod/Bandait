@@ -101,7 +101,7 @@ const HEADER_PROBE_BYTES = 64 * 1024;
  *             el costo real se ajusta con usage.estimated_usd cuando URiT lo informa.
  */
 export const DEFAULT_RATES = {
-  masterPerMin: 0.2, separatePerMin: 0.5, demucsPerMin: 0.02, lyriaClip: 0.04, lyriaSong: 0.08, assist: 0.05, compose: 0.05, analyzePerMin: 0.8,
+  masterPerMin: 0.2, separatePerMin: 0.5, demucsPerMin: 0.04, lyriaClip: 0.04, lyriaSong: 0.08, assist: 0.05, compose: 0.05, analyzePerMin: 0.8,
   chat: 0.03, chatPer32Kb: 0.015, chatListen: 0.002, briefListen: 0.01, brief: 0.03,
 };
 

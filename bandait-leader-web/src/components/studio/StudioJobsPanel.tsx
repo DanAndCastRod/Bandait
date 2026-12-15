@@ -899,7 +899,7 @@ const SEPARATE_CODEC: ContextCodec<SeparateContext> = {
 
 /** Quien separa, para el selector y para el aviso de cobro. */
 const SEPARATE_PROVIDERS: { id: SeparateProvider; label: string; hint: string; payer: string }[] = [
-  { id: 'demucs', label: 'DEMUCS', hint: 'Demucs en GPU por URiT IA: centavos por canción. Batería, bajo, voz y otros.', payer: 'URiT IA (Demucs)' },
+  { id: 'demucs', label: 'DEMUCS', hint: 'Demucs en GPU por URiT IA: unos USD 0,04 por minuto. Batería, bajo, voz y otros.', payer: 'URiT IA (Demucs)' },
   { id: 'musicai', label: 'MUSIC AI', hint: 'Music AI: más stems y más fino en voces, unos USD 0,50 por minuto.', payer: 'Music AI' },
 ]
 const DEFAULT_SEPARATE_PROVIDER: SeparateProvider = 'musicai'
