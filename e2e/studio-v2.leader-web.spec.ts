@@ -543,8 +543,8 @@ test.describe('Web Admin Hub - Estudio Bandait v2', () => {
     await page.getByTestId('studio-tab-jobs').click();
     const job = page.getByTestId('studio-job-separate');
     await job.locator('summary').click();
-    // Music AI por defecto hasta que Demucs este arriba en URiT IA.
-    await expect(page.getByTestId('studio-separate-provider-musicai')).toHaveAttribute('aria-pressed', 'true');
+    // Demucs por defecto; se puede volver a elegir a mano.
+    await expect(page.getByTestId('studio-separate-provider-demucs')).toHaveAttribute('aria-pressed', 'true');
     await page.getByTestId('studio-separate-provider-demucs').click();
     await expect(page.getByTestId('studio-separate-provider-demucs')).toHaveAttribute('aria-pressed', 'true');
     await page.getByTestId('studio-separate-start').click();

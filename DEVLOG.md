@@ -2271,8 +2271,10 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
 * **Errores propios:**
   - Un `sed` con `&` dañó un comentario de `src/index.ts`; se corrigió a mano.
   - Se escribió un script de Python con heredoc desde Bash, en contra de la regla del equipo sobre la línea de comandos vigilada. Solo editaba el README.
+* **Encendido de Demucs (2026-12-15):**
+  - Según informó la sesión de coordinación de URiT, ya están hechos el PR #29, la migración 0005 y el despliegue `dafc4197` de urit-ai 0.6.0. El consumidor `bandait` de producción tiene `htdemucs_ft` y `htdemucs_6s`.
+  - Prueba real de URiT en producción: `htdemucs_ft` en flac tardó 70 s de punta a punta y costó USD 0,027 por una canción de unos 2:44, con 4 stems de 20 a 29 MB. Flac funciona, así que `output_format` no cambia.
+  - Daniel Castaneda pidió encenderlo. `DEFAULT_SEPARATE_PROVIDER` pasa a `'demucs'` y se carga `STUDIO_INPUT_URL_KEY`, de 32 bytes aleatorios generados en el mismo proceso que la sube con `wrangler secret put`. No se guarda en ningún lado: si se pierde, se genera otra, y solo invalida las URL firmadas que estén vigentes.
 * **Pendientes:**
-  1. Cuando URiT tenga `/v1/audio/separate` arriba: generar `STUDIO_INPUT_URL_KEY` (32 bytes aleatorios), cargarla con `npx wrangler secret put STUDIO_INPUT_URL_KEY` y pasar `DEFAULT_SEPARATE_PROVIDER` a `'demucs'`. Hasta entonces Demucs responde 503 y Music AI sigue funcionando.
-  2. URiT: desplegar `/v1/audio/separate`. Antes, Daniel Castaneda debe cargar el token de Replicate en ClipVault y aprobar el bucket R2 de URiT. También hay que habilitar `htdemucs_ft` y `htdemucs_6s` en el consumidor `bandait`. Lo lleva la sesión de coordinación de URiT.
-  3. Primera prueba real: una canción corta con Demucs desde la tablet, revisando `bandait_eventos` y el gasto.
-  4. Si un trabajo se olvida, llamar a `POST {id}/cancel` de URiT: hoy no se llama.
+  1. Prueba de punta a punta desde el Hub con un audio real de [SIC], revisando `bandait_eventos` y `bandait_gasto`. Necesita la sesión de Daniel Castaneda en el Hub, porque el Worker exige su JWT.
+  2. Si un trabajo se olvida, llamar a `POST {id}/cancel` de URiT. Hoy no se llama.
