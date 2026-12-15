@@ -112,6 +112,11 @@ IA, `Owner` y `MusicDirector`. El escenario (leader, follower) no usa estas ruta
 | `DELETE /v1/bands/{band}/studio/{session}` | Owner, MusicDirector | `{"deleted": n}` (documento, audios, VCS y trabajos) |
 | `PUT /v1/bands/{band}/studio/{session}/assets/{asset}` | colaborador | `{"file","size"}` |
 | `GET /v1/bands/{band}/studio/{session}/assets/{asset}` | integrante | bytes; 206 con `Range: bytes=a-b` |
+| `POST .../assets/{asset}?uploads` | colaborador | subida por partes (Worker 1.8.0, STUDIO_V2.md 3.3): cuerpo `{"size"}`; `{"upload_id","part_size","parts"}`, o `{"file","size","complete":true}` si ya está |
+| `PUT .../assets/{asset}?upload_id=&part=n` | colaborador | `{"part","etag"}`; partes de 32 MiB, la última más corta |
+| `POST .../assets/{asset}?upload_id=&complete` | colaborador | `{"size","parts":[{"part","etag"}]}` cierra la subida: `{"file","size"}` |
+| `DELETE .../assets/{asset}?upload_id=` | colaborador | `{"aborted":true}`; 404 `no_upload` si no existe |
+| `GET\|HEAD /v1/studio-input/{scope}/{uuid}/{session}/{file}?exp=&sig=` | URL firmada | bytes del audio de entrada para URiT IA (Demucs); HMAC con `STUDIO_INPUT_URL_KEY`, vence en 1 h; 403 `bad_signature`, 404 `no_asset` (STUDIO_V2.md 3.4) |
 | `GET /v1/bands/{band}/studio/{session}/vcs` | integrante | índice VCS (`branches`, `commits`, `protected_assets`) |
 | `POST /v1/bands/{band}/studio/{session}/vcs` | colaborador | 201 `{"commit","vcs"}` (snapshot inmutable + actualización optimista) |
 | `GET /v1/bands/{band}/studio/{session}/commits/{commit}` | integrante | documento `SessionDocument` inmutable del commit |
@@ -383,7 +388,7 @@ Variables (en `wrangler.jsonc`, públicas): `SUPABASE_URL`, `SUPABASE_ANON_KEY`,
 `MUSICAI_MASTER_WORKFLOW`, `MUSICAI_MASTER_LUFS_PARAM`, `ASSIST_PROVIDER` (`urit`; también `gemini` o `anthropic`), `URIT_AI_URL` (`https://ai.urit.services`), `URIT_AI_CONSUMER` (`bandait`),
 `ASSIST_MODEL` (vacío: con `urit` manda la cadena de modelos de URiT; con `gemini`, `gemini-flash-latest`; con `anthropic`, `claude-sonnet-5-5`), `STUDIO_MONTHLY_BUDGET_USD`,
 `STUDIO_GLOBAL_MONTHLY_BUDGET_USD`, `STUDIO_SPENDER_UIDS` y, opcionales,
-`LYRIA_CLIP_MODEL`, `LYRIA_SONG_MODEL` y las tarifas `STUDIO_RATE_*`.
+`LYRIA_CLIP_MODEL`, `LYRIA_SONG_MODEL`, `STUDIO_DEMUCS_MODEL` (`htdemucs_ft` por defecto, o `htdemucs_6s`) y las tarifas `STUDIO_RATE_*` (entre ellas `STUDIO_RATE_DEMUCS_USD_PER_MIN`, 0.02).
 
 Secretos (nunca en el repositorio; `npx wrangler secret put <NOMBRE>`). El navegador no recibe
 ninguno:
@@ -391,10 +396,11 @@ ninguno:
 | Secreto | Para qué | Sin él |
 |---|---|---|
 | `MUSICAI_API_KEY` | análisis de canciones; trabajos `master`, `separate` y `analyze` | 503 `analysis_unavailable` / `provider_unavailable` |
-| `URIT_AI_TOKEN` | `generate` con Lyria, y `assist`, `compose` y `chat` con `ASSIST_PROVIDER` `urit` (token del consumidor `bandait` en URiT IA; ClipVault `urit-ai-credentials/bandait_token`) | 503 `provider_unavailable` |
+| `URIT_AI_TOKEN` | `separate` con `provider: "demucs"` (Demucs en Replicate, administrado por URiT; la clave de Replicate vive en URiT, nunca aquí), `generate` con Lyria, y `assist`, `compose` y `chat` con `ASSIST_PROVIDER` `urit` (token del consumidor `bandait` en URiT IA; ClipVault `urit-ai-credentials/bandait_token`) | 503 `provider_unavailable` |
 | `GEMINI_API_KEY` | opcional: solo `assist`, `compose` y `chat` con `ASSIST_PROVIDER` `gemini` (alternativa directa). Lyria ya no la usa | 503 `provider_unavailable` con `gemini` |
 | `ASSIST_API_KEY` | opcional: `assist`, `compose` y `chat` con `gemini` (si falta, usa `GEMINI_API_KEY`), o `assist` con `anthropic` (clave de Anthropic) | 503 `provider_unavailable` |
 | `SUNO_API_KEY` | futuro: hoy `suno` responde 501 aunque exista | no aplica |
+| `STUDIO_INPUT_URL_KEY` | firma las URL `/v1/studio-input/...` con que URiT IA lee el audio de `separate` con Demucs (32 bytes aleatorios o más) | 503 `provider_unavailable` con `demucs` |
 | `MCP_TOKENS` | acceso al MCP de operador (`POST /mcp`); tokens separados por coma, mejor como `sha256:<hex>`. ClipVault `bandait-mcp-token` | `/mcp` responde 404 |
 
 No hay `service_role` de Supabase en ningún lado: `SUPABASE_ANON_KEY` es la clave publicable.

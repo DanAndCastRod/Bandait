@@ -1192,7 +1192,9 @@ separate
 Llamadas a URiT IA (contrato propio: `URiT/workers/ai/CONTRACT_V1.md`, sección de
 `/v1/audio/separate`; mismas cabeceras que `/v1/text`):
 
-1. `POST {URIT_AI_URL}/v1/audio/separate`, cabecera `Idempotency-Key: <job_id>`, cuerpo
+1. `POST {URIT_AI_URL}/v1/audio/separate`, cabecera `Idempotency-Key: <job_id>.<intento>` (una
+   por intento de lanzamiento: URiT responde a una clave repetida con el trabajo viejo, aunque haya
+   fallado, y un 202 que trae un trabajo `failed` se trata como rechazo, sin costo), cuerpo
    `{"task": "studio_separate", "input": {"url", "content_type", "size_bytes", "duration_s"},
    "model", "output_format": "flac"}`. `input.url` es la URL firmada de 3.4. Respuesta 202 con
    `id` (`sep_...`), que queda como id externo del trabajo.

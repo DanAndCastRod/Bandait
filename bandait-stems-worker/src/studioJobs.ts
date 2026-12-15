@@ -701,8 +701,11 @@ async function launchDemucsJob(
 ): Promise<{ id: string; meta: ProviderMeta }> {
   const url = await signedInputUrl(ctx.env, ctx.origin, ctx.studioPrefix, ctx.session, input.file, ctx.deps.now().getTime());
   const ext = input.file.slice(input.file.lastIndexOf('.') + 1);
+  // Clave por intento: un reintento del mismo job_id despues de un rechazo (el registro se borro)
+  // tiene otra created_at y lanza de verdad; la clave repetida devolveria el trabajo fallido.
+  const attempt = (Date.parse(record.created_at) || ctx.deps.now().getTime()).toString(36);
   return launchDemucs(ctx.env, ctx.fetchFn, {
-    jobId: record.job_id, inputUrl: url, contentType: ASSET_CONTENT_TYPES[ext], sizeBytes: input.size, durationS,
+    idempotencyKey: `${record.job_id}.${attempt}`, inputUrl: url, contentType: ASSET_CONTENT_TYPES[ext], sizeBytes: input.size, durationS,
   });
 }
 

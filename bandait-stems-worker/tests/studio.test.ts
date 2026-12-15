@@ -1410,7 +1410,7 @@ test('separate con demucs por URiT IA: URL firmada, Idempotency-Key, un stem por
   assert.equal(launch.url, 'https://ai.urit.services/v1/audio/separate');
   assert.equal(launch.headers.get('Authorization'), 'Bearer urit-token');
   assert.equal(launch.headers.get('X-URiT-Consumer'), 'bandait');
-  assert.equal(launch.headers.get('Idempotency-Key'), 'job_sep');
+  assert.match(launch.headers.get('Idempotency-Key') ?? '', /^job_sep\.[0-9a-z]+$/, 'una clave por intento de lanzamiento');
   const sent = JSON.parse(String(launch.body));
   assert.deepEqual({ ...sent, input: { ...sent.input, url: 'firmada' } }, {
     task: 'studio_separate', model: 'htdemucs_ft', output_format: 'flac',
@@ -1478,6 +1478,9 @@ test('separate con demucs: rechazos de URiT, fallo del trabajo y stems vencidos'
 
   urit.launch = reply(429, 'consumer_budget_exceeded');
   assert.deepEqual(await launch(), [502, { error: 'provider_failed', detail: 'provider_quota' }]);
+  // Clave repetida de un intento rechazado: URiT devuelve 202 con el trabajo viejo ya fallido.
+  urit.launch = () => Response.json({ id: 'sep_viejo', status: 'failed', error: 'provider_quota' }, { status: 202 });
+  assert.deepEqual(await launch(), [502, { error: 'provider_failed' }], 'un 202 con un trabajo fallido es un rechazo');
   urit.launch = reply(503, 'provider_not_configured');
   assert.deepEqual(await launch(), [503, { error: 'provider_unavailable' }]);
   urit.launch = reply(422, 'model_not_allowed');

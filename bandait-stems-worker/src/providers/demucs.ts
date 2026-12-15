@@ -4,7 +4,7 @@
 //
 // Contrato (acordado con la sesion de URiT el 2026-12-14; la fuente es la seccion de
 // `/v1/audio/separate` de URiT/workers/ai/CONTRACT_V1.md, PR de P0.4):
-//   POST {URIT_AI_URL}/v1/audio/separate          Idempotency-Key: <job_id de Bandait>
+//   POST {URIT_AI_URL}/v1/audio/separate          Idempotency-Key: <job_id>.<intento> (una por intento)
 //        {task, input: {url, content_type, size_bytes, duration_s}, model, output_format}
 //        202 {id: "sep_...", status, model, usage: {estimated_usd}}
 //   GET  {URIT_AI_URL}/v1/audio/separate/{id}
@@ -57,7 +57,12 @@ export function demucsOutputHeaders(env: Env): Record<string, string> {
 }
 
 export interface DemucsLaunch {
-  jobId: string;
+  /**
+   * Idempotency-Key de URiT: unica por INTENTO de lanzamiento (job_id mas la hora del intento).
+   * URiT responde a una clave repetida con el trabajo viejo, aunque haya fallado; un reintento del
+   * Hub con el mismo job_id, despues de un rechazo, debe lanzar de verdad.
+   */
+  idempotencyKey: string;
   inputUrl: string;
   contentType: string;
   sizeBytes: number;
@@ -76,7 +81,7 @@ export async function launchDemucs(env: Env, fetchFn: FetchLike, launch: DemucsL
   try {
     res = await fetchFn(`${uritAiUrl(env)}/v1/audio/separate`, {
       method: 'POST',
-      headers: { ...uritHeaders(env, tok), 'Idempotency-Key': launch.jobId },
+      headers: { ...uritHeaders(env, tok), 'Idempotency-Key': launch.idempotencyKey },
       signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
       body: JSON.stringify({
         task: TASK,
@@ -88,7 +93,7 @@ export async function launchDemucs(env: Env, fetchFn: FetchLike, launch: DemucsL
   } catch {
     throw new ProviderError(502, 'provider_failed', 'urit-ai separate: sin respuesta', { http: null, model });
   }
-  const body = await res.json().catch(() => null) as { id?: unknown; error?: unknown } | null;
+  const body = await res.json().catch(() => null) as { id?: unknown; error?: unknown; status?: unknown } | null;
   const meta = { ...uritMeta(res, body), model: readModel(body) ?? model };
   if (!res.ok) {
     const code = typeof body?.error === 'string' ? body.error.slice(0, 60) : '';
@@ -100,6 +105,11 @@ export async function launchDemucs(env: Env, fetchFn: FetchLike, launch: DemucsL
   }
   const id = typeof body?.id === 'string' && /^[A-Za-z0-9_.:-]{1,120}$/.test(body.id) ? body.id : null;
   if (!id) throw new ProviderError(502, 'provider_failed', 'urit-ai separate: respuesta sin id', meta);
+  // Un 202 que ya trae un trabajo fallido (clave repetida de un intento rechazado): no se lanzo nada
+  // nuevo y URiT no cobro. Es un rechazo: la reserva se revierte.
+  if (body?.status === 'failed' || body?.status === 'canceled') {
+    throw new ProviderError(502, 'provider_failed', `urit-ai separate: 202 con el trabajo ${String(body.status)}`, meta);
+  }
   return { id, meta };
 }
 
