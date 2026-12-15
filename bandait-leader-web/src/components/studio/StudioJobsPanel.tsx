@@ -902,11 +902,14 @@ const SEPARATE_PROVIDERS: { id: SeparateProvider; label: string; hint: string; p
   { id: 'demucs', label: 'DEMUCS', hint: 'Demucs en GPU por URiT IA: centavos por canción. Batería, bajo, voz y otros.', payer: 'URiT IA (Demucs)' },
   { id: 'musicai', label: 'MUSIC AI', hint: 'Music AI: más stems y más fino en voces, unos USD 0,50 por minuto.', payer: 'Music AI' },
 ]
+const DEFAULT_SEPARATE_PROVIDER: SeparateProvider = 'musicai'
 
 const SeparateSection: React.FC<{ controller: StudioController; session: StudioSession; canRun: boolean }> = ({ controller, session, canRun }) => {
   const candidates = session.assets.filter((asset) => asset.kind !== 'stem')
   const [picked, setPicked] = useState('')
-  const [provider, setProvider] = useState<SeparateProvider>('demucs')
+  // Music AI por defecto mientras URiT IA no tenga /v1/audio/separate arriba: sin la firma de
+  // entrada (STUDIO_INPUT_URL_KEY) el Worker responde 503 a Demucs. Pasa a 'demucs' cuando funcione.
+  const [provider, setProvider] = useState<SeparateProvider>(DEFAULT_SEPARATE_PROVIDER)
   const { flow, quote, confirm, reset, resume, forget } = useJobFlow<SeparateContext>(controller, 'separate', SEPARATE_CODEC)
   const [accepting, setAccepting] = useState<{ done: number; total: number } | null>(null)
   const assetId = candidates.some((asset) => asset.id === picked) ? picked : (candidates.find((asset) => asset.kind === 'import')?.id ?? candidates[0]?.id ?? '')

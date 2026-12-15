@@ -2259,7 +2259,9 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
     - Los formatos con pérdida (M4A, AAC, OGG, Opus, WebM) se guardan en WAV de 16 bits y no de 24: un tercio menos de memoria y de subida, y la fuente no tiene más resolución que eso.
 * **Decisiones:**
   - Se mantiene la conversión a WAV: el navegador no codifica FLAC ni MP3 sin una librería extra, y con la subida por partes un WAV de hasta 200 MB entra igual. Eso son unos 18 min de un M4A a 16 bits y 48 kHz, o unos 11 min de un original de 24 bits.
-  - Demucs (`htdemucs_ft`, 0.02 USD/min, proveedor por defecto) son valores que Daniel Castaneda todavía no confirmó de forma explícita. Se pueden cambiar con `STUDIO_DEMUCS_MODEL` y `STUDIO_RATE_DEMUCS_USD_PER_MIN`, y el valor por defecto del selector está en `StudioJobsPanel.tsx`.
+  - El modelo (`htdemucs_ft`) y la tarifa (0.02 USD/min) son valores que Daniel Castaneda todavía no confirmó de forma explícita. Se cambian con `STUDIO_DEMUCS_MODEL` y `STUDIO_RATE_DEMUCS_USD_PER_MIN`.
+  - El selector arranca en MUSIC AI (`DEFAULT_SEPARATE_PROVIDER` en `StudioJobsPanel.tsx`) mientras URiT no tenga `/v1/audio/separate` arriba. `STUDIO_INPUT_URL_KEY` todavía no se carga: sin ella, Demucs responde 503 ya en la estimación, en vez de cobrar y fallar al lanzar. Cuando URiT funcione, se carga la clave y el valor por defecto pasa a `'demucs'`.
+  - Orden de despliegue: el Worker 1.7.0 rechaza (400 `bad_job`) un `separate` con `provider`. Por eso el Worker 1.8.0 se despliega antes de fusionar, porque fusionar publica el Hub.
   - Fuera de alcance: el análisis de canciones de la página de stems (`/v1/bands/.../songs/.../analysis`) sigue en Music AI directo.
 * **Verificación:**
   - Worker: `npx tsc --noEmit` limpio y `npm test` con 115 pass y 0 fail. Las pruebas cubren la subida por partes, Demucs de punta a punta con URiT simulado (URL firmada, clave por intento, un stem por GET, costo real), los rechazos, el 202 fallido y los vencimientos.
@@ -2270,7 +2272,7 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
   - Un `sed` con `&` dañó un comentario de `src/index.ts`; se corrigió a mano.
   - Se escribió un script de Python con heredoc desde Bash, en contra de la regla del equipo sobre la línea de comandos vigilada. Solo editaba el README.
 * **Pendientes:**
-  1. Generar `STUDIO_INPUT_URL_KEY` (32 bytes aleatorios) y cargarla con `npx wrangler secret put STUDIO_INPUT_URL_KEY`. Luego desplegar el Worker (`npx wrangler deploy`). Mientras falte, Demucs responde 503 y Music AI sigue funcionando.
+  1. Cuando URiT tenga `/v1/audio/separate` arriba: generar `STUDIO_INPUT_URL_KEY` (32 bytes aleatorios), cargarla con `npx wrangler secret put STUDIO_INPUT_URL_KEY` y pasar `DEFAULT_SEPARATE_PROVIDER` a `'demucs'`. Hasta entonces Demucs responde 503 y Music AI sigue funcionando.
   2. URiT: desplegar `/v1/audio/separate`. Antes, Daniel Castaneda debe cargar el token de Replicate en ClipVault y aprobar el bucket R2 de URiT. También hay que habilitar `htdemucs_ft` y `htdemucs_6s` en el consumidor `bandait`. Lo lleva la sesión de coordinación de URiT.
   3. Primera prueba real: una canción corta con Demucs desde la tablet, revisando `bandait_eventos` y el gasto.
   4. Si un trabajo se olvida, llamar a `POST {id}/cancel` de URiT: hoy no se llama.

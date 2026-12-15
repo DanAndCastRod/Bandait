@@ -535,7 +535,7 @@ test.describe('Web Admin Hub - Estudio Bandait v2', () => {
     await expect(page.getByTestId('studio-undo')).toHaveAttribute('title', /Agregar clip compuesto por IA/);
   });
 
-  test('SEPARAR: Demucs es el proveedor por defecto, el aviso de cobro lo nombra y el pedido lleva provider', async ({ page }) => {
+  test('SEPARAR: elegir Demucs o Music AI; el aviso de cobro nombra al proveedor y el pedido lleva provider', async ({ page }) => {
     const worker = new FakeStudioV2Worker();
     await enterCloudStudio(page, worker, 'Separar e2e');
     await page.getByTestId('studio-import-input').setInputFiles([{ name: 'Cancion.wav', mimeType: 'audio/wav', buffer: monoWav(2, 220) }]);
@@ -543,6 +543,9 @@ test.describe('Web Admin Hub - Estudio Bandait v2', () => {
     await page.getByTestId('studio-tab-jobs').click();
     const job = page.getByTestId('studio-job-separate');
     await job.locator('summary').click();
+    // Music AI por defecto hasta que Demucs este arriba en URiT IA.
+    await expect(page.getByTestId('studio-separate-provider-musicai')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('studio-separate-provider-demucs').click();
     await expect(page.getByTestId('studio-separate-provider-demucs')).toHaveAttribute('aria-pressed', 'true');
     await page.getByTestId('studio-separate-start').click();
     await expect(page.getByTestId('studio-separate-confirm')).toContainText('URiT IA (Demucs)');
