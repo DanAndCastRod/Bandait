@@ -32,7 +32,7 @@ import { stemBaseName, stemExtension, type StemRole } from '../../services/stemN
 import { withListenMutes } from '../../services/bandConnections'
 import { loadStemSong } from '../../services/stemStore'
 import type { SectionSpan } from '../../services/stemTiming'
-import { encodeWav24, parseWavHeader } from '../../services/wav'
+import { encodeWav24, encodeWavPcm, parseWavHeader } from '../../services/wav'
 import { bounce, bounceRange, renderMix, soloTrackSession } from '../../services/studio/bounce'
 import { COMPUTER_KEYBOARD_DEFAULT_OCTAVE } from '../../services/studio/computerKeyboard'
 import { StudioEngine, assetsInUse, playbackStopS } from '../../services/studio/engine'
@@ -943,6 +943,8 @@ const INPUT_KEY = 'bandait_studio_input'
 const MIDI_INPUT_KEY = 'bandait_studio_midi_input'
 
 const KEPT_EXTENSIONS: readonly string[] = STUDIO_ASSET_EXTENSIONS
+/** Formatos con perdida que el navegador decodifica y el Estudio guarda como WAV de 16 bits. */
+const LOSSY_EXTENSIONS: readonly string[] = ['m4a', 'aac', 'mp4', 'ogg', 'oga', 'opus', 'webm', 'weba']
 
 function safeLocalStorage(): Storage | null {
   try {
@@ -3283,7 +3285,11 @@ export class StudioController {
     } else {
       const channels = [buffer.getChannelData(0)]
       if (buffer.numberOfChannels > 1) channels.push(buffer.getChannelData(1))
-      stored = new Blob([encodeWav24(channels, buffer.sampleRate)], { type: 'audio/wav' })
+      // El navegador no codifica FLAC ni MP3: se guarda WAV. Una fuente con perdida (M4A, AAC, OGG,
+      // Opus: lo comun en una tablet o un celular) no gana nada con 24 bits, y 16 bits es un tercio
+      // menos de memoria y de subida: una cancion de 6 min a 48 kHz son unos 69 MB y no 104.
+      const pcm = LOSSY_EXTENSIONS.includes(ext) ? encodeWavPcm(channels, buffer.sampleRate, 16) : encodeWav24(channels, buffer.sampleRate)
+      stored = new Blob([pcm], { type: 'audio/wav' })
       if (stored.size > STUDIO_MAX_ASSET_BYTES) throw new Error(`"${name}" pasa de 200 MB al convertirlo a WAV. Conviértelo antes a MP3 o FLAC.`)
     }
     const asset: StudioAsset = {

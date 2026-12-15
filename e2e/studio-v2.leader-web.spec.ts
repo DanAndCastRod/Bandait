@@ -15,6 +15,28 @@ import { openView } from './support/hubNav';
 
 const STEMS = 'https://stems.e2e.invalid';
 
+/** WAV PCM mono de 16 bits con un seno: un audio importable armado en la prueba. */
+function monoWav(seconds: number, freq: number, rate = 8000): Buffer {
+  const samples = Math.round(seconds * rate);
+  const data = Buffer.alloc(samples * 2);
+  for (let i = 0; i < samples; i++) data.writeInt16LE(Math.round(Math.sin((2 * Math.PI * freq * i) / rate) * 12000), i * 2);
+  const h = Buffer.alloc(44);
+  h.write('RIFF', 0);
+  h.writeUInt32LE(36 + data.length, 4);
+  h.write('WAVE', 8);
+  h.write('fmt ', 12);
+  h.writeUInt32LE(16, 16);
+  h.writeUInt16LE(1, 20);
+  h.writeUInt16LE(1, 22);
+  h.writeUInt32LE(rate, 24);
+  h.writeUInt32LE(rate * 2, 28);
+  h.writeUInt16LE(2, 32);
+  h.writeUInt16LE(16, 34);
+  h.write('data', 36);
+  h.writeUInt32LE(data.length, 40);
+  return Buffer.concat([h, data]);
+}
+
 /** WAV PCM leido de la descarga: formato, duracion y pico (escala del formato). */
 function readWav(file: Buffer): { bits: number; channels: number; seconds: number; peak: number } {
   expect(file.toString('latin1', 0, 4)).toBe('RIFF');
@@ -176,7 +198,7 @@ class FakeStudioV2Worker {
       const estimate = url.searchParams.get('estimate') === '1';
       const jobId = url.searchParams.get('job_id');
       this.posts.push({ kind: body.kind, body, estimate, jobId });
-      if (body.kind !== 'compose' && body.kind !== 'chat' && body.kind !== 'generate' && body.kind !== 'brief') return json(400, { error: 'bad_job' });
+      if (body.kind !== 'compose' && body.kind !== 'chat' && body.kind !== 'generate' && body.kind !== 'brief' && body.kind !== 'separate') return json(400, { error: 'bad_job' });
       if (body.kind === 'brief') {
         if (!this.listen) return json(503, { error: 'provider_unavailable', detail: 'listen_disabled' });
         // Como el Worker: cada tramo tiene que estar ya en assets/.
@@ -185,7 +207,7 @@ class FakeStudioV2Worker {
       const listen = body.kind === 'chat' || body.kind === 'brief' ? { listen: this.listen } : {};
       if (estimate) return json(200, { kind: body.kind, estimated_cost_usd: body.kind === 'chat' ? 0.03 : 0.05, spent_usd: 0, budget_usd: 20, allowed: true, ...listen });
       const id = jobId ?? `job_e2e${this.posts.length}`;
-      this.results.set(id, body.kind === 'compose' ? this.composeReply(id) : body.kind === 'generate' ? { job_id: id, kind: 'generate', status: 'SUCCEEDED', cost_usd: 0.04, assets: [] } : body.kind === 'brief' ? this.briefReply(id) : this.chatReply(id, body));
+      this.results.set(id, body.kind === 'compose' ? this.composeReply(id) : body.kind === 'generate' ? { job_id: id, kind: 'generate', status: 'SUCCEEDED', cost_usd: 0.04, assets: [] } : body.kind === 'brief' ? this.briefReply(id) : body.kind === 'separate' ? { job_id: id, kind: 'separate', status: 'SUCCEEDED', cost_usd: 0.04, assets: [] } : this.chatReply(id, body));
       return json(202, { job_id: id, status: 'STARTED', kind: body.kind });
     }
     if (method === 'GET' && m[3] !== undefined) {
@@ -511,6 +533,30 @@ test.describe('Web Admin Hub - Estudio Bandait v2', () => {
     await page.getByTestId('studio-compose-accept').click();
     await expect(tracks(page)).toHaveCount(1);
     await expect(page.getByTestId('studio-undo')).toHaveAttribute('title', /Agregar clip compuesto por IA/);
+  });
+
+  test('SEPARAR: Demucs es el proveedor por defecto, el aviso de cobro lo nombra y el pedido lleva provider', async ({ page }) => {
+    const worker = new FakeStudioV2Worker();
+    await enterCloudStudio(page, worker, 'Separar e2e');
+    await page.getByTestId('studio-import-input').setInputFiles([{ name: 'Cancion.wav', mimeType: 'audio/wav', buffer: monoWav(2, 220) }]);
+    await expect(page.locator('[data-testid^="studio-led-"]')).toHaveCount(1, { timeout: 15000 });
+    await page.getByTestId('studio-tab-jobs').click();
+    const job = page.getByTestId('studio-job-separate');
+    await job.locator('summary').click();
+    await expect(page.getByTestId('studio-separate-provider-demucs')).toHaveAttribute('aria-pressed', 'true');
+    await page.getByTestId('studio-separate-start').click();
+    await expect(page.getByTestId('studio-separate-confirm')).toContainText('URiT IA (Demucs)');
+    await page.getByTestId('studio-separate-launch').click();
+    await expect(page.getByTestId('studio-separate-result')).toBeVisible({ timeout: 15_000 });
+    const sent = worker.posts.filter((p) => p.kind === 'separate');
+    expect(sent.map((p) => [p.estimate, p.body.provider])).toEqual([[true, 'demucs'], [false, 'demucs']]);
+
+    // Music AI sigue disponible como opcion.
+    await job.getByRole('button', { name: 'DESCARTAR' }).click();
+    await page.getByTestId('studio-separate-provider-musicai').click();
+    await page.getByTestId('studio-separate-start').click();
+    await expect(page.getByTestId('studio-separate-confirm')).toContainText('Music AI');
+    expect(worker.posts.filter((p) => p.kind === 'separate').at(-1)?.body.provider).toBe('musicai');
   });
 
   test('GENERAR sobre las pistas de la sesión: el texto a Lyria describe lo que ya suena y sale desde el compás elegido', async ({ page }) => {

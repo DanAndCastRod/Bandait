@@ -978,10 +978,15 @@ export interface MasterJobRequest {
   targetLufs: number
 }
 
+/** Quien separa (STUDIO_V2.md 4.8): Demucs por URiT IA (barato) o Music AI. */
+export type SeparateProvider = 'demucs' | 'musicai'
+
 export interface SeparateJobRequest {
   kind: 'separate'
   assetId: string
   durationS: number
+  /** Ausente: el Worker usa Music AI (los Hub anteriores no lo mandan). El Hub lo manda siempre. */
+  provider?: SeparateProvider
 }
 
 export interface GenerateJobRequest {

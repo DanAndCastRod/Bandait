@@ -140,7 +140,7 @@ const KIND_LABELS: Record<StudioJobKind, string> = {
 
 const STARTED_TEXT: Record<StudioJobKind, string> = {
   master: 'MASTERIZANDO EN MUSIC AI...',
-  separate: 'SEPARANDO EN MUSIC AI...',
+  separate: 'SEPARANDO EN STEMS...',
   generate: 'GENERANDO AUDIO...',
   assist: 'ANALIZANDO LA MEZCLA...',
 }
@@ -216,6 +216,9 @@ export function jobRequestProblem(req: StudioJobRequest): string | null {
     case 'separate': {
       if (!isStudioId(req.assetId)) return 'Falta elegir el audio que se va a procesar.'
       if (!(req.durationS > 0) || !between(req.durationS, 0, STUDIO_MAX_SESSION_SECONDS)) return 'El audio debe durar entre 0 y 20 minutos.'
+      if (req.kind === 'separate' && req.provider !== undefined && req.provider !== 'demucs' && req.provider !== 'musicai') {
+        return 'Proveedor de separación no admitido.'
+      }
       if (req.kind === 'master' && !between(req.targetLufs, JOB_TARGET_LUFS_MIN, JOB_TARGET_LUFS_MAX)) {
         return `El volumen objetivo debe estar entre ${JOB_TARGET_LUFS_MIN} y ${JOB_TARGET_LUFS_MAX} LUFS.`
       }
