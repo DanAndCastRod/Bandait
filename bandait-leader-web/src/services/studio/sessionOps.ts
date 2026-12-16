@@ -78,6 +78,7 @@ import {
   findMidiClip,
   isClipIdTaken,
   isStudioId,
+  newStudioId,
   roundBeat,
   secondsToBeats,
   sortNotes,
@@ -374,6 +375,58 @@ export function setActiveTake(session: StudioSession, args: SetActiveTakeArgs): 
   })
   if (!changed) return session
   return replaceTrack(session, loc.trackIndex, { ...loc.track, clips })
+}
+
+/**
+ * Agrupa todos los clips de la misma pista que se solapan temporalmente con `clipId` bajo un mismo
+ * `takeGroup` y deja `clipId` como la toma activa (`active: true`, las demas `active: false`).
+ */
+export function groupOverlappingClipsAsTakes(
+  session: StudioSession,
+  args: { clipId: string; takeGroupId?: string },
+): StudioSession {
+  const loc = locate(session, args.clipId)
+  const target = loc.clip
+  const targetEnd = clipEnd(target)
+  const overlapping = loc.track.clips.filter((c) => c.startS < targetEnd && target.startS < clipEnd(c))
+  if (overlapping.length < 2) return session
+
+  const groupId =
+    args.takeGroupId ??
+    overlapping.find((c) => c.takeGroup !== null)?.takeGroup ??
+    newStudioId('tk')
+  if (!isStudioId(groupId)) fail('bad_id', 'take_group', 'El id de take_group es inválido')
+
+  const overlapIds = new Set(overlapping.map((c) => c.id))
+  const groupedClips = loc.track.clips.map((c) => (overlapIds.has(c.id) ? { ...c, takeGroup: groupId } : c))
+  const withGroup = replaceTrack(session, loc.trackIndex, { ...loc.track, clips: groupedClips })
+  return setActiveTake(withGroup, { clipId: target.id })
+}
+
+/**
+ * Cicla a la siguiente toma dentro del `takeGroup` del clip indicado y la activa para audicion A/B/C rapida.
+ */
+export function cycleTakeInGroup(
+  session: StudioSession,
+  args: { clipId: string },
+): { session: StudioSession; activeClipId: string } {
+  const loc = locate(session, args.clipId)
+  if (loc.clip.takeGroup === null) {
+    return { session, activeClipId: loc.clip.id }
+  }
+  const groupClips = loc.track.clips
+    .filter((c) => c.takeGroup === loc.clip.takeGroup)
+    .sort((a, b) => a.startS - b.startS || a.id.localeCompare(b.id))
+  if (groupClips.length < 2) {
+    return { session, activeClipId: loc.clip.id }
+  }
+  const currentActiveIdx = groupClips.findIndex((c) => c.active)
+  const baseIdx = currentActiveIdx >= 0 ? currentActiveIdx : groupClips.findIndex((c) => c.id === loc.clip.id)
+  const nextClip = groupClips[(Math.max(0, baseIdx) + 1) % groupClips.length]
+  return {
+    session: setActiveTake(session, { clipId: nextClip.id }),
+    activeClipId: nextClip.id,
+  }
 }
 
 export function addClip(session: StudioSession, args: AddClipArgs): StudioSession {

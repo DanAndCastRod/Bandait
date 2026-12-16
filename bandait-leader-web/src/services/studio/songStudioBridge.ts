@@ -238,12 +238,20 @@ interface BuiltSections {
   chordsUpdated: string[]
   /** Secciones con letra y acordes en linea cuyos acordes difieren de los del Estudio: se conserva la letra. */
   chordsKept: string[]
+  /** Secciones a las que se genero automaticamente aviso hablado in-ear (`cueText`). */
+  cuesGenerated: string[]
+}
+
+export interface StudioToSongOptions {
+  /** Si es true, rellena `cueText` con el rotulo de la seccion cuando aun no tiene aviso hablado escrito. */
+  autoPopulateCues?: boolean
 }
 
 function buildSectionsFromSession(
   session: StudioSession,
   existingSections: readonly SongSection[],
   idGen: (prefix: 'mk' | 'sec' | 'song') => string,
+  options: StudioToSongOptions = {},
 ): BuiltSections {
   const bpb = Math.max(1, session.beatsPerBar)
   const sorted = [...session.markers].sort(compareMarkers)
@@ -255,10 +263,22 @@ function buildSectionsFromSession(
   )
   const chordsUpdated: string[] = []
   const chordsKept: string[] = []
+  const cuesGenerated: string[] = []
 
   if (sorted.length === 0) {
-    if (existingSections.length > 0) return { sections: existingSections.map((s) => ({ ...s })), chordsUpdated, chordsKept }
+    if (existingSections.length > 0) {
+      const copied = existingSections.map((s) => {
+        if (options.autoPopulateCues && (!s.cueText || !s.cueText.trim())) {
+          const cue = (s.label || s.kind).trim()
+          cuesGenerated.push(cue)
+          return { ...s, cueText: cue }
+        }
+        return { ...s }
+      })
+      return { sections: copied, chordsUpdated, chordsKept, cuesGenerated }
+    }
     const bars = Math.max(4, Math.round(sessionEndBeat / bpb))
+    if (options.autoPopulateCues) cuesGenerated.push('Arreglo Principal')
     return {
       sections: [
         {
@@ -267,10 +287,12 @@ function buildSectionsFromSession(
           label: 'Arreglo Principal',
           bars,
           chordpro: formatChordsAsChordPro(sessionChords, 0, bars * bpb, bpb),
+          ...(options.autoPopulateCues ? { cueText: 'Arreglo Principal' } : {}),
         },
       ],
       chordsUpdated,
       chordsKept,
+      cuesGenerated,
     }
   }
 
@@ -317,16 +339,28 @@ function buildSectionsFromSession(
       }
     }
 
+    const existingCue = match?.cueText
+    const hasCustomCue = existingCue === null || (typeof existingCue === 'string' && existingCue.trim().length > 0)
+    let cueField: { cueText?: string | null } = {}
+    if (hasCustomCue) {
+      cueField = { cueText: existingCue }
+    } else if (options.autoPopulateCues) {
+      cueField = { cueText: label }
+      cuesGenerated.push(label)
+    } else if (existingCue !== undefined) {
+      cueField = { cueText: existingCue }
+    }
+
     return {
       id: match?.id ?? idGen('sec'),
       kind,
       label,
       bars,
       chordpro,
-      ...(match?.cueText !== undefined ? { cueText: match.cueText } : {}),
+      ...cueField,
     }
   })
-  return { sections, chordsUpdated, chordsKept }
+  return { sections, chordsUpdated, chordsKept, cuesGenerated }
 }
 
 export interface SongSyncPreview {
@@ -334,12 +368,13 @@ export interface SongSyncPreview {
   diff: SongDiff
   /** Lineas de la vista previa: las del diff de la ficha mas duracion, acordes y letras en riesgo. */
   summary: string[]
-  /** true si aplicar cambia algo de la ficha (incluida la duracion). */
+  /** true si aplicar cambia algo de la ficha (incluida la duracion o los avisos hablados). */
   changed: boolean
   /** [antes, despues] en segundos, o null si no cambia. */
   durationChanged: [number | null, number] | null
   chordsUpdated: string[]
   chordsKept: string[]
+  cuesGenerated: string[]
   /** Secciones de la ficha sin marcador en el Estudio que llevan letra o aviso hablado: se eliminarian. */
   lyricsRemoved: Array<{ id: string; label: string }>
 }
@@ -357,8 +392,9 @@ export function studioToSongPatch(
   session: StudioSession,
   idGen: (prefix: 'mk' | 'sec' | 'song') => string = newStudioId,
   nowIso = new Date().toISOString(),
+  options: StudioToSongOptions = {},
 ): SongSyncPreview {
-  const built = buildSectionsFromSession(session, song.sections, idGen)
+  const built = buildSectionsFromSession(session, song.sections, idGen, options)
   const sections = built.sections
   const bars = totalBars(sections)
   const beatsPerBar = Math.max(1, Math.min(12, session.beatsPerBar))
@@ -389,6 +425,7 @@ export function studioToSongPatch(
   const summary = [...diff.summary]
   if (durationChanged) summary.push(`Duración: ${formatDurationSec(durationChanged[0])} -> ${formatDurationSec(durationChanged[1])}`)
   if (built.chordsUpdated.length > 0) summary.push(`Acordes del Estudio aplicados en: ${built.chordsUpdated.join(', ')}`)
+  if (built.cuesGenerated.length > 0) summary.push(`Avisos de voz in-ear generados en: ${built.cuesGenerated.join(', ')}`)
   if (built.chordsKept.length > 0) {
     summary.push(`Acordes NO aplicados (la sección tiene letra con acordes en línea; se conserva): ${built.chordsKept.join(', ')}`)
   }
@@ -400,10 +437,11 @@ export function studioToSongPatch(
     updatedSong,
     diff,
     summary,
-    changed: diff.changed || durationChanged !== null,
+    changed: diff.changed || durationChanged !== null || built.cuesGenerated.length > 0,
     durationChanged,
     chordsUpdated: built.chordsUpdated,
     chordsKept: built.chordsKept,
+    cuesGenerated: built.cuesGenerated,
     lyricsRemoved,
   }
 }
@@ -411,11 +449,11 @@ export function studioToSongPatch(
 /** Promueve una sesion o maqueta libre del Estudio DAW a una nueva `Song` oficial del repertorio. */
 export function sessionToNewSong(
   session: StudioSession,
-  options: { artist?: string; camelot?: string; songId?: string; nowIso?: string } = {},
+  options: { artist?: string; camelot?: string; songId?: string; nowIso?: string; autoPopulateCues?: boolean } = {},
   idGen: (prefix: 'mk' | 'sec' | 'song') => string = newStudioId,
 ): Song {
   const nowIso = options.nowIso ?? new Date().toISOString()
-  const { sections } = buildSectionsFromSession(session, [], idGen)
+  const { sections } = buildSectionsFromSession(session, [], idGen, { autoPopulateCues: options.autoPopulateCues })
   const beatsPerBar = Math.max(1, Math.min(12, session.beatsPerBar))
   const bpm = clampBpm(session.bpm)
   const bars = totalBars(sections)

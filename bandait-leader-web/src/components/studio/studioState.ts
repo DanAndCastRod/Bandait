@@ -65,6 +65,7 @@ import { StudioRecorder } from '../../services/studio/recorder'
 import { midiClipExportNotes, parseSmf, SMF_DRUM_CHANNEL, writeSmf } from '../../services/studio/smf'
 import {
   adjacentMarkerBeat,
+  barBeatAt,
   cloudHasOtherVersion,
   matchesBandSession,
   mergeSessionCatalog,
@@ -105,6 +106,7 @@ import {
   STUDIO_MAX_SESSION_SECONDS,
   STUDIO_MAX_TRACK_NAME,
   STUDIO_MAX_TRACKS,
+  STUDIO_MIDI_MIN_CLIP_BEATS,
   STUDIO_MIN_CLIP_SECONDS,
   STUDIO_REVERB_SEND_DB_MIN,
   STUDIO_SAMPLE_RATES,
@@ -130,9 +132,11 @@ import {
   addTrack,
   clipsRangeS,
   copyClips,
+  cycleTakeInGroup,
   deleteClips,
   duplicateTrack,
   fadeClipsAt,
+  groupOverlappingClipsAsTakes,
   joinClips,
   moveClipsBy,
   moveTrack,
@@ -205,10 +209,12 @@ import { measureMix, renderBriefListen, renderListenExcerpt, type MeasureMixOpti
 import {
   alignPhaseCrossCorrelation,
   barkBandEnergiesDb,
+  detectTransients,
   downmixMono,
   planPhaseAlignment,
   type LoudnessSummary,
 } from '../../services/studio/dspMath'
+import { extractDrumTriggersToMidi } from '../../services/studio/drumTrigger'
 import { analyzeMusicalAsync, measureLoudnessInChunks } from '../../services/studio/dspAnalysisClient'
 import { calibrateAutoMaster, type AutoMasterMeasurement, type AutoMasterProfile, type AutoMasterTone } from '../../services/studio/mastering'
 import { optimizeBarkMixUnmasking, type MixUnmaskResult, type TrackSpectralInput } from '../../services/studio/mixOptimizer'
@@ -240,9 +246,11 @@ import {
 } from '../../services/studio/studioVcs'
 import { classifyAudioRole } from '../../services/studio/trackClassifier'
 import {
+  computeClipGridAlignment,
   computeNormalizedClipGainDb,
   reverseChannels,
   splitClipByStripSilence,
+  type GridAlignmentOptions,
   type StripSilenceOptions,
 } from '../../services/studio/waveOps'
 import { normalizeBranchName } from '../../services/versionControl'
@@ -1884,6 +1892,46 @@ export class StudioController {
 
   activateTake(clipId: string): void {
     this.run('Elegir toma', (session) => setActiveTake(session, { clipId }))
+  }
+
+  groupSelectedClipOverlapsAsTakes(): void {
+    const clipId = this.snap.selectedClipId
+    const loc = clipId ? findClip(this.snap.session, clipId) : null
+    if (!loc) {
+      this.notify('info', 'Elige un clip de audio para agrupar sus tomas solapadas.')
+      return
+    }
+    const overlapCount = loc.track.clips.filter(
+      (c) => c.startS < loc.clip.startS + loc.clip.lengthS && loc.clip.startS < c.startS + c.lengthS,
+    ).length
+    if (overlapCount < 2) {
+      this.notify('info', 'No hay otros clips solapados en esta pista para agrupar como tomas.')
+      return
+    }
+    this.run('Agrupar tomas solapadas', (session) => groupOverlappingClipsAsTakes(session, { clipId: loc.clip.id }))
+    this.notify('info', `${overlapCount} tomas agrupadas en comping: solo suena la toma activa.`)
+  }
+
+  cycleSelectedClipTake(): void {
+    const clipId = this.snap.selectedClipId
+    const loc = clipId ? findClip(this.snap.session, clipId) : null
+    if (!loc || loc.clip.takeGroup === null) {
+      this.notify('info', 'Este clip no pertenece a un grupo de tomas.')
+      return
+    }
+    let nextId = loc.clip.id
+    this.run(
+      'Siguiente toma',
+      (session) => {
+        const res = cycleTakeInGroup(session, { clipId: loc.clip.id })
+        nextId = res.activeClipId
+        return res.session
+      },
+      {},
+    )
+    if (nextId !== loc.clip.id) {
+      this.select(nextId)
+    }
   }
 
   /**
@@ -4526,6 +4574,118 @@ export class StudioController {
     })
     const polTxt = nextInverted !== currentInverted ? (nextInverted ? ' + polaridad invertida 180°' : ' + polaridad restituida') : ''
     this.notify('info', `Fase alineada con "${refTrack.name}": ${res.lagMs >= 0 ? '-' : '+'}${Math.abs(res.lagMs).toFixed(2)} ms (${res.lagSamples} muestras)${polTxt}.`)
+  }
+
+  /**
+   * Auto-Warp / Alineacion de ataque a rejilla: detecta el primer transiente ritmico del clip,
+   * recorta el pre-roll de silencio (tipico de Lyria/Replicate o grabacion) y encaja el ataque en
+   * el pulso musical mas cercano con un micro-fade limpio de 8 ms.
+   */
+  alignSelectedClipToGrid(options: GridAlignmentOptions = {}): void {
+    if (this.snap.recording) return
+    const session = this.snap.session
+    const clipId = this.snap.selectedClipId
+    const loc = clipId ? findClip(session, clipId) : null
+    if (!loc) {
+      this.notify('info', 'Elige un clip de audio para alinear su ataque a la rejilla musical.')
+      return
+    }
+    const seg = this.getClipSegmentChannels(loc.clip)
+    if (!seg) {
+      this.notify('warn', 'El audio de este clip todavía se está cargando.')
+      return
+    }
+
+    const aligned = computeClipGridAlignment(
+      loc.clip,
+      seg.channels,
+      seg.sampleRate,
+      session.bpm,
+      (channels, sr, maxWinS) => {
+        const maxSamples = Math.min(channels[0]?.length ?? 0, Math.floor(maxWinS * sr))
+        if (maxSamples < 1024) return null
+        const sub = downmixMono(channels.map((ch) => ch.subarray(0, maxSamples)))
+        const onsets = detectTransients(sub, sr, { sensitivity: 0.62, minIntervalMs: 50 })
+        return onsets.length > 0 ? onsets[0] : null
+      },
+      options,
+    )
+
+    this.run('Alinear ataque a rejilla', (cur) => ({
+      ...cur,
+      tracks: cur.tracks.map((t) =>
+        t.id === loc.track.id
+          ? { ...t, clips: t.clips.map((c) => (c.id === loc.clip.id ? aligned.clip : c)) }
+          : t,
+      ),
+    }))
+
+    const pos = barBeatAt(aligned.snappedStartS, session.bpm, session.beatsPerBar)
+    const trimMsg = aligned.trimmedMs > 0 ? `pre-roll recortado ${aligned.trimmedMs} ms y ` : ''
+    this.notify('info', `Clip alineado a rejilla: ${trimMsg}encajado en compás ${pos.bar}.${pos.beat}.`)
+  }
+
+  /**
+   * Drum Triggering local (0 cuota IA): extrae bombo (GM 36), caja (GM 38) y hi-hat cerrado (GM 42)
+   * mediante filtrado biquad de 3 bandas y crea una pista de bateria MIDI sincronizada.
+   */
+  triggerDrumsFromSelectedClip(sensitivity = 0.58): void {
+    if (this.snap.recording) return
+    const session = this.snap.session
+    const clipId = this.snap.selectedClipId
+    const loc = clipId ? findClip(session, clipId) : null
+    if (!loc) {
+      this.notify('info', 'Elige un clip o stem de batería para dispararlo a MIDI.')
+      return
+    }
+    const seg = this.getClipSegmentChannels(loc.clip)
+    if (!seg) {
+      this.notify('warn', 'El audio de este clip todavía se está cargando.')
+      return
+    }
+
+    const clipBeats = Math.max(STUDIO_MIDI_MIN_CLIP_BEATS, roundBeat(secondsToBeats(loc.clip.lengthS, session.bpm)))
+    const notes = extractDrumTriggersToMidi(seg.channels, seg.sampleRate, {
+      bpm: session.bpm,
+      sensitivity,
+      maxClipBeats: clipBeats,
+    })
+    if (notes.length === 0) {
+      this.notify('warn', 'No se detectaron golpes percusivos claros en este clip.')
+      return
+    }
+
+    const startBeat = roundBeat(secondsToBeats(loc.clip.startS, session.bpm))
+    const newClipId = newStudioId('mid')
+    const newTrackId = newStudioId('trk')
+    const inst = defaultInstrument('drums', 'basico')
+    const trackName = `${loc.track.name} (Trigger)`.slice(0, STUDIO_MAX_TRACK_NAME)
+
+    try {
+      this.run(
+        'Disparar batería a MIDI',
+        (cur) => {
+          if (cur.tracks.length >= STUDIO_MAX_TRACKS) {
+            throw new Error(`El Estudio admite hasta ${STUDIO_MAX_TRACKS} pistas.`)
+          }
+          let next = addInstrumentTrack(cur, {
+            track: defaultInstrumentTrack({ id: newTrackId, name: trackName, instrument: inst, role: 'drums' }),
+          })
+          next = addMidiClip(next, {
+            trackId: newTrackId,
+            clip: defaultMidiClip({ id: newClipId, startBeat, lengthBeats: clipBeats, notes }),
+          })
+          return next
+        },
+        { selectedClipId: newClipId, selectedTrackId: newTrackId },
+      )
+      const kicks = notes.filter((n) => n.pitch === 36).length
+      const snares = notes.filter((n) => n.pitch === 38).length
+      const hats = notes.filter((n) => n.pitch === 42).length
+      this.notify('info', `Drum Trigger completado: ${notes.length} golpes (${kicks} bombo, ${snares} caja, ${hats} hi-hat).`)
+    } catch (err) {
+      this.fail(err, 'No se pudo crear la pista de Drum Trigger MIDI.')
+    }
   }
 
   /**

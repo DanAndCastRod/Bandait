@@ -9,20 +9,25 @@
 //   firma de: "{scope}/{uuid}/{session}/{file}\n{exp}"
 
 import { ApiError } from './index.ts';
-import { parseRange } from './studio.ts';
-import { ASSET_CONTENT_TYPES } from './studio.ts';
+import { ASSET_CONTENT_TYPES, parseRange, putAssetObject } from './studio.ts';
 import { ID_RE, assetExtension, isAssetFile } from './studioSession.ts';
 import type { Env } from './types.ts';
 
 /** Vigencia de una URL firmada al armarla. */
 export const INPUT_URL_TTL_S = 3600;
+export const UPLOAD_URL_TTL_S = 3600;
 /** Una URL que dice vencer mas lejos que esto no se acepta (firma con un reloj adelantado). */
 const MAX_TTL_S = 2 * 3600;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ROUTE = /^\/v1\/studio-input\/(bands|users)\/([^/]+)\/([^/]+)\/([^/]+)$/;
+const UPLOAD_ROUTE = /^\/v1\/studio-upload\/(bands|users)\/([^/]+)\/([^/]+)\/([^/]+)$/;
 
 export function inputUrlKey(env: Env): string {
   return (env.STUDIO_INPUT_URL_KEY || '').trim();
+}
+
+export function uploadUrlKey(env: Env): string {
+  return (env.STUDIO_INPUT_URL_KEY || env.MCP_SPENDER_TOKENS || env.MCP_WRITE_TOKENS || '').trim();
 }
 
 async function hmacHex(key: string, message: string): Promise<string> {
@@ -57,8 +62,54 @@ export async function signedInputUrl(
   return `${origin}/v1/studio-input/${path}?exp=${exp}&sig=${sig}`;
 }
 
+/**
+ * Arma una URL firmada temporal (`PUT`) para que un agente MCP suba un binario de audio directo a
+ * `assets/<file>` en R2 sin pasar base64 por JSON-RPC. Usa separacion de dominio `upload\n...` para
+ * que una firma de lectura (`studio-input`) nunca sirva como firma de escritura (`studio-upload`).
+ */
+export async function signedUploadUrl(
+  env: Env, origin: string, studioPrefix: string, session: string, file: string, nowMs: number,
+): Promise<{ url: string; expiresAt: string }> {
+  const key = uploadUrlKey(env);
+  if (!key) throw new ApiError(503, 'provider_unavailable');
+  const m = /^(bands|users)\/([^/]+)\/studio\/$/.exec(studioPrefix);
+  if (!m) throw new ApiError(500, 'internal');
+  const path = `${m[1]}/${m[2]}/${session}/${file}`;
+  const exp = Math.floor(nowMs / 1000) + UPLOAD_URL_TTL_S;
+  const sig = await hmacHex(key, `upload\n${path}\n${exp}`);
+  return {
+    url: `${origin}/v1/studio-upload/${path}?exp=${exp}&sig=${sig}`,
+    expiresAt: new Date(exp * 1000).toISOString(),
+  };
+}
+
 export function isInputPath(pathname: string): boolean {
   return pathname.startsWith('/v1/studio-input/');
+}
+
+export function isUploadPath(pathname: string): boolean {
+  return pathname.startsWith('/v1/studio-upload/');
+}
+
+/** Recibe `PUT` de un audio firmado por MCP Etapa 3 y lo escribe de forma inmutable en `assets/`. */
+export async function serveUpload(req: Request, env: Env, url: URL, nowMs: number): Promise<Response> {
+  if (req.method !== 'PUT') throw new ApiError(405, 'method_not_allowed');
+  const m = UPLOAD_ROUTE.exec(url.pathname);
+  if (!m) throw new ApiError(404, 'not_found');
+  const [, scope, uuid, session, file] = m;
+  if (!UUID.test(uuid) || !ID_RE.test(session) || session.startsWith('_') || !isAssetFile(file)) {
+    throw new ApiError(404, 'not_found');
+  }
+  const key = uploadUrlKey(env);
+  const expRaw = url.searchParams.get('exp') ?? '';
+  const sig = (url.searchParams.get('sig') ?? '').toLowerCase();
+  if (!key || !/^\d{1,12}$/.test(expRaw) || !/^[0-9a-f]{64}$/.test(sig)) throw new ApiError(403, 'bad_signature');
+  const exp = Number(expRaw);
+  const now = Math.floor(nowMs / 1000);
+  if (exp < now || exp > now + MAX_TTL_S) throw new ApiError(403, 'bad_signature');
+  const expected = await hmacHex(key, `upload\n${scope}/${uuid}/${session}/${file}\n${expRaw}`);
+  if (!sameHex(expected, sig)) throw new ApiError(403, 'bad_signature');
+  return putAssetObject(req, env, `${scope}/${uuid}/studio/${session}/`, file);
 }
 
 /** Sirve el audio de una URL firmada. 403 `bad_signature` ante cualquier duda sobre la firma. */

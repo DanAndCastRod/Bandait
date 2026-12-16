@@ -7,18 +7,22 @@
 // mas `set_chords` para los acordes de referencia de STUDIO_V2.md 2.9.
 
 import {
+  ASSET_KINDS,
   DRUMS_PRESETS,
   FX_PARAM_SPECS,
   FX_TYPES,
+  ID_RE,
   INSTRUMENT_PARAM_SPECS,
   MARKER_KINDS,
   MASTER_ID,
+  MAX_ASSETS,
   MAX_BEAT,
   MAX_CLIPS_PER_TRACK,
   MAX_MARKERS,
   MAX_MARKER_LABEL,
   MAX_MIDI_CLIPS_PER_TRACK,
   MAX_NOTES_PER_CLIP,
+  MAX_PROMPT,
   MAX_SESSION_CHORDS,
   MAX_SESSION_CHORD_NAME,
   MAX_SESSION_SECONDS,
@@ -26,13 +30,17 @@ import {
   MAX_TRACK_NAME,
   MIDI_MIN_CLIP_BEATS,
   MIDI_MIN_NOTE_BEATS,
+  PROVIDERS,
   ROLES,
   SYNTH_PRESETS,
   SessionError,
   VOLUME_DB_MAX,
   VOLUME_DB_MIN,
+  isAssetFile,
   validateSession,
   type FxType,
+  type SessionAsset,
+  type SessionAssetSource,
   type SessionChord,
   type SessionClip,
   type SessionDocument,
@@ -90,7 +98,10 @@ export class StudioOpError extends Error {
 export const SUPPORTED_STUDIO_OPS = [
   'set_session_meta',
   'set_master',
+  'add_asset',
   'add_audio_track',
+  'add_audio_clip',
+  'set_clip_take',
   'add_instrument_track',
   'remove_track',
   'set_track_mix',
@@ -312,12 +323,136 @@ function applyOne(doc: SessionDocument, call: StudioOpCall, idx: number, deps: S
       return { index: idx, op, summary: `Master: ${changes.join(', ')}` };
     }
 
+    case 'add_asset': {
+      const assetId = reqStr(args, 'id', idx, op);
+      if (!ID_RE.test(assetId)) throw new StudioOpError(idx, op, 'invalid_arguments', `id de asset invalido: ${assetId}`);
+      const file = reqStr(args, 'file', idx, op);
+      if (!isAssetFile(file) || !file.startsWith(`${assetId}.`)) {
+        throw new StudioOpError(idx, op, 'invalid_arguments', `file debe ser "${assetId}.<wav|flac|mp3>"`);
+      }
+      const existing = doc.assets.find((a) => a.id === assetId);
+      if (existing) {
+        if (existing.file === file) return { index: idx, op, summary: `Asset existente ${file}`, created_id: assetId };
+        throw new StudioOpError(idx, op, 'conflict', `Ya existe otro asset con id "${assetId}"`);
+      }
+      if (doc.assets.length >= MAX_ASSETS) throw new StudioOpError(idx, op, 'limit_reached', `Maximo ${MAX_ASSETS} assets`);
+      const kind = optStr(args, 'kind', idx, op) ?? 'import';
+      if (!(ASSET_KINDS as readonly string[]).includes(kind)) {
+        throw new StudioOpError(idx, op, 'invalid_arguments', `kind invalido: ${kind}`);
+      }
+      const label = (optStr(args, 'label', idx, op) ?? file).slice(0, 120);
+      const channels = Math.round(clamp(optNum(args, 'channels', idx, op) ?? 2, 1, 2));
+      const sampleRate = Math.round(clamp(optNum(args, 'sample_rate', idx, op) ?? doc.sample_rate, 8000, 192000));
+      const durationS = clamp(finiteNum(args.duration_s, 'duration_s', idx, op), 0.05, MAX_SESSION_SECONDS);
+      const size = Math.max(1, Math.round(finiteNum(args.size, 'size', idx, op)));
+      let source: SessionAssetSource | null = null;
+      if (isObj(args.source)) {
+        const prov = reqStr(args.source, 'provider', idx, op);
+        if (!(PROVIDERS as readonly string[]).includes(prov)) {
+          throw new StudioOpError(idx, op, 'invalid_arguments', `source.provider invalido: ${prov}`);
+        }
+        const jobId = reqStr(args.source, 'job_id', idx, op);
+        if (!ID_RE.test(jobId)) throw new StudioOpError(idx, op, 'invalid_arguments', 'source.job_id invalido');
+        const prompt = optStr(args.source, 'prompt', idx, op);
+        source = prompt ? { provider: prov, job_id: jobId, prompt: prompt.slice(0, MAX_PROMPT) } : { provider: prov, job_id: jobId };
+      } else if (kind === 'generated') {
+        throw new StudioOpError(idx, op, 'invalid_arguments', 'Un asset generated requiere source { provider, job_id }');
+      }
+      const asset: SessionAsset = {
+        id: assetId, file, kind, label, channels, sample_rate: sampleRate, duration_s: durationS, size, source,
+      };
+      doc.assets.push(asset);
+      return { index: idx, op, summary: `Registrado audio "${label}" (${durationS}s)`, created_id: assetId };
+    }
+
+    case 'add_audio_clip': {
+      const trackId = reqStr(args, 'track_id', idx, op);
+      const track = findTrack(doc, trackId, idx, op);
+      if (isInstrumentTrack(track)) {
+        throw new StudioOpError(idx, op, 'wrong_track_kind', `La pista "${trackId}" es de instrumento; usa una pista de audio`);
+      }
+      const assetId = reqStr(args, 'asset_id', idx, op);
+      const asset = doc.assets.find((a) => a.id === assetId);
+      if (!asset) throw new StudioOpError(idx, op, 'not_found', `No existe el asset "${assetId}" en la sesion`);
+      const clips = (track.clips ??= []);
+      if (clips.length >= MAX_CLIPS_PER_TRACK) {
+        throw new StudioOpError(idx, op, 'limit_reached', `Maximo ${MAX_CLIPS_PER_TRACK} clips por pista`);
+      }
+      const startBeat = optNum(args, 'start_beat', idx, op);
+      const rawStartS = optNum(args, 'start_s', idx, op) ?? (startBeat !== undefined ? beatsToSeconds(startBeat, doc.bpm) : 0);
+      const offsetS = clamp(optNum(args, 'offset_s', idx, op) ?? 0, 0, Math.max(0, asset.duration_s - 0.02));
+      const maxLen = Math.max(0.02, Math.min(asset.duration_s - offsetS, MAX_SESSION_SECONDS - Math.max(0, rawStartS)));
+      const lengthS = clamp(optNum(args, 'length_s', idx, op) ?? maxLen, 0.02, maxLen);
+      const startS = clamp(rawStartS, 0, Math.max(0, MAX_SESSION_SECONDS - lengthS));
+      const gainDb = clamp(optNum(args, 'gain_db', idx, op) ?? 0, -60, 24);
+      const fadeInS = clamp(optNum(args, 'fade_in_s', idx, op) ?? 0, 0, lengthS);
+      const fadeOutS = clamp(optNum(args, 'fade_out_s', idx, op) ?? 0, 0, Math.max(0, lengthS - fadeInS));
+      const takeGroupRaw = optStr(args, 'take_group', idx, op);
+      const takeGroup = takeGroupRaw ? takeGroupRaw : null;
+      if (takeGroup !== null && !ID_RE.test(takeGroup)) {
+        throw new StudioOpError(idx, op, 'invalid_arguments', 'take_group invalido');
+      }
+      const active = optBool(args, 'active', idx, op) ?? true;
+      if (takeGroup !== null && active) {
+        for (const c of clips) {
+          if (c.take_group === takeGroup) c.active = false;
+        }
+      }
+      const id = deps.newId('clp');
+      clips.push({
+        id,
+        asset_id: assetId,
+        start_s: startS,
+        offset_s: offsetS,
+        length_s: lengthS,
+        gain_db: gainDb,
+        fade_in_s: fadeInS,
+        fade_out_s: fadeOutS,
+        take_group: takeGroup,
+        active,
+      });
+      return { index: idx, op, summary: `Clip audio "${asset.label}" en "${track.name}" (${startS.toFixed(2)}s)`, created_id: id };
+    }
+
+    case 'set_clip_take': {
+      const activeClipId = reqStr(args, 'active_clip_id', idx, op);
+      const loc = findClipLocation(doc, activeClipId, idx, op);
+      if (loc.kind !== 'audio') throw new StudioOpError(idx, op, 'wrong_clip_kind', 'set_clip_take solo aplica a clips de audio');
+      const clips = loc.track.clips ?? [];
+      const extraIds = Array.isArray(args.clip_ids)
+        ? args.clip_ids.filter((x): x is string => typeof x === 'string')
+        : [];
+      const group = optStr(args, 'take_group', idx, op) ?? loc.clip.take_group ?? deps.newId('tk');
+      if (!ID_RE.test(group)) throw new StudioOpError(idx, op, 'invalid_arguments', 'take_group invalido');
+      const targetIds = new Set([activeClipId, ...extraIds]);
+      for (const c of clips) {
+        if (targetIds.has(c.id)) c.take_group = group;
+      }
+      let count = 0;
+      for (const c of clips) {
+        if (c.take_group === group) {
+          c.active = c.id === activeClipId;
+          count++;
+        }
+      }
+      return { index: idx, op, summary: `Toma activa ${activeClipId} en grupo ${group} (${count} tomas)` };
+    }
+
     case 'add_audio_track': {
       if (doc.tracks.length >= MAX_TRACKS) throw new StudioOpError(idx, op, 'limit_reached', `Maximo ${MAX_TRACKS} pistas`);
       const name = reqStr(args, 'name', idx, op).slice(0, MAX_TRACK_NAME);
       const role = optStr(args, 'role', idx, op) ?? 'other';
       if (!ROLES.includes(role)) throw new StudioOpError(idx, op, 'invalid_arguments', `role invalido: ${role}`);
-      const id = deps.newId('trk');
+      const customId = optStr(args, 'id', idx, op);
+      if (customId !== undefined) {
+        if (!ID_RE.test(customId) || customId === MASTER_ID) {
+          throw new StudioOpError(idx, op, 'invalid_arguments', `id de pista invalido: ${customId}`);
+        }
+        if (doc.tracks.some((t) => t.id === customId)) {
+          throw new StudioOpError(idx, op, 'conflict', `Ya existe una pista con id "${customId}"`);
+        }
+      }
+      const id = customId ?? deps.newId('trk');
       const track: SessionTrack = doc.version === 2
         ? { id, kind: 'audio', name, role, volume_db: 0, pan: 0, mute: false, solo: false, reverb_send_db: -60, fx: [], clips: [] }
         : { id, name, role, volume_db: 0, pan: 0, mute: false, solo: false, reverb_send_db: -60, fx: [], clips: [] };
@@ -352,7 +487,16 @@ function applyOne(doc: SessionDocument, call: StudioOpCall, idx: number, deps: S
       } else {
         instrument = { type: 'sampler', params: defaultInstrumentParams('sampler'), zones: [] };
       }
-      const id = deps.newId('trk');
+      const customId = optStr(args, 'id', idx, op);
+      if (customId !== undefined) {
+        if (!ID_RE.test(customId) || customId === MASTER_ID) {
+          throw new StudioOpError(idx, op, 'invalid_arguments', `id de pista invalido: ${customId}`);
+        }
+        if (doc.tracks.some((t) => t.id === customId)) {
+          throw new StudioOpError(idx, op, 'conflict', `Ya existe una pista con id "${customId}"`);
+        }
+      }
+      const id = customId ?? deps.newId('trk');
       doc.tracks.push({
         id,
         kind: 'instrument',

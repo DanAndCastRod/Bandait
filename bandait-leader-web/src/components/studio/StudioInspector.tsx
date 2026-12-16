@@ -538,11 +538,17 @@ const ClipSection: React.FC<{ controller: StudioController; session: StudioSessi
         <button type="button" className="stu-btn" data-size="small" disabled={recording} onClick={() => controller.normalizeSelectedClips('lufs', -14)} title="Normalizar sonoridad a -14 LUFS respetando techo -1 dBTP">
           NORM -14 LUFS
         </button>
+        <button type="button" className="stu-btn" data-size="small" disabled={recording} onClick={() => controller.alignSelectedClipToGrid()} title="Recortar pre-roll hasta el primer ataque y encajar el clip en el pulso musical más cercano">
+          A REJILLA
+        </button>
         <button type="button" className="stu-btn" data-size="small" disabled={recording} onClick={() => controller.alignSelectedClipPhase()} title="Alinear fase y retardo inter-pista mediante correlación cruzada GCC-PHAT">
           ALINEAR FASE
         </button>
         <button type="button" className="stu-btn" data-size="small" disabled={recording} onClick={() => controller.stripSilenceSelectedClip()} title="Recortar silencios con histéresis de Schmitt y micro-fades">
           STRIP SILENCE
+        </button>
+        <button type="button" className="stu-btn" data-size="small" disabled={recording} onClick={() => controller.triggerDrumsFromSelectedClip()} title="Extraer bombo (36), caja (38) y hi-hat (42) hacia una pista MIDI de batería">
+          BATERÍA -&gt; MIDI
         </button>
         <button type="button" className="stu-btn" data-size="small" disabled={recording} onClick={() => void controller.reverseSelectedClip()} title="Invertir audio en reversa (crea asset de 24 bits)">
           REVERSA
@@ -550,9 +556,39 @@ const ClipSection: React.FC<{ controller: StudioController; session: StudioSessi
       </div>
 
       <div className="stu-param">
-        <span className="stu-label">Toma</span>
+        <div className="stu-param-head">
+          <span className="stu-label">Toma / Comping</span>
+          {takes.length >= 2 && (
+            <button
+              type="button"
+              className="stu-btn"
+              data-size="small"
+              disabled={recording}
+              onClick={() => controller.cycleSelectedClipTake()}
+              title="Alternar a la siguiente toma del grupo para audición A/B/C inmediata"
+              data-testid="studio-inspector-cycle-take"
+            >
+              SIGUIENTE TOMA
+            </button>
+          )}
+        </div>
         {takes.length < 2 ? (
-          <p className="stu-help">{clip.active ? 'Este clip no tiene tomas alternativas.' : 'Este clip está apagado.'}</p>
+          <>
+            <p className="stu-help">{clip.active ? 'Este clip no tiene tomas alternativas.' : 'Este clip está apagado.'}</p>
+            {track.clips.filter((c) => c.startS < clip.startS + clip.lengthS && clip.startS < c.startS + c.lengthS).length >= 2 && (
+              <button
+                type="button"
+                className="stu-btn"
+                data-size="small"
+                disabled={recording}
+                onClick={() => controller.groupSelectedClipOverlapsAsTakes()}
+                title="Convertir los clips solapados en esta región de la pista en un grupo de tomas alternativas (Comping)"
+                data-testid="studio-inspector-group-takes"
+              >
+                AGRUPAR TOMAS SOLAPADAS
+              </button>
+            )}
+          </>
         ) : (
           <ul className="stu-takes" data-testid="studio-inspector-takes">
             {takes.map((take, index) => (

@@ -27,20 +27,51 @@ export const StudioSongBridgeDialog: React.FC<Props> = ({ controller, session, s
   const { sharing, saveSong, commitSongVersion, addSongToPlaylistById, setActiveSongId } = useHub()
   const [promoteArtist, setPromoteArtist] = useState('')
   const [promotePlaylistId, setPromotePlaylistId] = useState('')
+  const [syncPlaylistId, setSyncPlaylistId] = useState('')
+  const [autoPopulateCues, setAutoPopulateCues] = useState(false)
   const [lyricsAck, setLyricsAck] = useState(false)
   const canEdit = sharing.activeCanEdit
 
-  const preview = useMemo(() => (song ? studioToSongPatch(song, session) : null), [song, session])
+  const preview = useMemo(
+    () => (song ? studioToSongPatch(song, session, undefined, undefined, { autoPopulateCues }) : null),
+    [song, session, autoPopulateCues],
+  )
   const needsLyricsAck = !!preview && preview.lyricsRemoved.length > 0
+  const playlistsWithoutSong = useMemo(
+    () => (song ? playlists.filter((pl) => !pl.songs.some((item) => item.songId === song.id)) : []),
+    [playlists, song],
+  )
+  const playlistsWithSong = useMemo(
+    () => (song ? playlists.filter((pl) => pl.songs.some((item) => item.songId === song.id)) : []),
+    [playlists, song],
+  )
 
   const applyStudioToSong = () => {
-    if (!song || !preview || !canEdit || !preview.changed) return
-    if (needsLyricsAck && !lyricsAck) return
-    // Version de la ficha tal como esta, para poder volver a ella desde VERSIONES de la cancion.
-    commitSongVersion(song.id, 'Antes de sincronizar desde el Estudio')
-    saveSong(preview.updatedSong)
+    if (!song || !preview || !canEdit || (!preview.changed && !syncPlaylistId)) return
+    if (preview.changed && needsLyricsAck && !lyricsAck) return
+    if (preview.changed) {
+      // Version de la ficha tal como esta, para poder volver a ella desde VERSIONES de la cancion.
+      commitSongVersion(song.id, 'Antes de sincronizar desde el Estudio')
+      saveSong(preview.updatedSong)
+    }
+    const targetPlaylist = syncPlaylistId ? playlistsWithoutSong.find((p) => p.id === syncPlaylistId) : undefined
+    if (targetPlaylist) {
+      addSongToPlaylistById(targetPlaylist.id, playlistItemFromSong(preview.updatedSong))
+    }
     onClose()
-    controller.notify('info', `Ficha de «${preview.updatedSong.title}» actualizada con el arreglo del Estudio (versión anterior guardada).`)
+    if (preview.changed && targetPlaylist) {
+      controller.notify(
+        'info',
+        `Ficha de «${preview.updatedSong.title}» actualizada y publicada en el setlist «${targetPlaylist.name}» (${preview.updatedSong.bpm} BPM, ${preview.updatedSong.key}).`,
+      )
+    } else if (targetPlaylist) {
+      controller.notify(
+        'info',
+        `«${preview.updatedSong.title}» agregada al setlist «${targetPlaylist.name}» (${preview.updatedSong.bpm} BPM, ${preview.updatedSong.key}).`,
+      )
+    } else {
+      controller.notify('info', `Ficha de «${preview.updatedSong.title}» actualizada con el arreglo del Estudio (versión anterior guardada).`)
+    }
   }
 
   const importFromSong = () => {
@@ -52,11 +83,13 @@ export const StudioSongBridgeDialog: React.FC<Props> = ({ controller, session, s
   const promoteFreeDemo = (e: React.FormEvent) => {
     e.preventDefault()
     if (!canEdit) return
-    const created = sessionToNewSong(session, { artist: promoteArtist.trim() })
+    const created = sessionToNewSong(session, { artist: promoteArtist.trim(), autoPopulateCues })
     saveSong(created)
     const target = promotePlaylistId ? playlists.find((p) => p.id === promotePlaylistId) : undefined
     // Al setlist elegido por id: el setlist activo no cambia.
-    if (target) addSongToPlaylistById(target.id, playlistItemFromSong(created))
+    if (target) {
+      addSongToPlaylistById(target.id, playlistItemFromSong(created))
+    }
     controller.linkSongId(created.id)
     setActiveSongId(created.id)
     onClose()
@@ -64,13 +97,13 @@ export const StudioSongBridgeDialog: React.FC<Props> = ({ controller, session, s
       'info',
       target
         ? `Maqueta promovida a canción oficial: «${created.title}», agregada a «${target.name}».`
-        : `Maqueta promovida a canción oficial: «${created.title}».`
+        : `Maqueta promovida a canción oficial: «${created.title}».`,
     )
   }
 
   return (
     <HubModal
-      title={song ? 'PUENTE ESTUDIO <-> CANCIÓN' : 'PROMOVER MAQUETA A CANCIÓN'}
+      title={song ? 'PUENTE ESTUDIO <-> CANCIÓN / SHOW' : 'PROMOVER MAQUETA A CANCIÓN'}
       onClose={onClose}
       maxWidth="540px"
       testId="studio-song-bridge-modal"
@@ -79,11 +112,43 @@ export const StudioSongBridgeDialog: React.FC<Props> = ({ controller, session, s
         {song && preview ? (
           <>
             <div className="stu-section">
-              <span className="stu-label">Sincronizar hacia Librería ({song.title})</span>
+              <span className="stu-label">Sincronizar hacia Librería y Show ({song.title})</span>
               <p className="stu-help">
                 Envía tempo, compás, tonalidad, duración, marcadores de sección y acordes del Estudio a la ficha oficial de la canción. Las secciones que
                 siguen teniendo marcador conservan su letra; antes de sobrescribir se guarda una versión de la ficha.
               </p>
+              <label className="stu-check">
+                <input
+                  type="checkbox"
+                  checked={autoPopulateCues}
+                  onChange={(e) => setAutoPopulateCues(e.target.checked)}
+                  data-testid="studio-bridge-auto-cues"
+                />
+                <span>Generar avisos de voz por sección para monitoreo in-ear (conserva los avisos ya escritos).</span>
+              </label>
+              {playlistsWithoutSong.length > 0 && (
+                <label className="stu-form-row">
+                  <span className="stu-label">Publicar también en Setlist de Show (opcional)</span>
+                  <select
+                    className="stu-field"
+                    value={syncPlaylistId}
+                    onChange={(e) => setSyncPlaylistId(e.target.value)}
+                    data-testid="studio-bridge-sync-playlist"
+                  >
+                    <option value="">Solo actualizar ficha en Librería</option>
+                    {playlistsWithoutSong.map((pl) => (
+                      <option key={pl.id} value={pl.id}>
+                        {pl.name} ({session.bpm} BPM · {session.key || song.key})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {playlistsWithSong.length > 0 && (
+                <p className="stu-help">
+                  Ya incluida en setlist: <strong>{playlistsWithSong.map((p) => p.name).join(', ')}</strong> (se sincroniza tono y título al guardar).
+                </p>
+              )}
               <div className="stu-result" data-testid="studio-bridge-diff">
                 <strong>VISTA PREVIA DE CAMBIOS</strong>
                 {preview.summary.length > 0 ? (
@@ -124,12 +189,12 @@ export const StudioSongBridgeDialog: React.FC<Props> = ({ controller, session, s
                   type="button"
                   className="stu-btn"
                   data-tone="primary"
-                  disabled={!canEdit || !preview.changed || (needsLyricsAck && !lyricsAck)}
+                  disabled={!canEdit || (!preview.changed && !syncPlaylistId) || (preview.changed && needsLyricsAck && !lyricsAck)}
                   onClick={applyStudioToSong}
                   data-testid="studio-bridge-push-song"
                 >
                   <Check size={13} />
-                  ACTUALIZAR FICHA DE CANCIÓN
+                  {syncPlaylistId ? 'ACTUALIZAR Y PUBLICAR EN SETLIST' : 'ACTUALIZAR FICHA DE CANCIÓN'}
                 </button>
               </div>
               {!canEdit && <p className="stu-help">Solo Owner o Director Musical pueden sobrescribir la ficha oficial del repertorio.</p>}
@@ -158,6 +223,15 @@ export const StudioSongBridgeDialog: React.FC<Props> = ({ controller, session, s
             <label className="stu-form-row">
               <span className="stu-label">Artista / Autor (opcional)</span>
               <input className="stu-field" value={promoteArtist} onChange={(e) => setPromoteArtist(e.target.value)} placeholder="Nombre de la banda o compositor" />
+            </label>
+            <label className="stu-check">
+              <input
+                type="checkbox"
+                checked={autoPopulateCues}
+                onChange={(e) => setAutoPopulateCues(e.target.checked)}
+                data-testid="studio-bridge-promote-cues"
+              />
+              <span>Generar avisos de voz por sección para monitoreo in-ear desde los marcadores del Estudio.</span>
             </label>
             {playlists.length > 0 && (
               <label className="stu-form-row">

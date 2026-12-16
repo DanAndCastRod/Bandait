@@ -15,16 +15,51 @@
 // sus operaciones de R2 (OpBudget) y, si no alcanza, corta y lo dice con `truncated` y un aviso.
 
 import { ApiError, VERSION } from './index.ts';
-import { readLimited } from './studio.ts';
+import { ASSET_CONTENT_TYPES, putAssetObject, readLimited, type StudioContext } from './studio.ts';
+import {
+  AudioDspError,
+  MAX_DSP_WINDOW_SECONDS,
+  deoverlapMidiNotes,
+  detectMaskingAlerts,
+  measureMonoSamplesTelemetry,
+  probeAudioInR2,
+  readWavMonoWindowFromR2,
+  sliceWavInR2ToListen16kMono,
+  transcribeMelodicMonoYin,
+  triggerDrumsFromMono,
+  type AcousticAssetTelemetry,
+} from './studioAudioDsp.ts';
 import { cleanupScope } from './studioCleanup.ts';
-import { DEFAULT_RATES, globalBudget, monthlyBudget } from './studioJobs.ts';
+import { signedUploadUrl } from './studioInput.ts';
+import {
+  DEFAULT_RATES,
+  globalBudget,
+  jobStatus,
+  monthlyBudget,
+  runInMemoryBrief,
+  startJob,
+  type JobAsset,
+} from './studioJobs.ts';
+import type { BriefRequest } from './studioBrief.ts';
 import { MAX_BATCH_OPS, SUPPORTED_STUDIO_OPS, StudioOpError, applyStudioOps, type StudioOpCall } from './studioOps.ts';
 import { broadcastStudioEvents, type StudioRealtimeEvent } from './studioRealtime.ts';
-import { ID_RE, SESSION_MAX_BYTES, type SessionDocument } from './studioSession.ts';
+import {
+  ASSET_EXTENSIONS,
+  ASSET_MAX_BYTES,
+  DRUMS_PRESETS,
+  ID_RE,
+  ROLES,
+  SESSION_MAX_BYTES,
+  SYNTH_PRESETS,
+  assetExtension,
+  type AssetExtension,
+  type SessionDocument,
+} from './studioSession.ts';
 import { PROTECTED_BRANCH, commitVcsSnapshot, isBranchName, readVcsIndex } from './studioVcs.ts';
 import { EVENTS_PREFIX, EVENT_RETENTION_DAYS, OpBudget, cleanText, eventDays, recordEvent, sanitizeDetail } from './events.ts';
+import { ACCOMPANY_MODELS, accompanyModel } from './providers/accompany.ts';
 import { DEFAULT_URIT_AI_CONSUMER, uritAiConsumer, uritAiUrl } from './providers/urit.ts';
-import { lyriaModel } from './providers/lyria.ts';
+import { detectAudioExt, lyriaModel } from './providers/lyria.ts';
 import { demucsModel } from './providers/demucs.ts';
 import type { Env, FetchLike, R2Object, StudioDeps } from './types.ts';
 
@@ -37,8 +72,8 @@ const ACTOR_RE = /^[A-Za-z0-9_-]{1,24}$/;
 const DATE = '^\\d{4}-\\d{2}-\\d{2}$';
 const MONTH = '^\\d{4}-\\d{2}$';
 /** `cleanup` / `r2`: limpieza de audios huerfanos (src/studioCleanup.ts). */
-const KINDS = ['master', 'separate', 'generate', 'assist', 'compose', 'analyze', 'chat', 'brief', 'cleanup', 'mcp_edit'];
-const PROVIDERS = ['musicai', 'lyria', 'suno', 'urit', 'gemini', 'anthropic', 'r2', 'mcp'];
+const KINDS = ['master', 'separate', 'generate', 'assist', 'compose', 'analyze', 'chat', 'brief', 'accompany', 'cleanup', 'mcp_edit'];
+const PROVIDERS = ['musicai', 'lyria', 'suno', 'demucs', 'urit', 'gemini', 'anthropic', 'r2', 'mcp'];
 const STATUSES = ['SUCCEEDED', 'FAILED', 'REJECTED', 'TRANSIENT'];
 const TRUNCATED_NOTICE = 'Respuesta incompleta: se alcanzo el tope de operaciones de R2 de una invocacion (plan gratuito). Acota el pedido (banda, fechas, limite) y vuelve a preguntar.';
 
@@ -51,9 +86,11 @@ const INSTRUCTIONS_READ = [
 
 const INSTRUCTIONS_WRITE = [
   INSTRUCTIONS_READ,
-  'Con token de escritura (MCP_WRITE_TOKENS) puedes leer sesiones DAW completas con bandait_sesion_leer,',
-  'consultar historial/ramas con bandait_sesion_vcs y aplicar lotes atomicos con bandait_sesion_aplicar',
-  '(en modo live exige etag actual y guarda respaldo automatico en VCS; en modo branch trabaja en una rama aislada).',
+  'Con token de escritura (MCP_WRITE_TOKENS / MCP_SPENDER_TOKENS) puedes leer sesiones DAW completas con bandait_sesion_leer,',
+  'consultar historial/ramas con bandait_sesion_vcs, aplicar lotes atomicos con bandait_sesion_aplicar,',
+  'importar audios binarios a R2 con bandait_asset_importar, medir telemetria acustica real con bandait_sesion_metricas,',
+  'transcribir bateria o lineas melodicas a MIDI con bandait_audio_a_midi, y lanzar/sondear trabajos de IA o pistas inspiradas',
+  'en el audio existente con bandait_trabajo_lanzar, bandait_trabajo_estado y bandait_inspirar_pista (siempre cotizan gratis con confirm=false y requieren confirm=true para gastar).',
 ].join(' ');
 
 export type TokenMode = 'read' | 'write';
@@ -62,20 +99,30 @@ export interface McpPrincipal {
   mode: TokenMode;
   /** null = todas las bandas; si no, prefijo exacto "bands/<uuid>" o "users/<uuid>". */
   scope: string | null;
+  /** Autorizado a ejecutar trabajos de IA con costo (confirm=true). */
+  canSpend: boolean;
 }
 
 type Args = Record<string, unknown>;
 type Prop = {
-  type: 'string' | 'integer' | 'array';
+  type: 'string' | 'integer' | 'number' | 'boolean' | 'array';
   description: string;
   enum?: string[];
   pattern?: string;
   minimum?: number;
   maximum?: number;
+  maxLength?: number;
   items?: Record<string, unknown>;
 };
 
-interface ToolContext { env: Env; deps: StudioDeps; budget: OpBudget; fetchFn: FetchLike; principal: McpPrincipal }
+interface ToolContext {
+  env: Env;
+  deps: StudioDeps;
+  budget: OpBudget;
+  fetchFn: FetchLike;
+  principal: McpPrincipal;
+  origin: string;
+}
 
 interface Tool {
   name: string;
@@ -101,6 +148,10 @@ class ToolError extends Error {
 
 function str(args: Args, key: string): string | undefined {
   return typeof args[key] === 'string' ? args[key] as string : undefined;
+}
+
+function bool(args: Args, key: string, fallback = false): boolean {
+  return typeof args[key] === 'boolean' ? (args[key] as boolean) : fallback;
 }
 
 /**
@@ -301,6 +352,9 @@ const CODES: Record<string, CodeInfo> = {
   no_file: { http: 404, donde: 'stems', cuando: 'el archivo no existe', secciones: ['README del Worker: API v1'] },
   no_analysis: { http: 404, donde: 'analisis de canciones', cuando: 'la cancion no tiene analisis', secciones: ['README del Worker: Analisis con IA'] },
   stems_copy_failed: { http: 502, donde: 'analisis con separacion', cuando: 'fallo la copia de un stem de Music AI a R2', secciones: ['README del Worker: Analisis con IA'] },
+  // MCP Etapa 3
+  forbidden_spender: { http: 403, donde: 'MCP Etapa 3 (confirm=true)', cuando: 'el token MCP tiene alcance restringido o nospend: y no esta autorizado a gastar cuota de IA', secciones: ['PLAN_MCP_BANDAIT_URIT.md'] },
+  wav_required: { http: 415, donde: 'MCP Etapa 3 DSP (metricas, audio_a_midi, brief_lyria)', cuando: 'la lectura DSP por rangos en el Worker requiere un archivo WAV PCM o Float32', secciones: ['PLAN_MCP_BANDAIT_URIT.md'] },
 };
 
 // --------------------------------------------------------------------------- herramientas
@@ -333,6 +387,10 @@ const TOOLS: Tool[] = [
             configurado: has(env.URIT_AI_TOKEN) && has(env.STUDIO_INPUT_URL_KEY), clave_de_firma: has(env.STUDIO_INPUT_URL_KEY),
             modelo: demucsModel(env), via: 'urit',
           },
+          accompany: {
+            configurado: has(env.URIT_AI_TOKEN) && has(env.STUDIO_INPUT_URL_KEY),
+            modelo: accompanyModel(env), via: 'urit',
+          },
           gemini_directo: has(env.GEMINI_API_KEY),
           assist_api_key: has(env.ASSIST_API_KEY),
           suno: { clave: has(env.SUNO_API_KEY), nota: 'generate con suno responde 501 aunque exista la clave' },
@@ -345,6 +403,7 @@ const TOOLS: Tool[] = [
           master_por_min: effectiveRate(env.STUDIO_RATE_MASTER_USD_PER_MIN, DEFAULT_RATES.masterPerMin),
           separate_por_min: effectiveRate(env.STUDIO_RATE_SEPARATE_USD_PER_MIN, DEFAULT_RATES.separatePerMin),
           demucs_por_min: effectiveRate(env.STUDIO_RATE_DEMUCS_USD_PER_MIN, DEFAULT_RATES.demucsPerMin),
+          accompany_por_min: effectiveRate(env.STUDIO_RATE_ACCOMPANY_USD_PER_MIN, DEFAULT_RATES.accompanyPerMin),
           lyria_clip: effectiveRate(env.STUDIO_RATE_LYRIA_CLIP_USD, DEFAULT_RATES.lyriaClip),
           lyria_cancion: effectiveRate(env.STUDIO_RATE_LYRIA_SONG_USD, DEFAULT_RATES.lyriaSong),
           assist: effectiveRate(env.STUDIO_RATE_ASSIST_USD, DEFAULT_RATES.assist),
@@ -867,211 +926,1065 @@ const TOOLS: Tool[] = [
       const scope = scopeOf(str(args, 'band'));
       assertScopeAccess(ctx, scope);
       const ses = sessionId(str(args, 'session'));
-      const target = (str(args, 'target') ?? 'live') as 'live' | 'branch';
-      const actorRaw = str(args, 'actor')?.trim() || 'mcp';
-      if (!ACTOR_RE.test(actorRaw)) {
-        throw new ToolError('invalid_arguments', 'actor debe tener 1 a 24 caracteres alfanumericos, _ o -');
-      }
-      const actorId = `mcp:${actorRaw}`;
-      const authorName = `Agente (${actorRaw})`;
       const opsRaw = args.ops;
       if (!Array.isArray(opsRaw) || opsRaw.length === 0 || opsRaw.length > MAX_BATCH_OPS) {
         throw new ToolError('invalid_arguments', `ops debe ser un arreglo con 1 a ${MAX_BATCH_OPS} operaciones`);
       }
+      return persistSessionOps(ctx, {
+        scope,
+        session: ses,
+        ops: opsRaw as StudioOpCall[],
+        target: (str(args, 'target') ?? 'live') as 'live' | 'branch',
+        etag: str(args, 'etag'),
+        allowAutoEtag: false,
+        branch: str(args, 'branch'),
+        message: str(args, 'message'),
+        actor: str(args, 'actor'),
+      });
+    },
+  },
+  {
+    name: 'bandait_asset_importar',
+    title: 'Importar o montar audio binario en el Estudio DAW',
+    description: 'Importa un audio WAV, FLAC o MP3 a R2 (assets/) de una sesion DAW y opcionalmente lo registra y monta en una pista. En modo 1 (sin source_url ni finalize) devuelve una URL firmada temporal PUT (/v1/studio-upload/...) para subir hasta 200 MB sin base64. En modo 2 (finalize=true tras el PUT, o con source_url HTTPS directo) inspecciona cabeceras reales (canales, sample_rate, duracion, bytes) y con auto_mount=true lo monta atomicamente en la sesion o rama VCS.',
+    access: 'write',
+    readOnly: false,
+    idempotent: false,
+    properties: {
+      band: { type: 'string', description: 'uuid de la banda, "bands/<uuid>" o "users/<uuid>".' },
+      session: { type: 'string', description: 'id de la sesion.' },
+      ext: { type: 'string', description: 'Extension del archivo de audio.', enum: [...ASSET_EXTENSIONS] },
+      asset_id: { type: 'string', description: 'Opcional: id del asset (ast_...). Obligatorio al llamar con finalize=true.' },
+      label: { type: 'string', description: 'Nombre visible del audio en la sesion (hasta 120 caracteres).' },
+      kind: { type: 'string', description: 'Clasificacion del audio.', enum: ['import', 'recording', 'stem', 'bounce'] },
+      source_url: { type: 'string', description: 'Opcional: URL HTTPS publica o pre-firmada para que el Worker descargue el audio directo a R2.', maxLength: 1000 },
+      finalize: { type: 'boolean', description: 'true despues de haber subido el binario por PUT a upload_url para extraer metadatos y montar.' },
+      auto_mount: { type: 'boolean', description: 'true para registrar add_asset (y montar clip en pista si mount_clip no es false).' },
+      mount_clip: { type: 'boolean', description: 'Con auto_mount=true, si montar tambien un clip de audio en la linea de tiempo (por omision true).' },
+      track_id: { type: 'string', description: 'Opcional: id de pista de audio existente donde montar el clip.' },
+      track_name: { type: 'string', description: 'Opcional: nombre de pista de audio a crear o reutilizar si no se indica track_id.' },
+      role: { type: 'string', description: 'Rol de la pista si se crea una nueva.', enum: [...ROLES] },
+      start_beat: { type: 'number', description: 'Pulso (beat) inicial del clip (por omision 0).', minimum: 0, maximum: 99999 },
+      take_group: { type: 'string', description: 'Opcional: grupo de comping (tk_...) para agrupar tomas alternativas.' },
+      target: { type: 'string', description: '"live" o "branch".', enum: ['live', 'branch'] },
+      etag: { type: 'string', description: 'Opcional: ETag esperado en target="live".' },
+      branch: { type: 'string', description: 'Rama VCS cuando target="branch".' },
+      actor: { type: 'string', description: 'Etiqueta del agente.' },
+    },
+    required: ['band', 'session', 'ext'],
+    run: async (ctx, args) => {
+      const scope = scopeOf(str(args, 'band'));
+      assertScopeAccess(ctx, scope);
+      const ses = sessionId(str(args, 'session'));
+      const ext = str(args, 'ext') as AssetExtension;
+      const customAssetId = str(args, 'asset_id')?.trim();
+      if (customAssetId !== undefined && !ID_RE.test(customAssetId)) {
+        throw new ToolError('invalid_arguments', 'asset_id no tiene la forma esperada');
+      }
+      const sourceUrl = str(args, 'source_url')?.trim();
+      const finalize = bool(args, 'finalize', false);
+      if (finalize && !customAssetId) {
+        throw new ToolError('invalid_arguments', 'Con finalize=true debes pasar el asset_id devuelto en el paso anterior');
+      }
+      const assetId = customAssetId || ctx.deps.newId('ast');
+      const file = `${assetId}.${ext}`;
+      const studioPrefix = `${scope}/studio/`;
+      const sessionPrefix = `${studioPrefix}${ses}/`;
 
-      const sessionPrefix = `${scope}/studio/${ses}/`;
-      const sessionKey = `${sessionPrefix}session.json`;
-
-      if (target === 'branch') {
-        const branch = str(args, 'branch')?.trim() ?? '';
-        if (!isBranchName(branch) || branch === PROTECTED_BRANCH) {
-          throw new ToolError('invalid_arguments', 'En target="branch" debes indicar branch valido distinto de "main"');
-        }
-        const { index: vcsIndex } = await readVcsIndex(ctx.env, sessionPrefix);
-        let baseDoc: SessionDocument;
-        const branchHead = vcsIndex.branches[branch];
-        if (branchHead) {
-          const headObj = await op(ctx, () => ctx.env.STEMS.get(`${sessionPrefix}commits/${branchHead}.json`));
-          if (!headObj) throw new ToolError('no_commit', `No se encontro la cabeza ${branchHead} de la rama ${branch}`);
-          baseDoc = JSON.parse(await headObj.text()) as SessionDocument;
-        } else {
-          const liveObj = await op(ctx, () => ctx.env.STEMS.get(sessionKey));
-          if (!liveObj) throw new ToolError('no_session', `No existe la sesion ${ses} en ${scope}`);
-          baseDoc = JSON.parse(await liveObj.text()) as SessionDocument;
-        }
-
-        let appliedResult;
+      if (!sourceUrl && !finalize) {
         try {
-          appliedResult = applyStudioOps(baseDoc, opsRaw as StudioOpCall[], ctx.deps);
+          const signed = await signedUploadUrl(ctx.env, ctx.origin, studioPrefix, ses, file, ctx.deps.now().getTime());
+          return {
+            mode: 'signed_put',
+            band: scope,
+            session: ses,
+            asset_id: assetId,
+            file,
+            content_type: ASSET_CONTENT_TYPES[ext],
+            upload_url: signed.url,
+            expires_at: signed.expiresAt,
+            siguiente_paso: 'Sube el binario con HTTP PUT (enviando Content-Length y Content-Type) a upload_url y luego llama bandait_asset_importar con finalize=true y el mismo asset_id.',
+          };
         } catch (err) {
-          if (err instanceof StudioOpError) {
-            throw new ToolError(err.code, `op[${err.opIndex}] (${err.op}): ${err.detail}`);
+          rethrowApiError(err);
+        }
+      }
+
+      if (sourceUrl) {
+        if (!sourceUrl.startsWith('https://')) {
+          throw new ToolError('invalid_arguments', 'source_url debe comenzar con https://');
+        }
+        await ingestRemoteAudioToR2(ctx, sourceUrl, sessionPrefix, file, ext);
+      }
+
+      let info;
+      try {
+        info = await probeAudioInR2(ctx.env.STEMS, `${sessionPrefix}assets/${file}`, ext);
+      } catch (err) {
+        rethrowApiError(err);
+      }
+
+      const kind = str(args, 'kind') ?? 'import';
+      const label = (str(args, 'label')?.trim() || file).slice(0, 120);
+      const assetMeta = {
+        id: assetId,
+        file,
+        kind,
+        label,
+        channels: info.channels,
+        sample_rate: info.sample_rate,
+        duration_s: info.duration_s,
+        size: info.size,
+      };
+
+      const autoMount = bool(args, 'auto_mount', false);
+      if (!autoMount) {
+        return { mode: 'ready', band: scope, session: ses, asset: assetMeta, mounted: null };
+      }
+
+      const mountClip = bool(args, 'mount_clip', true);
+      const requestedTrackId = str(args, 'track_id')?.trim();
+      const requestedTrackName = (str(args, 'track_name')?.trim() || label).slice(0, 48);
+      const role = str(args, 'role') ?? 'other';
+      const startBeat = typeof args.start_beat === 'number' ? args.start_beat : 0;
+      const takeGroup = str(args, 'take_group')?.trim();
+
+      const mounted = await persistSessionOps(ctx, {
+        scope,
+        session: ses,
+        target: (str(args, 'target') ?? 'live') as 'live' | 'branch',
+        etag: str(args, 'etag'),
+        allowAutoEtag: true,
+        branch: str(args, 'branch'),
+        actor: str(args, 'actor'),
+        message: `Importar audio ${label}`,
+        ops: (baseDoc) => {
+          const ops: StudioOpCall[] = [{ op: 'add_asset', args: assetMeta }];
+          if (mountClip) {
+            let targetTrackId = requestedTrackId;
+            if (targetTrackId) {
+              const exists = baseDoc.tracks.find((t) => t.id === targetTrackId);
+              if (!exists) throw new ToolError('not_found', `No existe la pista "${targetTrackId}"`);
+            } else {
+              const byName = str(args, 'track_name')
+                ? baseDoc.tracks.find((t) => t.kind !== 'instrument' && t.name.toLowerCase() === requestedTrackName.toLowerCase())
+                : baseDoc.tracks.find((t) => t.kind !== 'instrument' && (!t.clips || t.clips.length === 0));
+              if (byName) {
+                targetTrackId = byName.id;
+              } else {
+                targetTrackId = ctx.deps.newId('trk');
+                ops.push({ op: 'add_audio_track', args: { id: targetTrackId, name: requestedTrackName, role } });
+              }
+            }
+            ops.push({
+              op: 'add_audio_clip',
+              args: {
+                track_id: targetTrackId,
+                asset_id: assetId,
+                start_beat: startBeat,
+                ...(takeGroup ? { take_group: takeGroup } : {}),
+              },
+            });
           }
-          throw err;
-        }
+          return ops;
+        },
+      });
 
-        const nowIso = ctx.deps.now().toISOString();
-        appliedResult.document.updated_at = nowIso;
-        appliedResult.document.updated_by = actorId;
-        const commitMessage = (str(args, 'message')?.trim() || `${authorName}: ${appliedResult.applied.map((a) => a.summary).join('; ')}`).slice(0, 160);
+      return { mode: 'ready', band: scope, session: ses, asset: assetMeta, mounted };
+    },
+  },
+  {
+    name: 'bandait_trabajo_lanzar',
+    title: 'Cotizar o lanzar un trabajo de IA del Estudio DAW',
+    description: 'Cotiza (confirm=false, por omision, costo $0) o lanza (confirm=true, requiere token spender) un trabajo de IA en la sesion: separate (demucs 4/6 stems o musicai), generate (lyria), accompany (acompanamiento condicionado por audio en Replicate via URiT IA), master, analyze o compose. Si omites bpm, key, beats_per_bar o duration_s de un asset existente, los completa automaticamente desde la sesion y R2.',
+    access: 'write',
+    readOnly: false,
+    idempotent: false,
+    properties: {
+      band: { type: 'string', description: 'uuid de la banda, "bands/<uuid>" o "users/<uuid>".' },
+      session: { type: 'string', description: 'id de la sesion.' },
+      kind: { type: 'string', description: 'Tipo de trabajo de IA.', enum: ['separate', 'generate', 'accompany', 'master', 'analyze', 'compose'] },
+      confirm: { type: 'boolean', description: 'false (por omision) solo cotiza el costo estimado en USD; true reserva cuota y lanza el proveedor.' },
+      job_id: { type: 'string', description: 'Opcional: id idempotente (job_...) para evitar cobro doble en reintentos.' },
+      provider: { type: 'string', description: 'Proveedor para separate (demucs|musicai) o generate (lyria|suno).', enum: ['demucs', 'musicai', 'lyria', 'suno'] },
+      asset_id: { type: 'string', description: 'Id del audio fuente en assets/ (para separate, master, analyze, accompany).' },
+      duration_s: { type: 'number', description: 'Duracion en segundos (para generate, accompany, separate, master, analyze).', minimum: 0.5, maximum: 1200 },
+      offset_s: { type: 'number', description: 'Segundo inicial del audio fuente en accompany (por omision 0).', minimum: 0, maximum: 1200 },
+      target_lufs: { type: 'number', description: 'LUFS objetivo para master (-24 a -6; por omision -14).', minimum: -24, maximum: -6 },
+      prompt: { type: 'string', description: 'Descripcion musical para generate, accompany o compose (hasta 1000 caracteres).', maxLength: 1000 },
+      bpm: { type: 'number', description: 'BPM (por omision el de la sesion).', minimum: 40, maximum: 240 },
+      key: { type: 'string', description: 'Tonalidad, ej. "C#m" (por omision la de la sesion).' },
+      beats_per_bar: { type: 'integer', description: 'Pulsos por compas para compose (por omision el de la sesion).', minimum: 1, maximum: 16 },
+      instrumental: { type: 'boolean', description: 'En generate con lyria, si es instrumental (por omision true).' },
+      role: { type: 'string', description: 'Rol instrumental para compose MIDI.', enum: ['bass', 'keys', 'drums', 'lead', 'pad'] },
+      style: { type: 'string', description: 'Estilo para compose MIDI (hasta 120 caracteres).' },
+      length_bars: { type: 'integer', description: 'Compases a componer en compose MIDI (1 a 32; por omision 4).', minimum: 1, maximum: 32 },
+      model: { type: 'string', description: 'Modelo de acompanamiento en Replicate via URiT IA.', enum: [...ACCOMPANY_MODELS] },
+      actor: { type: 'string', description: 'Etiqueta del agente.' },
+    },
+    required: ['band', 'session', 'kind'],
+    run: async (ctx, args) => {
+      const scope = scopeOf(str(args, 'band'));
+      assertScopeAccess(ctx, scope);
+      const ses = sessionId(str(args, 'session'));
+      const confirm = bool(args, 'confirm', false);
+      if (confirm) assertCanSpend(ctx);
+      const actorRaw = cleanActor(str(args, 'actor'));
+      const studioCtx = buildStudioContext(ctx, scope, ses, actorRaw);
 
-        let vcsRes;
-        try {
-          vcsRes = await commitVcsSnapshot({
-            env: ctx.env,
-            deps: ctx.deps,
-            sessionPrefix,
-            sessionId: ses,
-            doc: appliedResult.document,
-            branch,
-            message: commitMessage,
-            authorId: null,
-            authorName,
-            verifyAssets: false,
-          });
-        } catch (err) {
-          if (err instanceof ApiError) throw new ToolError(err.message, err.detail || err.message);
-          throw err;
-        }
+      const doc = await tryLoadLiveSessionDoc(ctx, studioCtx.sessionPrefix);
+      const kind = str(args, 'kind')!;
+      const bpm = typeof args.bpm === 'number' ? args.bpm : (doc?.bpm ?? 120);
+      const key = args.key !== undefined ? (str(args, 'key') || null) : (doc?.key ?? null);
+      const beatsPerBar = typeof args.beats_per_bar === 'number' ? args.beats_per_bar : (doc?.beats_per_bar ?? 4);
 
-        const events: StudioRealtimeEvent[] = [{
-          type: 'vcs_updated',
-          sessionId: ses,
-          branch,
-          commitId: vcsRes.commit.id,
-          senderId: actorId,
-          senderName: authorName,
-        }];
-        const rtPromise = broadcastStudioEvents(ctx.env, ctx.fetchFn, scope, events);
-        let realtimeNotified = false;
-        if (ctx.deps.waitUntil) {
-          ctx.deps.waitUntil(rtPromise);
-          realtimeNotified = scope.startsWith('bands/');
-        } else {
-          realtimeNotified = (await rtPromise).sent;
-        }
-        recordEvent(ctx.env, ctx.deps, {
-          band: scope, session: ses, job: null, kind: 'mcp_edit', provider: 'mcp', status: 'SUCCEEDED',
-          http: 200, provider_code: 'branch', provider_detail: `${actorRaw} ${appliedResult.applied.length} ops`,
-          urit_request_id: null, model: null, duration_ms: null, cost_usd: 0,
-        });
-        return {
-          ok: true,
-          band: scope,
-          session: ses,
-          target: 'branch',
-          branch,
-          commit_id: vcsRes.commit.id,
-          applied: appliedResult.applied,
-          realtime_notified: realtimeNotified,
+      let payload: Record<string, unknown>;
+      if (kind === 'separate') {
+        const assetId = reqArgStr(args, 'asset_id');
+        const dur = typeof args.duration_s === 'number'
+          ? args.duration_s
+          : await inferAssetDurationS(ctx, studioCtx.sessionPrefix, doc, assetId);
+        payload = {
+          kind: 'separate',
+          asset_id: assetId,
+          duration_s: dur,
+          provider: str(args, 'provider') ?? 'demucs',
+        };
+      } else if (kind === 'master') {
+        const assetId = reqArgStr(args, 'asset_id');
+        const dur = typeof args.duration_s === 'number'
+          ? args.duration_s
+          : await inferAssetDurationS(ctx, studioCtx.sessionPrefix, doc, assetId);
+        payload = {
+          kind: 'master',
+          asset_id: assetId,
+          duration_s: dur,
+          target_lufs: typeof args.target_lufs === 'number' ? args.target_lufs : -14,
+        };
+      } else if (kind === 'analyze') {
+        const assetId = reqArgStr(args, 'asset_id');
+        const dur = typeof args.duration_s === 'number'
+          ? args.duration_s
+          : await inferAssetDurationS(ctx, studioCtx.sessionPrefix, doc, assetId);
+        payload = { kind: 'analyze', asset_id: assetId, duration_s: dur };
+      } else if (kind === 'generate') {
+        const prompt = reqArgStr(args, 'prompt');
+        payload = {
+          kind: 'generate',
+          provider: str(args, 'provider') ?? 'lyria',
+          prompt,
+          duration_s: typeof args.duration_s === 'number' ? args.duration_s : 30,
+          bpm: Math.round(Math.min(240, Math.max(40, bpm))),
+          key,
+          instrumental: bool(args, 'instrumental', true),
+        };
+      } else if (kind === 'accompany') {
+        const assetId = reqArgStr(args, 'asset_id');
+        const prompt = reqArgStr(args, 'prompt');
+        const model = str(args, 'model');
+        payload = {
+          kind: 'accompany',
+          asset_id: assetId,
+          offset_s: typeof args.offset_s === 'number' ? args.offset_s : 0,
+          duration_s: typeof args.duration_s === 'number' ? Math.min(30, Math.max(4, args.duration_s)) : 15,
+          prompt,
+          bpm: Math.min(240, Math.max(40, bpm)),
+          key,
+          ...(model ? { model } : {}),
+        };
+      } else {
+        const role = str(args, 'role') ?? 'keys';
+        payload = {
+          kind: 'compose',
+          role,
+          bpm: Math.min(240, Math.max(40, bpm)),
+          key,
+          beats_per_bar: beatsPerBar,
+          length_bars: typeof args.length_bars === 'number' ? args.length_bars : 4,
+          style: (str(args, 'style')?.trim() || str(args, 'prompt')?.trim() || 'rock moderno').slice(0, 120),
+          chords: (doc?.chords ?? []).slice(0, 32).map((c) => c.name),
         };
       }
 
-      // Modo target === 'live'
-      const expectedEtag = bareEtag(str(args, 'etag') ?? '');
-      if (!expectedEtag) {
-        throw new ToolError('precondition_required', 'En target="live" debes enviar el etag obtenido con bandait_sesion_leer');
-      }
-      const liveObj = await op(ctx, () => ctx.env.STEMS.get(sessionKey));
-      if (!liveObj) throw new ToolError('no_session', `No existe la sesion ${ses} en ${scope}`);
-      if (bareEtag(liveObj.etag) !== expectedEtag) {
-        throw new ToolError('session_conflict', `La sesion cambio desde tu ultima lectura; current_etag="${liveObj.etag}". Vuelve a llamar a bandait_sesion_leer.`);
-      }
-      const currentDoc = JSON.parse(await liveObj.text()) as SessionDocument;
+      const clientJobId = str(args, 'job_id')?.trim() || null;
+      const bodyJson = JSON.stringify(payload);
+      const req = new Request(`${ctx.origin}/v1/studio-jobs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: bodyJson,
+      });
 
-      let appliedResult;
+      let res: Response;
       try {
-        appliedResult = applyStudioOps(currentDoc, opsRaw as StudioOpCall[], ctx.deps);
+        res = await startJob(req, studioCtx, !confirm, clientJobId);
       } catch (err) {
-        if (err instanceof StudioOpError) {
-          throw new ToolError(err.code, `op[${err.opIndex}] (${err.op}): ${err.detail}`);
-        }
-        throw err;
+        rethrowApiError(err);
       }
-
-      const nowIso = ctx.deps.now().toISOString();
-      appliedResult.document.updated_at = nowIso;
-      appliedResult.document.updated_by = actorId;
-      const nextJson = JSON.stringify(appliedResult.document);
-      if (new TextEncoder().encode(nextJson).byteLength > SESSION_MAX_BYTES) {
-        throw new ToolError('session_too_large', 'La sesion resultante supera 1 MiB');
+      const out = (await res.json()) as Record<string, unknown>;
+      if (!confirm) {
+        return {
+          quote_only: true,
+          band: scope,
+          session: ses,
+          ...out,
+          payload,
+          siguiente_paso: 'Vuelve a llamar con confirm=true para autorizar el gasto y ejecutar el trabajo.',
+        };
       }
-
-      const stored = await ctx.env.STEMS.put(sessionKey, nextJson, {
-        httpMetadata: { contentType: 'application/json' },
-        onlyIf: { etagMatches: liveObj.etag },
-      });
-      if (!stored) {
-        throw new ToolError('session_conflict', 'Otro colaborador guardo mientras se aplicaban las operaciones; vuelve a leer la sesion.');
+      // Si el trabajo es sincrono (generate, compose), leemos de inmediato su estado final para ahorrar una vuelta.
+      if (kind === 'generate' || kind === 'compose') {
+        const statusRes = await jobStatus(studioCtx, String(out.job_id));
+        const finalBody = (await statusRes.json()) as Record<string, unknown>;
+        return { quote_only: false, band: scope, session: ses, ...finalBody };
       }
-
-      const commitMessage = (str(args, 'message')?.trim() || `${authorName}: ${appliedResult.applied.map((a) => a.summary).join('; ')}`).slice(0, 160);
-      let commitId: string | null = null;
-      try {
-        const vcsRes = await commitVcsSnapshot({
-          env: ctx.env,
-          deps: ctx.deps,
-          sessionPrefix,
-          sessionId: ses,
-          doc: appliedResult.document,
-          branch: PROTECTED_BRANCH,
-          message: commitMessage,
-          authorId: null,
-          authorName,
-          verifyAssets: false,
-        });
-        commitId = vcsRes.commit.id;
-      } catch {
-        // El guardado principal ya quedo en R2; si el snapshot VCS falla no se revierte.
-      }
-
-      const events: StudioRealtimeEvent[] = [{
-        type: 'session_saved',
-        sessionId: ses,
-        etag: stored.httpEtag,
-        senderId: actorId,
-        senderName: authorName,
-        updatedAt: nowIso,
-      }];
-      if (commitId) {
-        events.push({
-          type: 'vcs_updated',
-          sessionId: ses,
-          branch: PROTECTED_BRANCH,
-          commitId,
-          senderId: actorId,
-          senderName: authorName,
-        });
-      }
-      const rtPromise = broadcastStudioEvents(ctx.env, ctx.fetchFn, scope, events);
-      let realtimeNotified = false;
-      if (ctx.deps.waitUntil) {
-        ctx.deps.waitUntil(rtPromise);
-        realtimeNotified = scope.startsWith('bands/');
-      } else {
-        realtimeNotified = (await rtPromise).sent;
-      }
-
-      recordEvent(ctx.env, ctx.deps, {
-        band: scope, session: ses, job: null, kind: 'mcp_edit', provider: 'mcp', status: 'SUCCEEDED',
-        http: 200, provider_code: 'live', provider_detail: `${actorRaw} ${appliedResult.applied.length} ops`,
-        urit_request_id: null, model: null, duration_ms: null, cost_usd: 0,
-      });
-
       return {
-        ok: true,
+        quote_only: false,
         band: scope,
         session: ses,
-        target: 'live',
-        etag: stored.etag,
-        http_etag: stored.httpEtag,
-        commit_id: commitId,
-        applied: appliedResult.applied,
-        realtime_notified: realtimeNotified,
+        ...out,
+        siguiente_paso: 'Consulta bandait_trabajo_estado con job=<job_id> (y auto_mount=true si deseas montar los stems/pistas al terminar).',
+      };
+    },
+  },
+  {
+    name: 'bandait_trabajo_estado',
+    title: 'Sondear estado de un trabajo de IA y montar salidas en la sesion',
+    description: 'Consulta el progreso real de un trabajo de IA (avanzando la copia de salidas a R2 cuando esta en IMPORTING, hasta 6 salidas en una sola llamada) y devuelve sus audios o notas MIDI. Con auto_mount=true, cuando llega a SUCCEEDED monta atomicamente los stems, audios generados o clip MIDI en la sesion (o rama VCS).',
+    access: 'write',
+    readOnly: false,
+    idempotent: false,
+    properties: {
+      band: { type: 'string', description: 'uuid de la banda, "bands/<uuid>" o "users/<uuid>".' },
+      session: { type: 'string', description: 'id de la sesion.' },
+      job: { type: 'string', description: 'id del trabajo (job_...).' },
+      auto_mount: { type: 'boolean', description: 'true para montar automaticamente los stems/audios/notas resultantes cuando el estado sea SUCCEEDED.' },
+      track_id: { type: 'string', description: 'Opcional: pista destino cuando el resultado tiene un solo audio o clip MIDI.' },
+      track_name: { type: 'string', description: 'Opcional: nombre para la pista nueva.' },
+      start_beat: { type: 'number', description: 'Pulso (beat) donde colocar el clip montado (por omision 0).', minimum: 0, maximum: 99999 },
+      take_group: { type: 'string', description: 'Opcional: grupo de comping (tk_...) para agrupar variaciones.' },
+      target: { type: 'string', description: '"live" o "branch".', enum: ['live', 'branch'] },
+      etag: { type: 'string', description: 'Opcional: ETag esperado en target="live".' },
+      branch: { type: 'string', description: 'Rama VCS cuando target="branch".' },
+      actor: { type: 'string', description: 'Etiqueta del agente.' },
+    },
+    required: ['band', 'session', 'job'],
+    run: async (ctx, args) => {
+      const scope = scopeOf(str(args, 'band'));
+      assertScopeAccess(ctx, scope);
+      const ses = sessionId(str(args, 'session'));
+      const jobId = reqArgStr(args, 'job');
+      if (!ID_RE.test(jobId)) throw new ToolError('invalid_arguments', 'job no tiene la forma de un id de trabajo');
+      const actorRaw = cleanActor(str(args, 'actor'));
+      const studioCtx = buildStudioContext(ctx, scope, ses, actorRaw);
+
+      let body: Record<string, unknown> = {};
+      try {
+        for (let step = 0; step < 7; step++) {
+          const res = await jobStatus(studioCtx, jobId);
+          body = (await res.json()) as Record<string, unknown>;
+          if (body.status !== 'IMPORTING') break;
+        }
+      } catch (err) {
+        rethrowApiError(err);
+      }
+
+      if (!bool(args, 'auto_mount', false) || body.status !== 'SUCCEEDED') {
+        return { band: scope, session: ses, ...body, mounted: null };
+      }
+
+      const startBeat = typeof args.start_beat === 'number' ? args.start_beat : 0;
+      const takeGroup = str(args, 'take_group')?.trim();
+      const requestedTrackId = str(args, 'track_id')?.trim();
+      const requestedTrackName = str(args, 'track_name')?.trim();
+
+      if (Array.isArray(body.assets) && body.assets.length > 0) {
+        const jobAssets = body.assets as JobAsset[];
+        const probedAssets = await Promise.all(jobAssets.map(async (a) => {
+          const ext = assetExtension(a.file) ?? 'wav';
+          const info = await probeAudioInR2(ctx.env.STEMS, `${studioCtx.sessionPrefix}assets/${a.file}`, ext);
+          return { jobAsset: a, info };
+        }));
+
+        const mounted = await persistSessionOps(ctx, {
+          scope,
+          session: ses,
+          target: (str(args, 'target') ?? 'live') as 'live' | 'branch',
+          etag: str(args, 'etag'),
+          allowAutoEtag: true,
+          branch: str(args, 'branch'),
+          actor: actorRaw,
+          message: `Montar ${probedAssets.length} salida(s) de ${jobId}`,
+          ops: (baseDoc) => {
+            const ops: StudioOpCall[] = [];
+            for (let i = 0; i < probedAssets.length; i++) {
+              const { jobAsset, info } = probedAssets[i];
+              ops.push({
+                op: 'add_asset',
+                args: {
+                  id: jobAsset.id,
+                  file: jobAsset.file,
+                  kind: jobAsset.kind === 'master' ? 'bounce' : jobAsset.kind,
+                  label: jobAsset.label,
+                  channels: info.channels,
+                  sample_rate: info.sample_rate,
+                  duration_s: info.duration_s,
+                  size: info.size,
+                  source: jobAsset.source,
+                },
+              });
+              // Si ya tiene un clip con ese asset_id en la sesion, no duplicarlo.
+              const alreadyMounted = baseDoc.tracks.some((t) => (t.clips ?? []).some((c) => c.asset_id === jobAsset.id));
+              if (alreadyMounted) continue;
+
+              let trackId = probedAssets.length === 1 ? requestedTrackId : undefined;
+              if (!trackId) {
+                trackId = ctx.deps.newId('trk');
+                const name = (probedAssets.length === 1 && requestedTrackName ? requestedTrackName : jobAsset.label).slice(0, 48);
+                const role = jobAsset.role && ROLES.includes(jobAsset.role) ? jobAsset.role : 'other';
+                ops.push({ op: 'add_audio_track', args: { id: trackId, name, role } });
+              }
+              ops.push({
+                op: 'add_audio_clip',
+                args: {
+                  track_id: trackId,
+                  asset_id: jobAsset.id,
+                  start_beat: startBeat,
+                  ...(takeGroup && probedAssets.length === 1 ? { take_group: takeGroup } : {}),
+                },
+              });
+            }
+            return ops;
+          },
+        });
+        return { band: scope, session: ses, ...body, mounted };
+      }
+
+      if (body.kind === 'compose' && Array.isArray(body.notes) && body.notes.length > 0) {
+        const notes = body.notes as Array<{ pitch: number; start: number; length: number; velocity: number }>;
+        const lengthBeats = typeof body.length_beats === 'number' ? body.length_beats : 16;
+        const mounted = await persistSessionOps(ctx, {
+          scope,
+          session: ses,
+          target: (str(args, 'target') ?? 'live') as 'live' | 'branch',
+          etag: str(args, 'etag'),
+          allowAutoEtag: true,
+          branch: str(args, 'branch'),
+          actor: actorRaw,
+          message: `Montar MIDI compuesto (${jobId})`,
+          ops: (baseDoc) => {
+            const ops: StudioOpCall[] = [];
+            let trackId = requestedTrackId;
+            if (!trackId) {
+              trackId = ctx.deps.newId('trk');
+              const isDrums = notes.every((n) => n.pitch >= 35 && n.pitch <= 59) && (requestedTrackName ?? '').toLowerCase().includes('drum');
+              ops.push({
+                op: 'add_instrument_track',
+                args: {
+                  id: trackId,
+                  name: (requestedTrackName || 'Pista IA MIDI').slice(0, 48),
+                  instrument_type: isDrums ? 'drums' : 'synth',
+                  role: isDrums ? 'drums' : 'keys',
+                },
+              });
+            } else if (!baseDoc.tracks.some((t) => t.id === trackId)) {
+              throw new ToolError('not_found', `No existe la pista "${trackId}"`);
+            }
+            ops.push({
+              op: 'add_midi_clip',
+              args: { track_id: trackId, start_beat: startBeat, length_beats: lengthBeats, notes },
+            });
+            return ops;
+          },
+        });
+        return { band: scope, session: ses, ...body, mounted };
+      }
+
+      return { band: scope, session: ses, ...body, mounted: null };
+    },
+  },
+  {
+    name: 'bandait_inspirar_pista',
+    title: 'Generar pista inspirada o condicionada por un audio existente',
+    description: 'Genera una pista nueva inspirada en un audio WAV existente de la sesion. Soporta dos motores: 1) mode="brief_lyria" (por omision): recorta en memoria el rango de compases del WAV a 16 kHz mono, mide su balance espectral, hace que Gemini escuche el audio real (studioBrief) para detectar estilo/registro libre y sintetiza un prompt experto con el que genera la pista en Lyria; 2) mode="accompany_replicate": lanza acompanamiento condicionado directamente por la onda de audio en Replicate (musicgen_melody o stable_audio via URiT IA). Siempre cotiza gratis con confirm=false y exige confirm=true para gastar.',
+    access: 'write',
+    readOnly: false,
+    idempotent: false,
+    properties: {
+      band: { type: 'string', description: 'uuid de la banda, "bands/<uuid>" o "users/<uuid>".' },
+      session: { type: 'string', description: 'id de la sesion.' },
+      source_asset_id: { type: 'string', description: 'Id del audio fuente en assets/ que servira de inspiracion/referencia.' },
+      prompt: { type: 'string', description: 'Que pista quieres agregar (ej. "Pad analogico oscuro en registro medio-alto que deje espacio a la voz").', maxLength: 1000 },
+      mode: { type: 'string', description: '"brief_lyria" (escucha multimodal Gemini + Lyria) o "accompany_replicate" (audio-conditioning en Replicate via URiT).', enum: ['brief_lyria', 'accompany_replicate'] },
+      accompany_model: { type: 'string', description: 'Modelo para accompany_replicate.', enum: [...ACCOMPANY_MODELS] },
+      start_bar: { type: 'integer', description: 'Compas inicial de referencia (1-indexed; por omision 1).', minimum: 1, maximum: 999 },
+      bars: { type: 'integer', description: 'Cantidad de compases a escuchar/generar (1 a 64; por omision 8).', minimum: 1, maximum: 64 },
+      instrumental: { type: 'boolean', description: 'Si la pista generada debe ser instrumental (por omision true).' },
+      brief_only: { type: 'boolean', description: 'En brief_lyria, true para ejecutar solo la escucha de Gemini y devolver el brief sin llamar todavia a Lyria.' },
+      confirm: { type: 'boolean', description: 'false (por omision) devuelve cotizacion USD sin gastar; true ejecuta.' },
+      auto_mount: { type: 'boolean', description: 'En brief_lyria (sin brief_only), true para montar la pista generada en el compas start_bar.' },
+      track_id: { type: 'string', description: 'Opcional: pista de audio existente donde montar la toma.' },
+      track_name: { type: 'string', description: 'Opcional: nombre de la pista nueva.' },
+      role: { type: 'string', description: 'Rol de la pista si se crea una nueva.', enum: [...ROLES] },
+      take_group: { type: 'string', description: 'Opcional: grupo de comping (tk_...) para audicionar tomas A/B/C.' },
+      target: { type: 'string', description: '"live" o "branch".', enum: ['live', 'branch'] },
+      etag: { type: 'string', description: 'Opcional: ETag esperado en target="live".' },
+      branch: { type: 'string', description: 'Rama VCS cuando target="branch" (tambien se usa para leer BPM/tono si ya existe).' },
+      actor: { type: 'string', description: 'Etiqueta del agente.' },
+    },
+    required: ['band', 'session', 'source_asset_id', 'prompt'],
+    run: async (ctx, args) => {
+      const scope = scopeOf(str(args, 'band'));
+      assertScopeAccess(ctx, scope);
+      const ses = sessionId(str(args, 'session'));
+      const sourceAssetId = reqArgStr(args, 'source_asset_id');
+      if (!ID_RE.test(sourceAssetId)) throw new ToolError('invalid_arguments', 'source_asset_id invalido');
+      const prompt = reqArgStr(args, 'prompt');
+      const mode = (str(args, 'mode') ?? 'brief_lyria') as 'brief_lyria' | 'accompany_replicate';
+      const confirm = bool(args, 'confirm', false);
+      if (confirm) assertCanSpend(ctx);
+
+      const actorRaw = cleanActor(str(args, 'actor'));
+      const studioCtx = buildStudioContext(ctx, scope, ses, actorRaw);
+      const branchArg = str(args, 'branch')?.trim();
+      const doc = await loadReferenceSessionDoc(ctx, studioCtx.sessionPrefix, ses, branchArg);
+      const sourceFile = await resolveAssetFileInR2(ctx, studioCtx.sessionPrefix, doc, sourceAssetId);
+
+      const startBar = typeof args.start_bar === 'number' ? args.start_bar : 1;
+      const bars = typeof args.bars === 'number' ? args.bars : 8;
+      const startBeat = (startBar - 1) * doc.beats_per_bar;
+      const barSec = (60 / doc.bpm) * doc.beats_per_bar;
+      const startS = Math.round(startBeat * (60 / doc.bpm) * 1000) / 1000;
+      const rawDurationS = bars * barSec;
+
+      if (mode === 'accompany_replicate') {
+        const durationS = Math.round(Math.max(4, Math.min(30, rawDurationS)) * 100) / 100;
+        const model = str(args, 'accompany_model');
+        const payload = {
+          kind: 'accompany',
+          asset_id: sourceAssetId,
+          offset_s: startS,
+          duration_s: durationS,
+          prompt,
+          bpm: Math.min(240, Math.max(40, doc.bpm)),
+          key: doc.key,
+          ...(model ? { model } : {}),
+        };
+        const req = new Request(`${ctx.origin}/v1/studio-jobs`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        let res: Response;
+        try {
+          res = await startJob(req, studioCtx, !confirm);
+        } catch (err) {
+          rethrowApiError(err);
+        }
+        const out = (await res.json()) as Record<string, unknown>;
+        return {
+          mode: 'accompany_replicate',
+          quote_only: !confirm,
+          band: scope,
+          session: ses,
+          window: { start_bar: startBar, bars, start_beat: startBeat, offset_s: startS, duration_s: durationS },
+          ...out,
+          siguiente_paso: confirm
+            ? `Consulta bandait_trabajo_estado con job="${String(out.job_id)}", auto_mount=true y start_beat=${startBeat} para montar el audio cuando Replicate termine.`
+            : 'Vuelve a llamar con confirm=true para lanzar el trabajo en Replicate (via URiT IA).',
+        };
+      }
+
+      // mode === 'brief_lyria'
+      if (assetExtension(sourceFile) !== 'wav') {
+        throw new ToolError('wav_required', `brief_lyria recorta tramos PCM por rango desde R2 y requiere un WAV (recibido: ${sourceFile}). Usa mode="accompany_replicate" o sube el WAV.`);
+      }
+      const listenWindowS = Math.max(2, Math.min(120, rawDurationS));
+      const segCount = Math.max(1, Math.min(4, Math.ceil(listenWindowS / 30)));
+      const segDur = Math.round((listenWindowS / segCount) * 100) / 100;
+      const listenSegments = Array.from({ length: segCount }, (_, idx) => ({
+        asset_id: sourceAssetId,
+        offset_s: Math.round((startS + idx * segDur) * 100) / 100,
+        duration_s: Math.min(30, Math.max(1, Math.round((listenWindowS - idx * segDur) * 100) / 100)),
+      }));
+
+      const briefOnly = bool(args, 'brief_only', false);
+      const instrumental = bool(args, 'instrumental', true);
+      const briefReq: BriefRequest = {
+        kind: 'brief',
+        prompt,
+        bpm: Math.min(240, Math.max(40, doc.bpm)),
+        key: doc.key,
+        beats_per_bar: doc.beats_per_bar,
+        start_bar: startBar,
+        bars,
+        instrumental,
+        tracks: doc.tracks.slice(0, 24).map((t) => ({ name: t.name.slice(0, 24), role: ROLES.includes(t.role) ? t.role : 'other' })),
+        metrics: null,
+        listen: listenSegments,
+      };
+      const lyriaDurationS = Math.max(5, Math.min(240, Math.round(rawDurationS)));
+
+      if (!confirm) {
+        let briefQuote;
+        try {
+          briefQuote = await runInMemoryBrief(studioCtx, briefReq, [], true);
+        } catch (err) {
+          rethrowApiError(err);
+        }
+        if (briefOnly) {
+          return {
+            mode: 'brief_lyria',
+            brief_only: true,
+            quote_only: true,
+            band: scope,
+            session: ses,
+            segments_to_listen: listenSegments.length,
+            estimated_cost_usd: briefQuote.estimatedCostUsd,
+            spent_usd: briefQuote.bandSpentUsd,
+            budget_usd: briefQuote.bandBudgetUsd,
+            allowed: briefQuote.allowed,
+          };
+        }
+        const genPreviewReq = new Request(`${ctx.origin}/v1/studio-jobs`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            kind: 'generate',
+            provider: 'lyria',
+            prompt: prompt.slice(0, 800),
+            duration_s: lyriaDurationS,
+            bpm: Math.round(briefReq.bpm),
+            key: doc.key,
+            instrumental,
+          }),
+        });
+        let genQuoteBody: Record<string, unknown>;
+        try {
+          const genRes = await startJob(genPreviewReq, studioCtx, true);
+          genQuoteBody = (await genRes.json()) as Record<string, unknown>;
+        } catch (err) {
+          rethrowApiError(err);
+        }
+        const lyriaCost = num(genQuoteBody.estimated_cost_usd) ?? 0;
+        const totalCost = round4(briefQuote.estimatedCostUsd + lyriaCost);
+        return {
+          mode: 'brief_lyria',
+          brief_only: false,
+          quote_only: true,
+          band: scope,
+          session: ses,
+          window: { start_bar: startBar, bars, start_beat: startBeat, listen_s: listenWindowS, generate_s: lyriaDurationS },
+          breakdown_usd: { brief_listen_and_synth: briefQuote.estimatedCostUsd, lyria_generate: lyriaCost },
+          estimated_cost_usd: totalCost,
+          spent_usd: briefQuote.bandSpentUsd,
+          budget_usd: briefQuote.bandBudgetUsd,
+          allowed: briefQuote.allowed && Boolean(genQuoteBody.allowed),
+          siguiente_paso: 'Vuelve a llamar con confirm=true para que Gemini escuche los tramos del WAV y genere la pista en Lyria.',
+        };
+      }
+
+      // confirm === true: recortar tramos a 16 kHz mono + medir espectro real del primer tramo
+      const objectKey = `${studioCtx.sessionPrefix}assets/${sourceFile}`;
+      let wavSegments: Uint8Array[];
+      try {
+        const firstWin = await readWavMonoWindowFromR2(ctx.env.STEMS, objectKey, startS, Math.min(30, listenWindowS));
+        const tel = measureMonoSamplesTelemetry(firstWin.samples, firstWin.sampleRate);
+        briefReq.metrics = {
+          lufs: tel.lufs_approx,
+          true_peak_db: tel.peak_db,
+          bands: tel.bands_rel_db,
+        };
+        const slices = await Promise.all(
+          listenSegments.map((seg) => sliceWavInR2ToListen16kMono(ctx.env.STEMS, objectKey, seg.offset_s, seg.duration_s)),
+        );
+        wavSegments = slices.map((s) => s.wavBytes);
+      } catch (err) {
+        rethrowApiError(err);
+      }
+
+      let briefOutcome;
+      try {
+        briefOutcome = await runInMemoryBrief(studioCtx, briefReq, wavSegments, false);
+      } catch (err) {
+        rethrowApiError(err);
+      }
+      const brief = briefOutcome.brief!;
+      if (briefOnly) {
+        return {
+          mode: 'brief_lyria',
+          brief_only: true,
+          quote_only: false,
+          band: scope,
+          session: ses,
+          brief_job_id: briefOutcome.jobId,
+          cost_usd: briefOutcome.actualCostUsd ?? briefOutcome.estimatedCostUsd,
+          brief,
+        };
+      }
+
+      const genPayload = {
+        kind: 'generate',
+        provider: 'lyria',
+        prompt: brief.lyria_prompt.slice(0, 950),
+        duration_s: lyriaDurationS,
+        bpm: Math.round(Math.min(240, Math.max(40, doc.bpm))),
+        key: brief.key ?? doc.key,
+        instrumental,
+      };
+      let genFinal: Record<string, unknown>;
+      try {
+        const genStartRes = await startJob(
+          new Request(`${ctx.origin}/v1/studio-jobs`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(genPayload),
+          }),
+          studioCtx,
+          false,
+        );
+        const genStarted = (await genStartRes.json()) as { job_id: string };
+        const statusRes = await jobStatus(studioCtx, genStarted.job_id);
+        genFinal = (await statusRes.json()) as Record<string, unknown>;
+      } catch (err) {
+        rethrowApiError(err);
+      }
+
+      const totalCostUsd = round4((briefOutcome.actualCostUsd ?? 0) + (num(genFinal.cost_usd) ?? 0));
+      let mounted: Record<string, unknown> | null = null;
+      if (bool(args, 'auto_mount', false) && genFinal.status === 'SUCCEEDED' && Array.isArray(genFinal.assets) && genFinal.assets.length > 0) {
+        const genAsset = genFinal.assets[0] as JobAsset;
+        const genExt = assetExtension(genAsset.file) ?? 'wav';
+        const info = await probeAudioInR2(ctx.env.STEMS, `${studioCtx.sessionPrefix}assets/${genAsset.file}`, genExt);
+        const requestedTrackId = str(args, 'track_id')?.trim();
+        const requestedTrackName = (str(args, 'track_name')?.trim() || prompt.slice(0, 36)).slice(0, 48);
+        const role = str(args, 'role') ?? 'other';
+        const takeGroup = str(args, 'take_group')?.trim();
+
+        mounted = await persistSessionOps(ctx, {
+          scope,
+          session: ses,
+          target: (str(args, 'target') ?? (branchArg ? 'branch' : 'live')) as 'live' | 'branch',
+          etag: str(args, 'etag'),
+          allowAutoEtag: true,
+          branch: branchArg,
+          actor: actorRaw,
+          message: `Pista inspirada IA: ${requestedTrackName}`,
+          ops: (baseDoc) => {
+            const ops: StudioOpCall[] = [{
+              op: 'add_asset',
+              args: {
+                id: genAsset.id,
+                file: genAsset.file,
+                kind: 'generated',
+                label: requestedTrackName,
+                channels: info.channels,
+                sample_rate: info.sample_rate,
+                duration_s: info.duration_s,
+                size: info.size,
+                source: genAsset.source,
+              },
+            }];
+            let trackId = requestedTrackId;
+            if (!trackId) {
+              trackId = ctx.deps.newId('trk');
+              ops.push({ op: 'add_audio_track', args: { id: trackId, name: requestedTrackName, role } });
+            } else if (!baseDoc.tracks.some((t) => t.id === trackId)) {
+              throw new ToolError('not_found', `No existe la pista "${trackId}"`);
+            }
+            ops.push({
+              op: 'add_audio_clip',
+              args: {
+                track_id: trackId,
+                asset_id: genAsset.id,
+                start_beat: startBeat,
+                length_s: Math.min(info.duration_s, rawDurationS),
+                fade_in_s: 0.015,
+                fade_out_s: 0.03,
+                ...(takeGroup ? { take_group: takeGroup } : {}),
+              },
+            });
+            return ops;
+          },
+        });
+      }
+
+      return {
+        mode: 'brief_lyria',
+        brief_only: false,
+        quote_only: false,
+        band: scope,
+        session: ses,
+        brief_job_id: briefOutcome.jobId,
+        brief,
+        generate_job: genFinal,
+        total_cost_usd: totalCostUsd,
+        mounted,
+      };
+    },
+  },
+  {
+    name: 'bandait_sesion_metricas',
+    title: 'Telemetria acustica real y choques de enmascaramiento de una sesion DAW',
+    description: 'Mide directamente sobre los archivos WAV de R2 la sonoridad aproximada (LUFS K-weighted), RMS, pico dBFS, factor de cresta, centroide espectral (Hz) y balance en 4 bandas de cada pista activa en una ventana de tiempo, y detecta choques de enmascaramiento espectral entre pistas con paneo cercano. Costo $0 (DSP puro en el Worker).',
+    access: 'write',
+    readOnly: true,
+    idempotent: true,
+    properties: {
+      band: { type: 'string', description: 'uuid de la banda, "bands/<uuid>" o "users/<uuid>".' },
+      session: { type: 'string', description: 'id de la sesion.' },
+      branch: { type: 'string', description: 'Opcional: rama VCS a medir en lugar de session.json.' },
+      start_s: { type: 'number', description: 'Segundo inicial de la ventana a medir (por omision 0).', minimum: 0, maximum: 1200 },
+      window_s: { type: 'number', description: `Duracion de la ventana en segundos (1 a ${MAX_DSP_WINDOW_SECONDS}; por omision 20).`, minimum: 1, maximum: MAX_DSP_WINDOW_SECONDS },
+    },
+    required: ['band', 'session'],
+    run: async (ctx, args) => {
+      const scope = scopeOf(str(args, 'band'));
+      assertScopeAccess(ctx, scope);
+      const ses = sessionId(str(args, 'session'));
+      const sessionPrefix = `${scope}/studio/${ses}/`;
+      const branch = str(args, 'branch')?.trim();
+      const doc = await loadReferenceSessionDoc(ctx, sessionPrefix, ses, branch, Boolean(branch));
+      const startS = typeof args.start_s === 'number' ? args.start_s : 0;
+      const windowS = typeof args.window_s === 'number' ? args.window_s : 20;
+      const endS = startS + windowS;
+
+      const assetById = new Map(doc.assets.map((a) => [a.id, a]));
+      const anySolo = doc.tracks.some((t) => t.solo);
+      const trackReports: Record<string, unknown>[] = [];
+      const forMasking: Array<{ id: string; name: string; pan: number; volume_db: number; telemetry: AcousticAssetTelemetry }> = [];
+
+      let measuredCount = 0;
+      for (const track of doc.tracks) {
+        const audible = anySolo ? track.solo : !track.mute;
+        if (track.kind === 'instrument') {
+          const activeMidi = (track.midi_clips ?? []).filter((c) => {
+            const cs = (c.start_beat * 60) / doc.bpm;
+            const ce = cs + (c.length_beats * 60) / doc.bpm;
+            return ce > startS && cs < endS;
+          });
+          trackReports.push({
+            id: track.id,
+            name: track.name,
+            kind: 'instrument',
+            role: track.role,
+            audible,
+            volume_db: track.volume_db,
+            pan: track.pan,
+            midi_clips_en_ventana: activeMidi.length,
+            notas_en_ventana: activeMidi.reduce((acc, c) => acc + c.notes.length, 0),
+          });
+          continue;
+        }
+
+        const activeClips = (track.clips ?? []).filter(
+          (c) => c.active !== false && c.start_s + c.length_s > startS && c.start_s < endS,
+        );
+        if (!activeClips.length) {
+          trackReports.push({ id: track.id, name: track.name, kind: 'audio', role: track.role, audible, en_silencio_en_ventana: true });
+          continue;
+        }
+        const primary = activeClips[0];
+        const asset = assetById.get(primary.asset_id);
+        if (!asset || assetExtension(asset.file) !== 'wav' || measuredCount >= 10) {
+          trackReports.push({
+            id: track.id,
+            name: track.name,
+            kind: 'audio',
+            role: track.role,
+            audible,
+            asset_id: primary.asset_id,
+            nota: !asset ? 'asset_no_encontrado' : assetExtension(asset.file) !== 'wav' ? 'formato_comprimido_sin_pcm_directo' : 'limite_pistas_por_invocacion',
+          });
+          continue;
+        }
+        const overlapStart = Math.max(startS, primary.start_s);
+        const overlapEnd = Math.min(endS, primary.start_s + primary.length_s);
+        const assetOffset = primary.offset_s + (overlapStart - primary.start_s);
+        const assetDur = Math.max(0.2, overlapEnd - overlapStart);
+
+        try {
+          const win = await readWavMonoWindowFromR2(ctx.env.STEMS, `${sessionPrefix}assets/${asset.file}`, assetOffset, assetDur);
+          const tel = measureMonoSamplesTelemetry(win.samples, win.sampleRate);
+          measuredCount++;
+          const effectiveGainDb = Math.round((track.volume_db + primary.gain_db) * 100) / 100;
+          trackReports.push({
+            id: track.id,
+            name: track.name,
+            kind: 'audio',
+            role: track.role,
+            audible,
+            volume_db: track.volume_db,
+            clip_gain_db: primary.gain_db,
+            pan: track.pan,
+            asset_id: asset.id,
+            telemetry_pre_fader: tel,
+            effective_lufs_post_fader: Math.round((tel.lufs_approx + effectiveGainDb) * 100) / 100,
+          });
+          if (audible && tel.lufs_approx > -70) {
+            forMasking.push({
+              id: track.id,
+              name: track.name,
+              pan: track.pan,
+              volume_db: effectiveGainDb,
+              telemetry: tel,
+            });
+          }
+        } catch (err) {
+          trackReports.push({
+            id: track.id,
+            name: track.name,
+            kind: 'audio',
+            role: track.role,
+            audible,
+            error: err instanceof Error ? err.message : 'lectura_fallida',
+          });
+        }
+      }
+
+      return {
+        band: scope,
+        session: ses,
+        branch: branch ?? null,
+        bpm: doc.bpm,
+        key: doc.key,
+        window: { start_s: startS, window_s: windowS },
+        tracks: trackReports,
+        masking_alerts: detectMaskingAlerts(forMasking),
+      };
+    },
+  },
+  {
+    name: 'bandait_audio_a_midi',
+    title: 'Transcribir bateria (Drum Trigger) o linea melodica de un WAV a MIDI',
+    description: 'Ejecuta DSP en el Worker sobre un WAV de R2 para extraer notas MIDI sin costo de proveedor externo: mode="drums" aplica filtrado biquad de 3 bandas para disparar bombo (36), caja (38) y hi-hat (42) sincronizados al BPM; mode="melodic" ejecuta deteccion de pitch YIN con ajuste opcional a la escala de la sesion. Con auto_mount=true crea o reutiliza una pista de instrumento y monta el clip MIDI.',
+    access: 'write',
+    readOnly: false,
+    idempotent: false,
+    properties: {
+      band: { type: 'string', description: 'uuid de la banda, "bands/<uuid>" o "users/<uuid>".' },
+      session: { type: 'string', description: 'id de la sesion.' },
+      asset_id: { type: 'string', description: 'Id del audio WAV en assets/.' },
+      mode: { type: 'string', description: '"drums" (disparo de bateria GM 36/38/42) o "melodic" (pitch YIN monofonico para bajo/voz/lead).', enum: ['drums', 'melodic'] },
+      start_bar: { type: 'integer', description: 'Compas inicial en el audio fuente (1-indexed; por omision 1).', minimum: 1, maximum: 999 },
+      bars: { type: 'integer', description: 'Cantidad de compases a transcribir (1 a 32; por omision 8).', minimum: 1, maximum: 32 },
+      sensitivity: { type: 'number', description: 'Sensibilidad de ataques en mode="drums" (0 a 1; por omision 0.55).', minimum: 0, maximum: 1 },
+      auto_mount: { type: 'boolean', description: 'true para montar las notas en una pista de instrumento.' },
+      track_id: { type: 'string', description: 'Opcional: id de pista de instrumento existente.' },
+      track_name: { type: 'string', description: 'Opcional: nombre de la pista de instrumento nueva.' },
+      preset: { type: 'string', description: 'Preset opcional para la pista nueva (ej. acoustic, 808, tight, sub_bass, analog_poly).' },
+      target: { type: 'string', description: '"live" o "branch".', enum: ['live', 'branch'] },
+      etag: { type: 'string', description: 'Opcional: ETag esperado en target="live".' },
+      branch: { type: 'string', description: 'Rama VCS cuando target="branch".' },
+      actor: { type: 'string', description: 'Etiqueta del agente.' },
+    },
+    required: ['band', 'session', 'asset_id', 'mode'],
+    run: async (ctx, args) => {
+      const scope = scopeOf(str(args, 'band'));
+      assertScopeAccess(ctx, scope);
+      const ses = sessionId(str(args, 'session'));
+      const assetId = reqArgStr(args, 'asset_id');
+      if (!ID_RE.test(assetId)) throw new ToolError('invalid_arguments', 'asset_id invalido');
+      const mode = str(args, 'mode') as 'drums' | 'melodic';
+      const sessionPrefix = `${scope}/studio/${ses}/`;
+      const branchArg = str(args, 'branch')?.trim();
+      const doc = await loadReferenceSessionDoc(ctx, sessionPrefix, ses, branchArg);
+      const file = await resolveAssetFileInR2(ctx, sessionPrefix, doc, assetId);
+      if (assetExtension(file) !== 'wav') {
+        throw new ToolError('wav_required', `bandait_audio_a_midi requiere un archivo WAV PCM/Float32 (recibido: ${file})`);
+      }
+
+      const startBar = typeof args.start_bar === 'number' ? args.start_bar : 1;
+      const bars = typeof args.bars === 'number' ? args.bars : 8;
+      const startBeat = (startBar - 1) * doc.beats_per_bar;
+      const lengthBeats = bars * doc.beats_per_bar;
+      const startS = (startBeat * 60) / doc.bpm;
+      const durationS = Math.min(MAX_DSP_WINDOW_SECONDS, (lengthBeats * 60) / doc.bpm);
+
+      let win;
+      try {
+        win = await readWavMonoWindowFromR2(ctx.env.STEMS, `${sessionPrefix}assets/${file}`, startS, durationS);
+      } catch (err) {
+        rethrowApiError(err);
+      }
+
+      const rawNotes = mode === 'drums'
+        ? triggerDrumsFromMono(win.samples, win.sampleRate, {
+            bpm: doc.bpm,
+            sensitivity: typeof args.sensitivity === 'number' ? args.sensitivity : 0.55,
+          })
+        : transcribeMelodicMonoYin(win.samples, win.sampleRate, {
+            bpm: doc.bpm,
+            key: doc.key,
+          });
+      const notes = deoverlapMidiNotes(rawNotes, lengthBeats);
+
+      let mounted: Record<string, unknown> | null = null;
+      if (bool(args, 'auto_mount', false) && notes.length > 0) {
+        const requestedTrackId = str(args, 'track_id')?.trim();
+        const defaultName = mode === 'drums' ? 'Drum Trigger MIDI' : 'Transcripcion MIDI';
+        const trackName = (str(args, 'track_name')?.trim() || defaultName).slice(0, 48);
+        const presetRaw = str(args, 'preset')?.trim();
+        const instType = mode === 'drums' ? 'drums' : 'synth';
+        const defaultPreset = mode === 'drums' ? DRUMS_PRESETS[0] : 'bajo_sub';
+        const validPresets: readonly string[] = mode === 'drums' ? DRUMS_PRESETS : SYNTH_PRESETS;
+        const preset = presetRaw && validPresets.includes(presetRaw) ? presetRaw : defaultPreset;
+
+        mounted = await persistSessionOps(ctx, {
+          scope,
+          session: ses,
+          target: (str(args, 'target') ?? (branchArg ? 'branch' : 'live')) as 'live' | 'branch',
+          etag: str(args, 'etag'),
+          allowAutoEtag: true,
+          branch: branchArg,
+          actor: str(args, 'actor'),
+          message: `${trackName} (${notes.length} notas)`,
+          ops: (baseDoc) => {
+            const ops: StudioOpCall[] = [];
+            let trackId = requestedTrackId;
+            if (!trackId) {
+              trackId = ctx.deps.newId('trk');
+              ops.push({
+                op: 'add_instrument_track',
+                args: {
+                  id: trackId,
+                  name: trackName,
+                  instrument_type: instType,
+                  preset,
+                  role: mode === 'drums' ? 'drums' : 'bass',
+                },
+              });
+            } else if (!baseDoc.tracks.some((t) => t.id === trackId)) {
+              throw new ToolError('not_found', `No existe la pista "${trackId}"`);
+            }
+            ops.push({
+              op: 'add_midi_clip',
+              args: {
+                track_id: trackId,
+                start_beat: startBeat,
+                length_beats: lengthBeats,
+                notes,
+              },
+            });
+            return ops;
+          },
+        });
+      }
+
+      return {
+        band: scope,
+        session: ses,
+        asset_id: assetId,
+        mode,
+        window: { start_bar: startBar, bars, start_beat: startBeat, length_beats: lengthBeats, analyzed_s: Math.round(win.actualDurationS * 100) / 100 },
+        note_count: notes.length,
+        notes,
+        mounted,
       };
     },
   },
 ];
+
+// --------------------------------------------------------------------------- Helpers de persistencia y Stage 3
 
 function bareEtag(value: string): string {
   return value.trim().replace(/^W\//, '').replace(/^"|"$/g, '');
@@ -1081,6 +1994,375 @@ function assertScopeAccess(ctx: ToolContext, scope: string): void {
   if (ctx.principal.scope && ctx.principal.scope !== scope) {
     throw new ToolError('forbidden_scope', `Este token esta restringido a ${ctx.principal.scope} y no puede acceder a ${scope}`);
   }
+}
+
+function assertCanSpend(ctx: ToolContext): void {
+  if (!ctx.principal.canSpend) {
+    throw new ToolError(
+      'forbidden_spender',
+      'Este token MCP no tiene permiso para ejecutar trabajos con costo (confirm=true). Usa MCP_SPENDER_TOKENS o el prefijo spender: en MCP_WRITE_TOKENS.',
+    );
+  }
+}
+
+function cleanActor(raw: string | undefined): string {
+  const actor = raw?.trim() || 'mcp';
+  if (!ACTOR_RE.test(actor)) {
+    throw new ToolError('invalid_arguments', 'actor debe tener 1 a 24 caracteres alfanumericos, _ o -');
+  }
+  return actor;
+}
+
+function reqArgStr(args: Args, key: string): string {
+  const v = str(args, key)?.trim();
+  if (!v) throw new ToolError('invalid_arguments', `falta el argumento ${key}`);
+  return v;
+}
+
+function rethrowApiError(err: unknown): never {
+  if (err instanceof ToolError) throw err;
+  if (err instanceof ApiError) throw new ToolError(err.message, err.detail || err.message);
+  if (err instanceof AudioDspError) throw new ToolError(err.message, err.message);
+  throw err;
+}
+
+function buildStudioContext(ctx: ToolContext, scope: string, session: string, actorRaw: string): StudioContext {
+  const studioPrefix = `${scope}/studio/`;
+  return {
+    env: ctx.env,
+    fetchFn: ctx.fetchFn,
+    deps: ctx.deps,
+    studioPrefix,
+    sessionPrefix: `${studioPrefix}${session}/`,
+    session,
+    user: `mcp:${actorRaw}`,
+    role: 'OperatorMcp',
+    origin: ctx.origin,
+    userName: `Agente (${actorRaw})`,
+  };
+}
+
+async function tryLoadLiveSessionDoc(ctx: ToolContext, sessionPrefix: string): Promise<SessionDocument | null> {
+  const obj = await op(ctx, () => ctx.env.STEMS.get(`${sessionPrefix}session.json`));
+  if (!obj) return null;
+  try {
+    return JSON.parse(await obj.text()) as SessionDocument;
+  } catch {
+    return null;
+  }
+}
+
+async function loadReferenceSessionDoc(
+  ctx: ToolContext,
+  sessionPrefix: string,
+  ses: string,
+  branch?: string,
+  requireBranch = false,
+): Promise<SessionDocument> {
+  if (branch) {
+    if (!isBranchName(branch)) throw new ToolError('invalid_arguments', 'branch no tiene la forma esperada');
+    const { index } = await readVcsIndex(ctx.env, sessionPrefix);
+    const headId = index.branches[branch];
+    if (headId) {
+      const cmtObj = await op(ctx, () => ctx.env.STEMS.get(`${sessionPrefix}commits/${headId}.json`));
+      if (!cmtObj) throw new ToolError('no_commit', `No se encontro el snapshot ${headId}`);
+      return JSON.parse(await cmtObj.text()) as SessionDocument;
+    }
+    if (requireBranch) throw new ToolError('no_branch', `No existe la rama "${branch}" en ${ses}`);
+  }
+  const liveObj = await op(ctx, () => ctx.env.STEMS.get(`${sessionPrefix}session.json`));
+  if (!liveObj) throw new ToolError('no_session', `No existe la sesion ${ses}`);
+  return JSON.parse(await liveObj.text()) as SessionDocument;
+}
+
+async function resolveAssetFileInR2(
+  ctx: ToolContext,
+  sessionPrefix: string,
+  doc: SessionDocument | null,
+  assetId: string,
+): Promise<string> {
+  const fromDoc = doc?.assets.find((a) => a.id === assetId)?.file;
+  if (fromDoc) {
+    const head = await ctx.env.STEMS.head(`${sessionPrefix}assets/${fromDoc}`);
+    if (head) return fromDoc;
+  }
+  for (const ext of ASSET_EXTENSIONS) {
+    const candidate = `${assetId}.${ext}`;
+    const head = await ctx.env.STEMS.head(`${sessionPrefix}assets/${candidate}`);
+    if (head) return candidate;
+  }
+  throw new ToolError('no_asset', `No existe el audio "${assetId}" en assets/ de la sesion`);
+}
+
+async function inferAssetDurationS(
+  ctx: ToolContext,
+  sessionPrefix: string,
+  doc: SessionDocument | null,
+  assetId: string,
+): Promise<number> {
+  const fromDoc = doc?.assets.find((a) => a.id === assetId);
+  if (fromDoc && fromDoc.duration_s > 0) return fromDoc.duration_s;
+  const file = await resolveAssetFileInR2(ctx, sessionPrefix, doc, assetId);
+  const ext = assetExtension(file) ?? 'wav';
+  try {
+    const info = await probeAudioInR2(ctx.env.STEMS, `${sessionPrefix}assets/${file}`, ext);
+    return info.duration_s;
+  } catch (err) {
+    rethrowApiError(err);
+  }
+}
+
+async function ingestRemoteAudioToR2(
+  ctx: ToolContext,
+  sourceUrl: string,
+  sessionPrefix: string,
+  file: string,
+  ext: AssetExtension,
+): Promise<void> {
+  let res: Response;
+  try {
+    res = await ctx.fetchFn(sourceUrl);
+  } catch {
+    throw new ToolError('download_failed', 'No se pudo conectar con source_url');
+  }
+  if (!res.ok || !res.body) {
+    throw new ToolError('download_failed', `source_url respondio HTTP ${res.status}`);
+  }
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  if (bytes.byteLength === 0) throw new ToolError('empty_body', 'source_url devolvio un archivo vacio');
+  if (bytes.byteLength > ASSET_MAX_BYTES) throw new ToolError('file_too_large', 'El audio supera los 200 MB');
+  const detected = detectAudioExt(bytes.subarray(0, 16));
+  if (detected && detected !== ext) {
+    throw new ToolError('invalid_arguments', `El contenido descargado es ${detected}, pero ext indico ${ext}`);
+  }
+  const putReq = new Request(`${ctx.origin}/v1/studio-upload-internal/${file}`, {
+    method: 'PUT',
+    headers: {
+      'Content-Type': ASSET_CONTENT_TYPES[ext],
+      'Content-Length': String(bytes.byteLength),
+    },
+    body: bytes,
+  });
+  try {
+    await putAssetObject(putReq, ctx.env, sessionPrefix, file);
+  } catch (err) {
+    rethrowApiError(err);
+  }
+}
+
+interface PersistSessionOpsOptions {
+  scope: string;
+  session: string;
+  ops: StudioOpCall[] | ((baseDoc: SessionDocument) => StudioOpCall[]);
+  target: 'live' | 'branch';
+  etag?: string;
+  allowAutoEtag: boolean;
+  branch?: string;
+  message?: string;
+  actor?: string;
+}
+
+async function persistSessionOps(ctx: ToolContext, opts: PersistSessionOpsOptions): Promise<Record<string, unknown>> {
+  const actorRaw = cleanActor(opts.actor);
+  const actorId = `mcp:${actorRaw}`;
+  const authorName = `Agente (${actorRaw})`;
+  const sessionPrefix = `${opts.scope}/studio/${opts.session}/`;
+  const sessionKey = `${sessionPrefix}session.json`;
+
+  if (opts.target === 'branch') {
+    const branch = opts.branch?.trim() ?? '';
+    if (!isBranchName(branch) || branch === PROTECTED_BRANCH) {
+      throw new ToolError('invalid_arguments', 'En target="branch" debes indicar branch valido distinto de "main"');
+    }
+    const { index: vcsIndex } = await readVcsIndex(ctx.env, sessionPrefix);
+    let baseDoc: SessionDocument;
+    const branchHead = vcsIndex.branches[branch];
+    if (branchHead) {
+      const headObj = await op(ctx, () => ctx.env.STEMS.get(`${sessionPrefix}commits/${branchHead}.json`));
+      if (!headObj) throw new ToolError('no_commit', `No se encontro la cabeza ${branchHead} de la rama ${branch}`);
+      baseDoc = JSON.parse(await headObj.text()) as SessionDocument;
+    } else {
+      const liveObj = await op(ctx, () => ctx.env.STEMS.get(sessionKey));
+      if (!liveObj) throw new ToolError('no_session', `No existe la sesion ${opts.session} en ${opts.scope}`);
+      baseDoc = JSON.parse(await liveObj.text()) as SessionDocument;
+    }
+
+    const resolvedOps = typeof opts.ops === 'function' ? opts.ops(baseDoc) : opts.ops;
+    if (!resolvedOps.length) {
+      return { ok: true, band: opts.scope, session: opts.session, target: 'branch', branch, applied: [], noop: true };
+    }
+    let appliedResult;
+    try {
+      appliedResult = applyStudioOps(baseDoc, resolvedOps, ctx.deps);
+    } catch (err) {
+      if (err instanceof StudioOpError) {
+        throw new ToolError(err.code, `op[${err.opIndex}] (${err.op}): ${err.detail}`);
+      }
+      throw err;
+    }
+
+    const nowIso = ctx.deps.now().toISOString();
+    appliedResult.document.updated_at = nowIso;
+    appliedResult.document.updated_by = actorId;
+    const commitMessage = (opts.message?.trim() || `${authorName}: ${appliedResult.applied.map((a) => a.summary).join('; ')}`).slice(0, 160);
+
+    let vcsRes;
+    try {
+      vcsRes = await commitVcsSnapshot({
+        env: ctx.env,
+        deps: ctx.deps,
+        sessionPrefix,
+        sessionId: opts.session,
+        doc: appliedResult.document,
+        branch,
+        message: commitMessage,
+        authorId: null,
+        authorName,
+        verifyAssets: false,
+      });
+    } catch (err) {
+      rethrowApiError(err);
+    }
+
+    const events: StudioRealtimeEvent[] = [{
+      type: 'vcs_updated',
+      sessionId: opts.session,
+      branch,
+      commitId: vcsRes.commit.id,
+      senderId: actorId,
+      senderName: authorName,
+    }];
+    const rtPromise = broadcastStudioEvents(ctx.env, ctx.fetchFn, opts.scope, events);
+    let realtimeNotified = false;
+    if (ctx.deps.waitUntil) {
+      ctx.deps.waitUntil(rtPromise);
+      realtimeNotified = opts.scope.startsWith('bands/');
+    } else {
+      realtimeNotified = (await rtPromise).sent;
+    }
+    recordEvent(ctx.env, ctx.deps, {
+      band: opts.scope, session: opts.session, job: null, kind: 'mcp_edit', provider: 'mcp', status: 'SUCCEEDED',
+      http: 200, provider_code: 'branch', provider_detail: `${actorRaw} ${appliedResult.applied.length} ops`,
+      urit_request_id: null, model: null, duration_ms: null, cost_usd: 0,
+    });
+    return {
+      ok: true,
+      band: opts.scope,
+      session: opts.session,
+      target: 'branch',
+      branch,
+      commit_id: vcsRes.commit.id,
+      applied: appliedResult.applied,
+      realtime_notified: realtimeNotified,
+    };
+  }
+
+  // Modo target === 'live'
+  const expectedEtag = bareEtag(opts.etag ?? '');
+  if (!expectedEtag && !opts.allowAutoEtag) {
+    throw new ToolError('precondition_required', 'En target="live" debes enviar el etag obtenido con bandait_sesion_leer');
+  }
+  const liveObj = await op(ctx, () => ctx.env.STEMS.get(sessionKey));
+  if (!liveObj) throw new ToolError('no_session', `No existe la sesion ${opts.session} en ${opts.scope}`);
+  if (expectedEtag && bareEtag(liveObj.etag) !== expectedEtag) {
+    throw new ToolError('session_conflict', `La sesion cambio desde tu ultima lectura; current_etag="${liveObj.etag}". Vuelve a llamar a bandait_sesion_leer.`);
+  }
+  const currentDoc = JSON.parse(await liveObj.text()) as SessionDocument;
+  const resolvedOps = typeof opts.ops === 'function' ? opts.ops(currentDoc) : opts.ops;
+  if (!resolvedOps.length) {
+    return { ok: true, band: opts.scope, session: opts.session, target: 'live', etag: liveObj.etag, applied: [], noop: true };
+  }
+
+  let appliedResult;
+  try {
+    appliedResult = applyStudioOps(currentDoc, resolvedOps, ctx.deps);
+  } catch (err) {
+    if (err instanceof StudioOpError) {
+      throw new ToolError(err.code, `op[${err.opIndex}] (${err.op}): ${err.detail}`);
+    }
+    throw err;
+  }
+
+  const nowIso = ctx.deps.now().toISOString();
+  appliedResult.document.updated_at = nowIso;
+  appliedResult.document.updated_by = actorId;
+  const nextJson = JSON.stringify(appliedResult.document);
+  if (new TextEncoder().encode(nextJson).byteLength > SESSION_MAX_BYTES) {
+    throw new ToolError('session_too_large', 'La sesion resultante supera 1 MiB');
+  }
+
+  const stored = await ctx.env.STEMS.put(sessionKey, nextJson, {
+    httpMetadata: { contentType: 'application/json' },
+    onlyIf: { etagMatches: liveObj.etag },
+  });
+  if (!stored) {
+    throw new ToolError('session_conflict', 'Otro colaborador guardo mientras se aplicaban las operaciones; vuelve a leer la sesion.');
+  }
+
+  const commitMessage = (opts.message?.trim() || `${authorName}: ${appliedResult.applied.map((a) => a.summary).join('; ')}`).slice(0, 160);
+  let commitId: string | null = null;
+  try {
+    const vcsRes = await commitVcsSnapshot({
+      env: ctx.env,
+      deps: ctx.deps,
+      sessionPrefix,
+      sessionId: opts.session,
+      doc: appliedResult.document,
+      branch: PROTECTED_BRANCH,
+      message: commitMessage,
+      authorId: null,
+      authorName,
+      verifyAssets: false,
+    });
+    commitId = vcsRes.commit.id;
+  } catch {
+    // El guardado principal ya quedo en R2; si el snapshot VCS falla no se revierte.
+  }
+
+  const events: StudioRealtimeEvent[] = [{
+    type: 'session_saved',
+    sessionId: opts.session,
+    etag: stored.httpEtag,
+    senderId: actorId,
+    senderName: authorName,
+    updatedAt: nowIso,
+  }];
+  if (commitId) {
+    events.push({
+      type: 'vcs_updated',
+      sessionId: opts.session,
+      branch: PROTECTED_BRANCH,
+      commitId,
+      senderId: actorId,
+      senderName: authorName,
+    });
+  }
+  const rtPromise = broadcastStudioEvents(ctx.env, ctx.fetchFn, opts.scope, events);
+  let realtimeNotified = false;
+  if (ctx.deps.waitUntil) {
+    ctx.deps.waitUntil(rtPromise);
+    realtimeNotified = opts.scope.startsWith('bands/');
+  } else {
+    realtimeNotified = (await rtPromise).sent;
+  }
+
+  recordEvent(ctx.env, ctx.deps, {
+    band: opts.scope, session: opts.session, job: null, kind: 'mcp_edit', provider: 'mcp', status: 'SUCCEEDED',
+    http: 200, provider_code: 'live', provider_detail: `${actorRaw} ${appliedResult.applied.length} ops`,
+    urit_request_id: null, model: null, duration_ms: null, cost_usd: 0,
+  });
+
+  return {
+    ok: true,
+    band: opts.scope,
+    session: opts.session,
+    target: 'live',
+    etag: stored.etag,
+    http_etag: stored.httpEtag,
+    commit_id: commitId,
+    applied: appliedResult.applied,
+    realtime_notified: realtimeNotified,
+  };
 }
 
 export function toolList(mode: TokenMode = 'read'): Record<string, unknown>[] {
@@ -1119,12 +2401,17 @@ function checkArgs(tool: Tool, args: unknown): string | null {
   for (const [key, prop] of Object.entries(tool.properties)) {
     const v = args[key];
     if (v === undefined) continue;
+    const maxLen = prop.maxLength ?? 200;
     const ok = prop.type === 'string'
-      ? typeof v === 'string' && v.length <= 200
+      ? typeof v === 'string' && v.length <= maxLen
       : prop.type === 'array'
         ? Array.isArray(v)
-        : Number.isInteger(v);
-    if (!ok) return `${key} debe ser ${prop.type}`;
+        : prop.type === 'boolean'
+          ? typeof v === 'boolean'
+          : prop.type === 'number'
+            ? typeof v === 'number' && Number.isFinite(v)
+            : Number.isInteger(v);
+    if (!ok) return `${key} debe ser ${prop.type}${prop.type === 'string' ? ` (max ${maxLen} chars)` : ''}`;
     if (prop.enum && !prop.enum.includes(v as string)) return `${key} debe ser uno de ${prop.enum.join(', ')}`;
     if (prop.pattern && !new RegExp(prop.pattern).test(v as string)) return `${key} no tiene la forma esperada`;
     if (prop.minimum !== undefined && (v as number) < prop.minimum) return `${key} debe ser al menos ${prop.minimum}`;
@@ -1149,7 +2436,7 @@ class RpcError extends Error {
 }
 
 async function callTool(
-  env: Env, deps: StudioDeps, fetchFn: FetchLike, principal: McpPrincipal, params: Record<string, unknown>,
+  env: Env, deps: StudioDeps, fetchFn: FetchLike, principal: McpPrincipal, origin: string, params: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const tool = TOOLS.find((t) => t.name === params.name);
   if (!tool || ((tool.access ?? 'read') === 'write' && principal.mode !== 'write')) {
@@ -1160,7 +2447,7 @@ async function callTool(
   if (problem) return textResult({ error: 'invalid_arguments', detail: problem }, true);
   try {
     const data = await tool.run(
-      { env, deps, budget: new OpBudget(OPS_PER_CALL), fetchFn, principal },
+      { env, deps, budget: new OpBudget(OPS_PER_CALL), fetchFn, principal, origin },
       (params.arguments as Args) || {},
     );
     return textResult(data);
@@ -1203,6 +2490,7 @@ function sameDigest(a: Uint8Array, b: Uint8Array): boolean {
 interface ConfiguredCredential {
   mode: TokenMode;
   scope: string | null;
+  canSpend: boolean;
   digest: Uint8Array;
 }
 
@@ -1212,27 +2500,48 @@ async function parseTokenDigest(raw: string): Promise<Uint8Array | null> {
   return sha256(raw);
 }
 
+async function parseWriteCredentialEntry(entry: string, forceSpender: boolean): Promise<ConfiguredCredential | null> {
+  let rest = entry;
+  let explicitSpend: boolean | null = forceSpender ? true : null;
+  if (rest.toLowerCase().startsWith('spender:')) {
+    explicitSpend = true;
+    rest = rest.slice(8);
+  } else if (rest.toLowerCase().startsWith('nospend:')) {
+    explicitSpend = false;
+    rest = rest.slice(8);
+  }
+  let scope: string | null = null;
+  const scoped = /^(band|user):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(.+)$/i.exec(rest);
+  if (scoped) {
+    scope = `${scoped[1].toLowerCase() === 'band' ? 'bands' : 'users'}/${scoped[2].toLowerCase()}`;
+    rest = scoped[3];
+  }
+  const digest = await parseTokenDigest(rest);
+  if (!digest) return null;
+  // Un token de operador sin alcance (scope=null) puede gastar por omision salvo que tenga `nospend:`;
+  // un token acotado a una banda o usuario NO puede gastar salvo que tenga `spender:` o este en MCP_SPENDER_TOKENS.
+  const canSpend = explicitSpend !== null ? explicitSpend : scope === null;
+  return { mode: 'write', scope, canSpend, digest };
+}
+
 /**
- * Credenciales de MCP_TOKENS (solo lectura) y MCP_WRITE_TOKENS (lectura + escritura DAW).
- * MCP_WRITE_TOKENS admite alcance opcional: `band:<uuid>:<token|sha256:...>` o
- * `user:<uuid>:<token|sha256:...>`.
+ * Credenciales de MCP_TOKENS (solo lectura), MCP_WRITE_TOKENS (lectura + escritura DAW) y
+ * MCP_SPENDER_TOKENS (escritura DAW + autorizacion explicita de gasto IA).
+ * MCP_WRITE_TOKENS admite `[spender:|nospend:][band:<uuid>:|user:<uuid>:]<token|sha256:...>`.
  */
 async function configuredCredentials(env: Env): Promise<ConfiguredCredential[]> {
   const out: ConfiguredCredential[] = [];
   for (const entry of (env.MCP_TOKENS || '').split(',').map((t) => t.trim()).filter(Boolean)) {
     const digest = await parseTokenDigest(entry);
-    if (digest) out.push({ mode: 'read', scope: null, digest });
+    if (digest) out.push({ mode: 'read', scope: null, canSpend: false, digest });
   }
   for (const entry of (env.MCP_WRITE_TOKENS || '').split(',').map((t) => t.trim()).filter(Boolean)) {
-    let scope: string | null = null;
-    let tokenPart = entry;
-    const scoped = /^(band|user):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(.+)$/i.exec(entry);
-    if (scoped) {
-      scope = `${scoped[1].toLowerCase() === 'band' ? 'bands' : 'users'}/${scoped[2].toLowerCase()}`;
-      tokenPart = scoped[3];
-    }
-    const digest = await parseTokenDigest(tokenPart);
-    if (digest) out.push({ mode: 'write', scope, digest });
+    const cred = await parseWriteCredentialEntry(entry, false);
+    if (cred) out.push(cred);
+  }
+  for (const entry of (env.MCP_SPENDER_TOKENS || '').split(',').map((t) => t.trim()).filter(Boolean)) {
+    const cred = await parseWriteCredentialEntry(entry, true);
+    if (cred) out.push(cred);
   }
   return out;
 }
@@ -1245,8 +2554,12 @@ async function authenticate(req: Request, creds: ConfiguredCredential[]): Promis
   let matched: McpPrincipal | null = null;
   for (const c of creds) {
     if (sameDigest(presented, c.digest)) {
-      if (!matched || (matched.mode === 'read' && c.mode === 'write')) {
-        matched = { mode: c.mode, scope: c.scope };
+      const better =
+        !matched ||
+        (matched.mode === 'read' && c.mode === 'write') ||
+        (matched.mode === c.mode && !matched.canSpend && c.canSpend);
+      if (better) {
+        matched = { mode: c.mode, scope: c.scope, canSpend: c.canSpend };
       }
     }
   }
@@ -1255,7 +2568,7 @@ async function authenticate(req: Request, creds: ConfiguredCredential[]): Promis
 
 // --------------------------------------------------------------------------- POST /mcp
 
-/** `/mcp`: 404 sin MCP_TOKENS ni MCP_WRITE_TOKENS, 401 sin token valido, y despues el protocolo. */
+/** `/mcp`: 404 sin MCP_TOKENS, MCP_WRITE_TOKENS ni MCP_SPENDER_TOKENS; 401 sin token valido, y despues el protocolo. */
 export async function handleMcp(
   req: Request, env: Env, deps: StudioDeps, fetchFn: FetchLike = fetch,
 ): Promise<Response> {
@@ -1316,7 +2629,7 @@ export async function handleMcp(
         result = { tools: toolList(principal.mode) };
         break;
       case 'tools/call':
-        result = await callTool(env, deps, fetchFn, principal, params);
+        result = await callTool(env, deps, fetchFn, principal, url.origin, params);
         break;
       default:
         return rpcError(id, -32601, `Metodo no encontrado: ${message.method.slice(0, 80)}`);

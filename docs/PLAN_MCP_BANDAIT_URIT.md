@@ -82,6 +82,17 @@ Separado de `MCP_TOKENS` (que permanece estrictamente solo lectura de diagnósti
 | `bandait_sesion_vcs` | Lista ramas y commits recientes del historial VCS |
 | `bandait_sesion_aplicar` | Aplica un lote atómico de operaciones DAW (`src/studioOps.ts`) validado con `validateSession`. En `target: "live"` exige `etag` (`If-Match`), crea commit automático en VCS y dispara Broadcast HTTP best-effort a Supabase Realtime (`bandait-studio:<band>` con `senderName`); en `target: "branch"` guarda en una rama aislada sin tocar `session.json` |
 
+### 2.4C Herramientas, etapa 3 — Ingesta Binaria, DSP en Worker e Inspiración con IA (`MCP_SPENDER_TOKENS` / operador)
+
+| Herramienta | Qué hace |
+|---|---|
+| `bandait_asset_importar` | Emite URL firmada `PUT /v1/studio-upload/...` con separación de dominio HMAC-SHA256 o descarga desde `source_url` HTTPS a `assets/`, inspecciona cabeceras reales en R2 y opcionalmente monta `add_asset` + `add_audio_clip` |
+| `bandait_trabajo_lanzar` | Cotiza (`confirm: false`, $0) o lanza (`confirm: true`, exige token spender) trabajos `separate` (`demucs` / `musicai`), `generate` (`lyria`), `accompany` (Replicate vía URiT IA), `master`, `analyze` o `compose` |
+| `bandait_trabajo_estado` | Sondea el progreso del trabajo (copiando hasta 6 stems en `IMPORTING` en una sola llamada) y con `auto_mount: true` monta stems, pistas generadas o clips MIDI en la sesión o rama VCS |
+| `bandait_inspirar_pista` | Genera una pista inspirada en el audio existente de la sesión: `brief_lyria` (recorte WAV 16 kHz mono en memoria -> escucha multimodal Gemini -> Lyria) o `accompany_replicate` (audio-conditioning en Replicate `musicgen_melody` / `stable_audio` vía URiT IA), con soporte de `take_group` para comping |
+| `bandait_sesion_metricas` | Mide LUFS aproximado K-weighted, RMS, pico dBFS, cresta, centroide espectral y balance en 4 bandas directo sobre los WAV en R2 + detección de choques de enmascaramiento ($0) |
+| `bandait_audio_a_midi` | DSP puro en el Worker ($0): Drum Triggering de 3 bandas biquad (GM `36`/`38`/`42`) o transcripción melódica monofónica YIN con ajuste a la escala y `auto_mount` |
+
 ### 2.5 Verificación
 
 - Pruebas con el cliente oficial `@modelcontextprotocol/sdk` (devDependency) contra `handle`, sin
