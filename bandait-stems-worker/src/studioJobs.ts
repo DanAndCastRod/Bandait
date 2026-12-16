@@ -33,6 +33,15 @@ import { anthropic } from './providers/anthropic.ts';
 import { fixedLength, launchMusicAi, musicAiWorkflow, pollMusicAi } from './providers/musicai.ts';
 import type { MusicAiKind } from './providers/musicai.ts';
 import { assertDemucsAvailable, demucsModel, demucsOutputHeaders, launchDemucs, pollDemucs } from './providers/demucs.ts';
+import {
+  ACCOMPANY_MODELS,
+  accompanyModel,
+  accompanyOutputHeaders,
+  assertAccompanyAvailable,
+  launchAccompany,
+  pollAccompany,
+  type AccompanyModel,
+} from './providers/accompany.ts';
 import { signedInputUrl } from './studioInput.ts';
 import { gemini, geminiText } from './providers/gemini.ts';
 import { urit, uritText } from './providers/urit.ts';
@@ -76,32 +85,8 @@ const PENDING_GRACE_MS = 10 * 60 * 1000;
 /** Cabecera que se lee de un audio para conocer su duracion real. */
 const HEADER_PROBE_BYTES = 64 * 1024;
 
-/**
- * Tarifas por defecto para ESTIMAR el costo. NO VERIFICADO: son las cifras de referencia del plan
- * (docs/PLAN_ESTUDIO_BANDAIT.md, seccion 10), sin confirmar con las paginas de precios oficiales.
- * Se cambian con las variables STUDIO_RATE_* sin tocar el codigo.
- *   master:   USD 0,20 por minuto.
- *   separate: USD 0,07 por minuto y stem, con 7 stems: USD 0,49, redondeado a 0,50 por minuto.
- *   demucs:   separate por URiT IA (STUDIO_V2.md 4.8): USD 0,02 por minuto. NO VERIFICADO: las
- *             paginas de Replicate estiman USD 0,02 a 0,04 por cancion (2026-12-14); el costo real
- *             lo informa URiT al terminar y el gasto se ajusta a ese valor.
- *   lyria:    por cancion, como cobra URiT IA (CONTRACT_V1.md 4A): USD 0,04 el clip de 30 s
- *             (lyria-3-clip-preview) y USD 0,08 la cancion (lyria-3.5), sea cual sea su largo.
- *   assist:   USD 0,05 por consulta (unos 3 000 tokens de entrada y 4 000 de salida en un modelo
- *             de USD 2 / USD 10 por millon).
- *   compose:  USD 0,05 por consulta.
- *   chat:     USD 0,03 por vuelta mas USD 0,015 por cada 32 KB completos del cuerpo (conversacion y
- *             estado): una conversacion larga cuesta mas tokens de entrada (STUDIO_V2.md 4.4).
- *   analyze:  USD 0,80 por minuto: el workflow por defecto (stems-workflow-releven-bandait) tambien
- *             separa stems, asi que se cobra como separate (0,50) mas el analisis (0,30). Con un
- *             workflow solo de analisis (MUSICAI_ANALYZE_WORKFLOW) conviene bajar la tarifa.
- *   brief:    USD 0,01 por tramo escuchado (hasta 30 s de audio en una llamada de texto, mas que el
- *             recargo del chat porque cada tramo es una llamada entera con su respuesta JSON) mas
- *             USD 0,03 por la sintesis (STUDIO_V2.md 4.7). NO VERIFICADO contra la factura de URiT;
- *             el costo real se ajusta con usage.estimated_usd cuando URiT lo informa.
- */
 export const DEFAULT_RATES = {
-  masterPerMin: 0.2, separatePerMin: 0.5, demucsPerMin: 0.04, lyriaClip: 0.04, lyriaSong: 0.08, assist: 0.05, compose: 0.05, analyzePerMin: 0.8,
+  masterPerMin: 0.2, separatePerMin: 0.5, demucsPerMin: 0.04, accompanyPerMin: 0.06, lyriaClip: 0.04, lyriaSong: 0.08, assist: 0.05, compose: 0.05, analyzePerMin: 0.8,
   chat: 0.03, chatPer32Kb: 0.015, chatListen: 0.002, briefListen: 0.01, brief: 0.03,
 };
 
@@ -115,7 +100,7 @@ export function briefRates(env: Env): { listen: number; synth: number } {
   return { listen: rate(env.STUDIO_RATE_BRIEF_LISTEN_USD, DEFAULT_RATES.briefListen), synth: rate(env.STUDIO_RATE_BRIEF_USD, DEFAULT_RATES.brief) };
 }
 
-export type JobKind = 'master' | 'separate' | 'generate' | 'assist' | 'compose' | 'analyze' | 'chat' | 'brief';
+export type JobKind = 'master' | 'separate' | 'generate' | 'assist' | 'compose' | 'analyze' | 'chat' | 'brief' | 'accompany';
 
 export interface JobAsset {
   id: string; file: string; kind: 'master' | 'stem' | 'generated'; label: string; role: string | null; size: number;
@@ -132,14 +117,16 @@ export interface Suggestion {
 interface JobRecord {
   job_id: string; kind: JobKind; provider: string; status: 'STARTED' | 'SUCCEEDED' | 'FAILED'; created_at: string;
   user: string | null; cost_usd: number;
-  /** Id del trabajo en Music AI (master, separate, analyze) o en URiT IA (separate con demucs). */
+  /** Id del trabajo en Music AI (master, separate, analyze) o en URiT IA (separate con demucs, accompany). */
   external_id?: string;
   /** Quien corre un trabajo asincrono. Ausente en los registros anteriores a 1.8.0: Music AI. */
-  engine?: SeparateProvider;
-  /** El costo real ya se ajusto al informe del proveedor (demucs): no se vuelve a ajustar. */
+  engine?: SeparateProvider | 'accompany';
+  /** El costo real ya se ajusto al informe del proveedor (demucs/accompany): no se vuelve a ajustar. */
   settled?: boolean;
-  /** Nombre para mostrar del audio de un master. */
+  /** Nombre para mostrar del audio de un master o accompany. */
   label?: string;
+  /** Prompt de generacion para accompany. */
+  prompt?: string;
   /** Salida de Music AI -> id de audio reservado. Fijo desde el primer GET: reintentar pisa el mismo objeto. */
   planned?: Record<string, string>;
   /** Salidas ya copiadas a assets/. */
@@ -174,11 +161,23 @@ interface TrackMetrics {
 }
 interface Metrics { target_lufs: number; master: { lufs: number | null; true_peak_db: number | null }; tracks: TrackMetrics[] }
 
-type JobRequest =
+export interface AccompanyJobRequest {
+  kind: 'accompany';
+  asset_id: string;
+  offset_s: number;
+  duration_s: number;
+  prompt: string;
+  bpm: number;
+  key: string | null;
+  model?: AccompanyModel;
+}
+
+export type JobRequest =
   | { kind: 'master'; asset_id: string; duration_s: number; target_lufs: number }
   | { kind: 'separate'; asset_id: string; duration_s: number; provider: SeparateProvider }
   | ({ kind: 'generate'; provider: 'lyria' | 'suno' } & GenerateRequest)
   | { kind: 'assist'; metrics: Metrics }
+  | AccompanyJobRequest
   | V2JobRequest
   | BriefRequest;
 
@@ -303,6 +302,32 @@ export function validateJobRequest(raw: unknown): JobRequest {
     const o = obj(raw, ['kind', 'metrics']);
     return { kind, metrics: validateMetrics(o.metrics) };
   }
+  if (kind === 'accompany') {
+    const withModel = (raw as Raw).model !== undefined;
+    const o = obj(
+      raw,
+      withModel
+        ? ['kind', 'asset_id', 'offset_s', 'duration_s', 'prompt', 'bpm', 'key', 'model']
+        : ['kind', 'asset_id', 'offset_s', 'duration_s', 'prompt', 'bpm', 'key'],
+    );
+    const prompt = str(o.prompt, 1, MAX_PROMPT);
+    if (!prompt.trim()) bad();
+    let model: AccompanyModel | undefined;
+    if (withModel) {
+      if (typeof o.model !== 'string' || !(ACCOMPANY_MODELS as readonly string[]).includes(o.model)) bad();
+      model = o.model as AccompanyModel;
+    }
+    return {
+      kind,
+      asset_id: ident(o.asset_id),
+      offset_s: num(o.offset_s, 0, MAX_SESSION_SECONDS),
+      duration_s: num(o.duration_s, 1, 240),
+      prompt,
+      bpm: num(o.bpm, 40, 260),
+      key: o.key === null ? null : str(o.key, 1, 12),
+      ...(model ? { model } : {}),
+    };
+  }
   // brief (STUDIO_V2.md 4.7).
   if (kind === 'brief') return validateBrief(raw as Raw);
   // compose, analyze y chat (STUDIO_V2.md 4).
@@ -371,6 +396,9 @@ function rate(value: string | undefined, fallback: number): number {
 export function estimateCost(env: Env, request: JobRequest): { cost: number; seconds: number } {
   if (request.kind === 'master') {
     return { cost: round4((request.duration_s / 60) * rate(env.STUDIO_RATE_MASTER_USD_PER_MIN, DEFAULT_RATES.masterPerMin)), seconds: request.duration_s };
+  }
+  if (request.kind === 'accompany') {
+    return { cost: round4((request.duration_s / 60) * rate(env.STUDIO_RATE_ACCOMPANY_USD_PER_MIN, DEFAULT_RATES.accompanyPerMin)), seconds: request.duration_s };
   }
   if (request.kind === 'separate') {
     const perMin = request.provider === 'demucs'
@@ -608,6 +636,7 @@ function isDemucs(request: JobRequest): boolean {
 /** Lanza ProviderError si el trabajo no se puede lanzar con la configuracion actual. */
 function assertAvailable(env: Env, request: JobRequest): void {
   if (isDemucs(request)) assertDemucsAvailable(env);
+  else if (request.kind === 'accompany') assertAccompanyAvailable(env);
   else if (isAsyncAudioKind(request.kind)) musicAiWorkflow(env, request.kind);
   else if (request.kind === 'generate') GENERATE_PROVIDERS[request.provider].assertAvailable(env);
   else if (request.kind === 'compose' || request.kind === 'chat') {
@@ -679,8 +708,8 @@ async function readListenAudio(ctx: StudioContext, input: { file: string; size: 
 function providerName(env: Env, request: JobRequest): string {
   if (request.kind === 'generate') return request.provider;
   if (request.kind === 'assist' || request.kind === 'compose' || request.kind === 'chat' || request.kind === 'brief') return textProviderName(env);
-  // Demucs corre en URiT IA: el gasto y el registro de eventos lo anotan como `urit`.
-  if (isDemucs(request)) return 'urit';
+  // Demucs y Accompany corren en URiT IA: el gasto y el registro de eventos lo anotan como `urit`.
+  if (isDemucs(request) || request.kind === 'accompany') return 'urit';
   return 'musicai';
 }
 
@@ -709,16 +738,38 @@ async function launchDemucsJob(
   });
 }
 
+async function launchAccompanyJob(
+  ctx: StudioContext, record: JobRecord, input: { file: string; size: number }, req: AccompanyJobRequest,
+): Promise<{ id: string; meta: ProviderMeta }> {
+  const url = await signedInputUrl(ctx.env, ctx.origin, ctx.studioPrefix, ctx.session, input.file, ctx.deps.now().getTime());
+  const ext = input.file.slice(input.file.lastIndexOf('.') + 1);
+  const attempt = (Date.parse(record.created_at) || ctx.deps.now().getTime()).toString(36);
+  return launchAccompany(ctx.env, ctx.fetchFn, {
+    idempotencyKey: `${record.job_id}.${attempt}`,
+    inputUrl: url,
+    contentType: ASSET_CONTENT_TYPES[ext],
+    sizeBytes: input.size,
+    offsetS: req.offset_s,
+    durationS: req.duration_s,
+    prompt: req.prompt,
+    bpm: req.bpm,
+    key: req.key,
+    model: req.model,
+  });
+}
+
 /** Estado del trabajo asincrono en su proveedor. */
 function pollEngine(ctx: StudioContext, record: JobRecord): Promise<AsyncPoll> {
-  return record.engine === 'demucs'
-    ? pollDemucs(ctx.env, ctx.fetchFn, record.external_id!)
-    : pollMusicAi(ctx, record.external_id!);
+  if (record.engine === 'demucs') return pollDemucs(ctx.env, ctx.fetchFn, record.external_id!);
+  if (record.engine === 'accompany') return pollAccompany(ctx.env, ctx.fetchFn, record.external_id!);
+  return pollMusicAi(ctx, record.external_id!);
 }
 
 /** Nombre del proveedor en los textos de error al usuario. */
 function engineLabel(record: JobRecord): string {
-  return record.engine === 'demucs' ? 'Demucs' : 'Music AI';
+  if (record.engine === 'demucs') return 'Demucs';
+  if (record.engine === 'accompany') return 'URiT Accompany';
+  return 'Music AI';
 }
 
 // --------------------------------------------------------------------------- registro de eventos
@@ -748,6 +799,7 @@ function fallbackModel(env: Env, kind: JobKind, provider: string, durationS: num
   if (kind === 'generate' && provider === 'lyria' && durationS !== null) return lyriaModel(env, durationS);
   // separate por URiT IA es Demucs (STUDIO_V2.md 4.8).
   if (kind === 'separate' && provider === 'urit') return demucsModel(env);
+  if (kind === 'accompany') return accompanyModel(env);
   if (isAsyncAudioKind(kind)) return workflowName(env, kind);
   if (provider === 'gemini' || provider === 'anthropic') return (env.ASSIST_MODEL || '').trim() || null;
   return null;
@@ -845,7 +897,7 @@ export async function startJob(req: Request, ctx: StudioContext, estimate: boole
   if ((raw as { kind?: unknown } | null)?.kind !== 'chat' && new TextEncoder().encode(text).byteLength > JOB_BODY_LIMIT) bad();
   const parsed = validateJobRequest(raw);
   const { env } = ctx;
-  assertSpender(env, ctx.user);
+  assertSpender(env, ctx.user, ctx.role);
   try {
     assertAvailable(env, parsed);
   } catch (err) {
@@ -858,8 +910,10 @@ export async function startJob(req: Request, ctx: StudioContext, estimate: boole
     }
     providerFailure(err);
   }
-  // `input`: el audio de assets/ que usa el trabajo (Music AI) o el fragmento que escucha el chat.
-  const input = isAsyncAudioKind(parsed.kind) ? await findAsset(ctx, (parsed as { asset_id: string }).asset_id) : await findListenAsset(ctx, parsed);
+  // `input`: el audio de assets/ que usa el trabajo (Music AI / Demucs / Accompany) o el fragmento que escucha el chat.
+  const input = isAsyncAudioKind(parsed.kind) || parsed.kind === 'accompany'
+    ? await findAsset(ctx, (parsed as { asset_id: string }).asset_id)
+    : await findListenAsset(ctx, parsed);
   // `brief`: los tramos a escuchar, todos comprobados antes de estimar o cobrar.
   const briefInputs = await findBriefAssets(ctx, parsed);
   // master, separate y analyze se cobran por la duracion real del audio en R2, no por la que
@@ -1043,6 +1097,13 @@ async function runProvider(
         record.status = 'SUCCEEDED';
         record.brief = outcome.brief;
       }
+    } else if (request.kind === 'accompany') {
+      const launched = await launchAccompanyJob(ctx, record, input!, request);
+      keep(launched.meta);
+      record.engine = 'accompany';
+      record.external_id = launched.id;
+      record.prompt = request.prompt;
+      record.label = request.prompt.trim().slice(0, 60);
     } else if (request.kind === 'separate' && request.provider === 'demucs') {
       // Demucs por URiT IA (STUDIO_V2.md 4.8): URiT lee el audio de la URL firmada.
       const launched = await launchDemucsJob(ctx, record, input!, request.duration_s);
@@ -1140,29 +1201,37 @@ function mayBeAudioUrl(url: string): boolean {
 class UnsupportedOutput extends Error {}
 
 function notAudioText(record: JobRecord): string {
-  return record.engine === 'demucs'
-    ? 'Demucs devolvió una salida que no es audio WAV, FLAC ni MP3.'
-    : 'Music AI devolvió una salida que no es audio WAV, FLAC ni MP3: revisa las salidas del workflow.';
+  if (record.engine === 'demucs') return 'Demucs devolvió una salida que no es audio WAV, FLAC ni MP3.';
+  if (record.engine === 'accompany') return 'URiT Accompany devolvió una salida que no es audio WAV, FLAC ni MP3.';
+  return 'Music AI devolvió una salida que no es audio WAV, FLAC ni MP3: revisa las salidas del workflow.';
 }
 
 /**
- * Copia una salida del proveedor (Music AI, o Demucs por URiT IA) a assets/. Idempotente: el id
+ * Copia una salida del proveedor (Music AI, Demucs o Accompany por URiT IA) a assets/. Idempotente: el id
  * esta reservado en `record.planned`. El formato sale de los primeros bytes del contenido, no del
  * tipo ni de la URL: un JSON o un contenedor que el Estudio no admite nunca queda guardado como audio.
  */
 async function copyOutput(ctx: StudioContext, record: JobRecord, name: string, url: string): Promise<JobAsset> {
   const NOT_AUDIO = notAudioText(record);
+  const isUritOutput = record.engine === 'demucs' || record.engine === 'accompany';
   let res: Response;
   try {
-    // Las salidas de URiT piden el token de consumidor (pollDemucs ya comprobo que la URL es de URiT).
-    res = await ctx.fetchFn(url, record.engine === 'demucs' ? { headers: demucsOutputHeaders(ctx.env) } : {});
+    const headers = record.engine === 'demucs'
+      ? demucsOutputHeaders(ctx.env)
+      : record.engine === 'accompany'
+        ? accompanyOutputHeaders(ctx.env)
+        : undefined;
+    res = await ctx.fetchFn(url, headers ? { headers } : {});
   } catch {
     throw new ApiError(502, 'asset_copy_failed');
   }
-  // URiT guarda los stems 7 dias (STUDIO_V2.md 4.8): vencidos, no hay reintento que sirva.
-  if (record.engine === 'demucs' && res.status === 410) {
+  if (isUritOutput && res.status === 410) {
     await res.body?.cancel().catch(() => {});
-    throw new UnsupportedOutput('Los stems vencieron en URiT antes de copiarlos. Lánzalo de nuevo.');
+    throw new UnsupportedOutput(
+      record.engine === 'demucs'
+        ? 'Los stems vencieron en URiT antes de copiarlos. Separa de nuevo.'
+        : 'La salida venció en URiT antes de copiarla. Lánzalo de nuevo.',
+    );
   }
   const length = Number(res.headers.get('Content-Length') ?? NaN);
   if (!res.ok || !res.body || !Number.isSafeInteger(length) || length < 1) throw new ApiError(502, 'asset_copy_failed');
@@ -1228,6 +1297,20 @@ async function copyOutput(ctx: StudioContext, record: JobRecord, name: string, u
     const stored = await ctx.env.STEMS.put(key, fixedLength(body, length), { httpMetadata: { contentType: ASSET_CONTENT_TYPES[ext] } });
     if (!stored || stored.size !== length) throw new ApiError(502, 'asset_copy_failed');
   }
+  if (record.kind === 'accompany') {
+    return {
+      id,
+      file,
+      kind: 'generated',
+      label: record.label || 'Pista condicionada',
+      role: null,
+      size: length,
+      channels: null,
+      sample_rate: null,
+      duration_s: null,
+      source: { provider: 'urit', job_id: record.job_id, ...(record.prompt ? { prompt: record.prompt } : {}) },
+    };
+  }
   const stem = STEM_OUTPUTS[name.toLowerCase()];
   const master = record.kind === 'master';
   return {
@@ -1239,13 +1322,12 @@ async function copyOutput(ctx: StudioContext, record: JobRecord, name: string, u
   };
 }
 
-/** Salidas de audio de un trabajo de Music AI terminado: [nombre de la salida, URL]. */
+/** Salidas de audio de un trabajo terminado: [nombre de la salida, URL]. */
 function audioOutputs(kind: JobKind, result: Record<string, unknown>): [string, string][] {
   const urls = Object.entries(result).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1].startsWith('https://'));
   if (kind === 'separate') return urls.filter(([name]) => STEM_OUTPUTS[name.toLowerCase()]);
-  // master: una sola salida de audio. Se descartan las URL que declaran otra cosa (un informe
-  // .json); entre las que quedan vale la unica que se llame "master...", o la unica que haya.
-  // Si hay varias y ninguna se distingue no se adivina: el trabajo falla con un texto claro.
+  if (kind === 'accompany') return urls.filter(([, url]) => mayBeAudioUrl(url));
+  // master: una sola salida de audio.
   const candidates = urls.filter(([, url]) => mayBeAudioUrl(url));
   const named = candidates.filter(([name]) => /master/i.test(name));
   if (named.length === 1) return named;
@@ -1276,9 +1358,6 @@ export async function jobStatus(ctx: StudioContext, jobId: string): Promise<Resp
   const base = { job_id: record.job_id, kind: record.kind };
   const key = jobKey(ctx, jobId);
 
-  // Cada escritura del registro es condicional al etag que se leyo: dos GET simultaneos (dos
-  // integrantes sondeando, o un sondeo que se solapa con una copia larga) no se pisan. El que
-  // pierde no escribe ni copia nada mas: responde segun el registro del que gano.
   let etag = stored.etag;
   const save = async (): Promise<boolean> => {
     const put = await ctx.env.STEMS.put(key, JSON.stringify(record), {
@@ -1296,13 +1375,11 @@ export async function jobStatus(ctx: StudioContext, jobId: string): Promise<Resp
     if (!r.planned) return json(200, { ...base, status: 'STARTED' });
     return json(200, { ...base, status: 'IMPORTING', done: Object.keys(r.copied ?? {}).length, total: Object.keys(r.planned).length });
   };
-  // Registro de eventos: desde la creacion del trabajo hasta este GET.
   const elapsed = () => {
     const ms = ctx.deps.now().getTime() - Date.parse(record.created_at);
     return Number.isFinite(ms) ? ms : null;
   };
   const model = fallbackModel(ctx.env, record.kind, record.provider, null);
-  /** Evento del final, solo si este GET fue el que escribio el registro (el que pierde no anota). */
   const finished = (extra: EventExtra = {}) => {
     if (record.status !== 'SUCCEEDED' && record.status !== 'FAILED') return;
     emitJobEvent(ctx, record, record.status, { model, durationMs: elapsed(), cost: record.cost_usd, ...extra });
@@ -1321,8 +1398,6 @@ export async function jobStatus(ctx: StudioContext, jobId: string): Promise<Resp
     return finalResponse(record);
   };
 
-  // Sin id del proveedor: el POST sigue en curso (espera a Lyria o al modelo, o sube la mezcla a
-  // Music AI), o se interrumpio. Se informa STARTED durante el margen y despues se da por fallido.
   if (!record.external_id) {
     const age = ctx.deps.now().getTime() - Date.parse(record.created_at);
     if (Number.isFinite(age) && age < PENDING_GRACE_MS) return json(200, { ...base, status: 'STARTED' });
@@ -1330,22 +1405,17 @@ export async function jobStatus(ctx: StudioContext, jobId: string): Promise<Resp
   }
 
   const poll = await pollEngine(ctx, record);
-  // Un fallo al consultar (red, 5xx) no es un fallo del trabajo, que ya esta pagado: se informa
-  // STARTED y el siguiente GET vuelve a consultar. Solo un 404 del proveedor es definitivo.
   if (poll.kind === 'transient') {
     if (poll.code) emitJobEvent(ctx, record, 'TRANSIENT', { model, http: poll.http ?? null, code: poll.code, durationMs: elapsed() });
     return json(200, { ...base, status: 'STARTED' });
   }
   if (poll.kind === 'gone') {
-    const who = record.engine === 'demucs' ? 'URiT' : 'Music AI';
+    const who = record.engine === 'demucs' || record.engine === 'accompany' ? 'URiT' : 'Music AI';
     return failed(`${who} ya no tiene este trabajo. Lánzalo de nuevo.`, { http: 404, code: 'job_gone' });
   }
   if (poll.kind === 'failed') return failed(poll.message, { code: 'job_failed', detail: poll.detail });
-  // Cualquier estado intermedio del proveedor (en cola, procesando) se informa como STARTED.
   if (poll.kind === 'running') return json(200, { ...base, status: 'STARTED' });
   const job = { result: poll.result };
-  // Costo real informado por el proveedor (URiT: usage.estimated_usd en estado terminal). Se ajusta
-  // una sola vez, antes de reservar los ids; un fallo al ajustar deja la estimacion ya anotada.
   if (!record.settled && poll.costUsd !== null && poll.costUsd !== undefined) {
     const real = round4(poll.costUsd);
     const slots = usageSlots(ctx);
@@ -1358,9 +1428,6 @@ export async function jobStatus(ctx: StudioContext, jobId: string): Promise<Resp
   }
 
   if (record.kind === 'analyze') {
-    // Salidas JSON del workflow (las de audio no se leen ni se copian) -> Analysis de STUDIO_V2.md 4.2.
-    // strict: una salida que no se pudo descargar ahora (red o 5xx) no sella el trabajo, que ya esta
-    // cobrado y cuyo resultado crudo no se guarda: se informa STARTED y el siguiente GET reintenta.
     let result: Record<string, unknown>;
     try {
       result = await readMusicAiOutputs(Object.entries(job.result), ctx.fetchFn, { strict: true });
@@ -1375,8 +1442,6 @@ export async function jobStatus(ctx: StudioContext, jobId: string): Promise<Resp
     try {
       analysis = buildAnalysis(result as MusicAiResult);
     } catch (err) {
-      // buildAnalysis es defensivo; si aun asi una forma inesperada lo rompe, el trabajo falla con
-      // un texto en vez de responder 500 en cada GET y quedar en STARTED para siempre.
       console.warn(`studio analyze: analisis ilegible (${err instanceof Error ? err.message.slice(0, 120) : 'error'})`);
       return failed('Music AI devolvió un análisis que no se pudo leer.');
     }
@@ -1396,12 +1461,12 @@ export async function jobStatus(ctx: StudioContext, jobId: string): Promise<Resp
       ? 'Music AI no devolvió el audio masterizado: revisa que el workflow de mastering tenga una salida de audio.'
       : record.engine === 'demucs'
         ? 'Demucs no devolvió stems.'
-        : 'Music AI no devolvió stems: revisa que el workflow de separación los tenga como salidas.');
+        : record.engine === 'accompany'
+          ? 'URiT Accompany no devolvió el audio generado.'
+          : 'Music AI no devolvió stems: revisa que el workflow de separación los tenga como salidas.');
   }
   record.copied ??= {};
   if (!record.planned) {
-    // Los ids se reservan con escritura condicional ANTES de copiar: dos primeros GET a la vez no
-    // generan dos juegos de ids (el segundo dejaria audios huerfanos en assets/).
     record.planned = Object.fromEntries(outputs.map(([name]) => [name, ctx.deps.newId('ast')]));
     if (!(await save())) return winner();
   }
@@ -1411,7 +1476,6 @@ export async function jobStatus(ctx: StudioContext, jobId: string): Promise<Resp
       record.copied[next[0]] = await copyOutput(ctx, record, next[0], next[1]);
     } catch (err) {
       if (err instanceof UnsupportedOutput) return failed(err.message, { code: 'unsupported_output' });
-      // La descarga del audio desde Music AI fallo: el trabajo sigue y el siguiente GET reintenta.
       if (err instanceof ApiError && err.message === 'asset_copy_failed') {
         emitJobEvent(ctx, record, 'TRANSIENT', { model, code: 'asset_copy_failed', durationMs: elapsed() });
       }
@@ -1426,4 +1490,138 @@ export async function jobStatus(ctx: StudioContext, jobId: string): Promise<Resp
   }
   record.assets = known.map(([name]) => record.copied![name]);
   return succeeded();
+}
+
+/**
+ * Ejecuta un trabajo `brief` multimodal en memoria (MCP Etapa 3 `bandait_inspirar_pista`) sobre
+ * tramos WAV 16 kHz mono ya recortados de R2, sin dejar archivos temporales en `assets/`, pero con
+ * la misma reserva, ajuste de gasto (`settle`) y registro de eventos que `startJob`.
+ */
+export async function runInMemoryBrief(
+  ctx: StudioContext,
+  request: BriefRequest,
+  wavSegments: readonly Uint8Array[],
+  estimate: boolean,
+): Promise<{
+  quoteOnly?: boolean;
+  estimatedCostUsd: number;
+  bandSpentUsd: number;
+  bandBudgetUsd: number | null;
+  globalSpentUsd: number;
+  globalBudgetUsd: number | null;
+  allowed: boolean;
+  jobId?: string;
+  brief?: StudioBrief;
+  actualCostUsd?: number;
+}> {
+  const { env } = ctx;
+  assertSpender(env, ctx.user, ctx.role);
+  assertAvailable(env, request);
+  const { cost, seconds } = estimateCost(env, request);
+  const slots = usageSlots(ctx);
+  const [bandUsage, globalUsage] = await Promise.all([readUsage(ctx, slots.band), readUsage(ctx, slots.global)]);
+  const allowed = fits(bandUsage.file.total_usd, cost, slots.band.budget) && fits(globalUsage.file.total_usd, cost, slots.global.budget);
+  if (estimate) {
+    return {
+      quoteOnly: true,
+      estimatedCostUsd: cost,
+      bandSpentUsd: bandUsage.file.total_usd,
+      bandBudgetUsd: slots.band.budget,
+      globalSpentUsd: globalUsage.file.total_usd,
+      globalBudgetUsd: slots.global.budget,
+      allowed,
+    };
+  }
+  if (!allowed) throw new ApiError(429, 'quota_exceeded');
+
+  const jobId = ctx.deps.newId('job');
+  const nowIso = ctx.deps.now().toISOString();
+  const startedMs = ctx.deps.now().getTime();
+  const provider = providerName(env, request);
+  const record: JobRecord = {
+    job_id: jobId,
+    kind: 'brief',
+    provider,
+    status: 'STARTED',
+    created_at: nowIso,
+    user: ctx.user,
+    cost_usd: cost,
+  };
+  await env.STEMS.put(jobKey(ctx, jobId), JSON.stringify(record), {
+    httpMetadata: { contentType: 'application/json' },
+    customMetadata: jobMetadata(record),
+    onlyIf: createOnly(),
+  });
+  const entry: UsageEntry = {
+    at: nowIso,
+    job_id: jobId,
+    kind: 'brief',
+    provider,
+    seconds,
+    cost_usd: cost,
+    user: ctx.user ?? 'mcp',
+  };
+  const release = async () => {
+    await releaseUsage(ctx, slots.band, jobId).catch(() => {});
+    await releaseUsage(ctx, slots.global, jobId).catch(() => {});
+    await env.STEMS.delete(jobKey(ctx, jobId)).catch(() => {});
+  };
+  const globalOk = await reserveUsage(ctx, slots.global, { ...entry, scope: ctx.studioPrefix });
+  if (!globalOk) {
+    await release();
+    throw new ApiError(429, 'quota_exceeded');
+  }
+  const bandOk = await reserveUsage(ctx, slots.band, entry);
+  if (!bandOk) {
+    await release();
+    throw new ApiError(429, 'quota_exceeded');
+  }
+
+  const rates = briefRates(env);
+  const tp = textProvider(env);
+  let outcome;
+  try {
+    outcome = await runBrief(request, {
+      json: (call) => tp.json(env, ctx.fetchFn, call),
+      readAudio: async (index) => ({ mime_type: 'audio/wav', data: bytesToBase64(wavSegments[index]) }),
+      listenRate: rates.listen,
+      synthRate: rates.synth,
+    });
+    if (outcome.kind === 'rejected') throw outcome.error;
+  } catch (err) {
+    await release();
+    emitRejected(ctx, record, err, { durationMs: ctx.deps.now().getTime() - startedMs });
+    providerFailure(err);
+  }
+
+  const realCost = round4(outcome.costUsd);
+  if (Math.abs(realCost - record.cost_usd) >= 1e-9) {
+    await settleUsage(ctx, slots.band, jobId, realCost).catch(() => {});
+    await settleUsage(ctx, slots.global, jobId, realCost).catch(() => {});
+    record.cost_usd = realCost;
+  }
+  if (outcome.meta?.requestId) record.urit_request_id = outcome.meta.requestId;
+  if (outcome.kind === 'failed') {
+    record.status = 'FAILED';
+    record.error = outcome.error;
+    await saveJob(ctx, record);
+    emitJobEvent(ctx, record, 'FAILED', { meta: outcome.meta, durationMs: ctx.deps.now().getTime() - startedMs, cost: record.cost_usd });
+    throw new ApiError(502, 'provider_failed', outcome.error);
+  }
+  record.status = 'SUCCEEDED';
+  record.brief = outcome.brief;
+  await saveJob(ctx, record);
+  emitJobEvent(ctx, record, 'SUCCEEDED', { meta: outcome.meta, durationMs: ctx.deps.now().getTime() - startedMs, cost: record.cost_usd });
+
+  return {
+    estimatedCostUsd: cost,
+    bandSpentUsd: round4(bandUsage.file.total_usd + record.cost_usd),
+    bandBudgetUsd: slots.band.budget,
+    globalSpentUsd: round4(globalUsage.file.total_usd + record.cost_usd),
+    globalBudgetUsd: slots.global.budget,
+    allowed: true,
+    jobId,
+    brief: outcome.brief,
+    actualCostUsd: record.cost_usd,
+  };
 }

@@ -1219,6 +1219,25 @@ Llamadas a URiT IA (contrato propio: `URiT/workers/ai/CONTRACT_V1.md`, sección 
 
 Nombres de stems: `vocals`, `drums`, `bass`, `other`, `guitar`, `piano`, con los roles de v1 6.2.
 
+### 4.9 `accompany` condicionado por audio y subida firmada MCP (Worker 1.9.0)
+
+- **`source.provider` del documento (amplía v1 2.2):** el validador del Worker y del Hub admite
+  `"musicai" | "lyria" | "suno" | "demucs" | "urit"`. Los stems separados con Demucs (4.8) llevan
+  `"demucs"`; las pistas generadas por acompañamiento condicionado llevan `"urit"`.
+- **Trabajo `accompany` (`POST .../jobs`):** genera una pista instrumental condicionada por un
+  tramo de audio real de `assets/` a través de URiT IA (`POST {URIT_AI_URL}/v1/audio/accompany` y
+  `GET {URIT_AI_URL}/v1/audio/accompany/{id}`, modelos en Replicate `musicgen_melody` por defecto o
+  `stable_audio`, variable `STUDIO_ACCOMPANY_MODEL`).
+  - Cuerpo: `{ kind: "accompany", asset_id, offset_s, duration_s (4..30), prompt, bpm, key, model? }`.
+  - Exige `URIT_AI_TOKEN` y `STUDIO_INPUT_URL_KEY` (entrega la URL firmada de 3.4 a URiT). Tarifa
+    por minuto de audio generado: `STUDIO_RATE_ACCOMPANY_USD_PER_MIN` (por defecto `0.06`), ajustada
+    al `usage.estimated_usd` informado por URiT al terminar.
+- **Subida firmada para agentes MCP (`PUT /v1/studio-upload/{scope}/{uuid}/{session}/{file}?exp=<unix>&sig=<hex>`):**
+  emitida por `bandait_asset_importar` (MCP Etapa 3) con HMAC-SHA256 y separación de dominio
+  `"upload\n{path}\n{exp}"` (distinta de `studio-input`, por lo que una URL de lectura nunca sirve
+  para escribir). Guarda el binario de forma inmutable en `assets/` con las mismas validaciones de
+  tamaño (`<= 200 MB`) y cabecera que `PUT .../assets/{asset}`.
+
 ## 5. Variables del Worker (se suman a v1 8)
 
 | Nombre | Tipo | Uso |
@@ -1234,7 +1253,10 @@ Nombres de stems: `vocals`, `drums`, `bass`, `other`, `guitar`, `piano`, con los
 | `STUDIO_RATE_BRIEF_LISTEN_USD`, `STUDIO_RATE_BRIEF_USD` | variables | tarifas de `brief` (4.7): por tramo escuchado y por la síntesis. `brief` también exige `STUDIO_CHAT_LISTEN` = `"1"` |
 | `STUDIO_RATE_DEMUCS_USD_PER_MIN` | variable | tarifa de `separate` con `demucs` (4.8), por minuto de audio |
 | `STUDIO_DEMUCS_MODEL` | variable | modelo de Demucs: `htdemucs_ft` (por defecto) o `htdemucs_6s` |
-| `STUDIO_INPUT_URL_KEY` | secreto | firma de las URL de entrada (3.4). No es una clave de proveedor |
+| `STUDIO_RATE_ACCOMPANY_USD_PER_MIN` | variable | tarifa de `accompany` (4.9), por minuto de audio generado (por defecto `0.06`) |
+| `STUDIO_ACCOMPANY_MODEL` | variable | modelo de `accompany`: `musicgen_melody` (por defecto) o `stable_audio` |
+| `STUDIO_INPUT_URL_KEY` | secreto | firma de las URL de entrada (3.4) y de subida MCP (4.9). No es una clave de proveedor |
+| `MCP_SPENDER_TOKENS` | secreto | tokens MCP Etapa 3 con autorización explícita de gasto IA (`confirm: true`) |
 
 `compose` y `chat` usan las mismas variables del proveedor que `assist` (`ASSIST_PROVIDER`,
 `URIT_AI_TOKEN`, `URIT_AI_URL`, `URIT_AI_CONSUMER`, `ASSIST_API_KEY`, `ASSIST_MODEL` solo con

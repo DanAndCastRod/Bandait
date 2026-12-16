@@ -121,9 +121,19 @@ function setup(vars: Partial<Env> = {}) {
   const waited: Promise<unknown>[] = [];
   const deps = { now: () => clock.now, newId: (prefix: string) => `${prefix}_t${++ids}`, waitUntil: (p: Promise<unknown>) => { waited.push(p); } };
   const broadcasts: Array<{ url: string; body: unknown; auth: string | null }> = [];
-  const world = { music: (): Response => Response.json({}), realtimeStatus: 202 };
+  const world = {
+    music: (): Response => Response.json({}),
+    text: (_body: unknown): Response => Response.json({}),
+    separateLaunch: (_body: unknown): Response => Response.json({ id: 'sep_1', status: 'queued' }, { status: 202 }),
+    separatePoll: (): Response => Response.json({ id: 'sep_1', status: 'processing' }),
+    accompanyLaunch: (_body: unknown): Response => Response.json({ id: 'acc_1', status: 'queued' }, { status: 202 }),
+    accompanyPoll: (): Response => Response.json({ id: 'acc_1', status: 'processing' }),
+    outputs: new Map<string, () => Response>(),
+    realtimeStatus: 202,
+  };
   const fetchFn = async (url: string, init?: RequestInit): Promise<Response> => {
     const headers = new Headers(init?.headers);
+    if (world.outputs.has(url)) return world.outputs.get(url)!();
     if (url.endsWith('/realtime/v1/api/broadcast')) {
       broadcasts.push({ url, body: JSON.parse(String(init?.body || '{}')), auth: headers.get('Authorization') });
       return new Response('{}', { status: world.realtimeStatus });
@@ -134,6 +144,15 @@ function setup(vars: Partial<Env> = {}) {
       return Response.json('Owner');
     }
     if (url === 'https://ai.urit.services/v1/music') return world.music();
+    if (url === 'https://ai.urit.services/v1/text') return world.text(JSON.parse(String(init?.body || '{}')));
+    if (url === 'https://ai.urit.services/v1/audio/separate' && init?.method === 'POST') {
+      return world.separateLaunch(JSON.parse(String(init?.body || '{}')));
+    }
+    if (url.startsWith('https://ai.urit.services/v1/audio/separate/')) return world.separatePoll();
+    if (url === 'https://ai.urit.services/v1/audio/accompany' && init?.method === 'POST') {
+      return world.accompanyLaunch(JSON.parse(String(init?.body || '{}')));
+    }
+    if (url.startsWith('https://ai.urit.services/v1/audio/accompany/')) return world.accompanyPoll();
     throw new Error(`llamada inesperada: ${url}`);
   };
   const studio = (method: string, path: string, body?: unknown) => {
@@ -290,7 +309,7 @@ test('cliente oficial: initialize, tools/list con anotaciones de solo lectura', 
   const { connect } = setup();
   const client = await connect();
   assert.equal(client.getServerVersion()?.name, 'bandait');
-  assert.equal(client.getServerVersion()?.version, '1.8.0');
+  assert.equal(client.getServerVersion()?.version, '1.9.0');
   assert.match(client.getInstructions() || '', /solo lectura/);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name), [
@@ -362,7 +381,7 @@ test('herramientas con R2 simulado; ninguna respuesta trae tokens, prompts ni au
   };
 
   const salud = await call('bandait_salud');
-  assert.equal(salud.version, '1.8.0');
+  assert.equal(salud.version, '1.9.0');
   assert.equal(salud.proveedores.urit_ai.configurado, true);
   assert.equal(salud.proveedores.musicai.configurado, false);
   assert.deepEqual(salud.topes_usd, { por_banda_mensual: 20, global_mensual: 30 });
@@ -664,4 +683,312 @@ test('MCP Etapa 2: bandait_sesion_aplicar en live (If-Match, VCS auto-commit, Re
 
   await client.close();
 });
+
+// --------------------------------------------------------------------------- MCP Etapa 3
+
+function makeSynthWavBytes(durationS = 4, freqHz = 110, sr = 24000): Uint8Array {
+  const samples = new Float32Array(Math.floor(sr * durationS));
+  for (let i = 0; i < samples.length; i++) {
+    // Mezcla nota grave (freqHz) + golpe de bombo cada 0.5 s (120 BPM)
+    const beatPhase = (i / sr) % 0.5;
+    const kick = beatPhase < 0.06 ? 0.65 * Math.exp(-beatPhase * 45) * Math.sin(2 * Math.PI * 65 * beatPhase) : 0;
+    samples[i] = 0.35 * Math.sin((2 * Math.PI * freqHz * i) / sr) + kick;
+  }
+  const dataBytes = samples.length * 2;
+  const out = new Uint8Array(44 + dataBytes);
+  const view = new DataView(out.buffer);
+  const putTag = (at: number, s: string) => {
+    for (let i = 0; i < s.length; i++) out[at + i] = s.charCodeAt(i);
+  };
+  putTag(0, 'RIFF');
+  view.setUint32(4, 36 + dataBytes, true);
+  putTag(8, 'WAVE');
+  putTag(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sr, true);
+  view.setUint32(28, sr * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  putTag(36, 'data');
+  view.setUint32(40, dataBytes, true);
+  for (let i = 0; i < samples.length; i++) {
+    const c = Math.max(-1, Math.min(1, samples[i]));
+    view.setInt16(44 + i * 2, c < 0 ? Math.round(c * 32768) : Math.round(c * 32767), true);
+  }
+  return out;
+}
+
+test('MCP Etapa 3: bandait_asset_importar con PUT firmado (/v1/studio-upload), telemetria DSP y Audio->MIDI', async () => {
+  const { bucket, env, deps, connect, flush } = setup({
+    MCP_WRITE_TOKENS: MCP_WRITE_TOKEN,
+    STUDIO_INPUT_URL_KEY: 'clave-firma-estudio-etapa-3-secreta',
+  });
+  bucket.write(`bands/${BAND}/studio/ses_live/session.json`, sampleSessionDoc('ses_live'));
+
+  const client = await connect(MCP_WRITE_TOKEN);
+
+  // 1. Pedir URL firmada de subida
+  const step1 = (await client.callTool({
+    name: 'bandait_asset_importar',
+    arguments: { band: BAND, session: 'ses_live', ext: 'wav', asset_id: 'ast_maqueta' },
+  })).structuredContent as Record<string, any>;
+  assert.equal(step1.mode, 'signed_put');
+  assert.equal(step1.asset_id, 'ast_maqueta');
+  assert.match(step1.upload_url, /\/v1\/studio-upload\/bands\//);
+
+  const wavBytes = makeSynthWavBytes(4, 110, 24000);
+
+  // Firma alterada -> 403 bad_signature
+  const badUrl = step1.upload_url.replace(/sig=[0-9a-f]{4}/, 'sig=0000');
+  const badPut = await handle(
+    new Request(badUrl, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'audio/wav', 'Content-Length': String(wavBytes.byteLength) },
+      body: wavBytes,
+    }),
+    env,
+    fetch,
+    deps,
+  );
+  assert.equal(badPut.status, 403);
+
+  // PUT valido -> 200 en R2
+  const okPut = await handle(
+    new Request(step1.upload_url, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'audio/wav', 'Content-Length': String(wavBytes.byteLength) },
+      body: wavBytes,
+    }),
+    env,
+    fetch,
+    deps,
+  );
+  assert.equal(okPut.status, 200);
+
+  // 2. Finalizar e inyectar en Pista Guitarra existente
+  const step2 = (await client.callTool({
+    name: 'bandait_asset_importar',
+    arguments: {
+      band: BAND,
+      session: 'ses_live',
+      ext: 'wav',
+      asset_id: 'ast_maqueta',
+      label: 'Maqueta Base',
+      finalize: true,
+      auto_mount: true,
+      track_id: 'trk_gtr',
+    },
+  })).structuredContent as Record<string, any>;
+  assert.equal(step2.mode, 'ready');
+  assert.equal(step2.asset.duration_s, 4);
+  assert.equal(step2.asset.sample_rate, 24000);
+  assert.equal(step2.mounted.ok, true);
+  await flush();
+
+  // 3. Medir telemetria acustica real sobre la sesion
+  const metrics = (await client.callTool({
+    name: 'bandait_sesion_metricas',
+    arguments: { band: BAND, session: 'ses_live', start_s: 0, window_s: 4 },
+  })).structuredContent as Record<string, any>;
+  assert.equal(metrics.tracks.length, 1);
+  assert.ok(metrics.tracks[0].telemetry_pre_fader.lufs_approx > -30);
+
+  // 4. Transcribir bateria (Drum Trigger) y linea melodica (YIN) a MIDI con auto_mount
+  const drumMidi = (await client.callTool({
+    name: 'bandait_audio_a_midi',
+    arguments: {
+      band: BAND,
+      session: 'ses_live',
+      asset_id: 'ast_maqueta',
+      mode: 'drums',
+      start_bar: 1,
+      bars: 2,
+      sensitivity: 0.7,
+      auto_mount: true,
+      track_name: 'Trigger Bombo',
+    },
+  })).structuredContent as Record<string, any>;
+  assert.ok(drumMidi.note_count > 0);
+  assert.equal(drumMidi.mounted.ok, true);
+
+  const bassMidi = (await client.callTool({
+    name: 'bandait_audio_a_midi',
+    arguments: {
+      band: BAND,
+      session: 'ses_live',
+      asset_id: 'ast_maqueta',
+      mode: 'melodic',
+      start_bar: 1,
+      bars: 2,
+      auto_mount: true,
+      track_name: 'Bajo YIN',
+    },
+  })).structuredContent as Record<string, any>;
+  assert.ok(bassMidi.note_count > 0);
+  assert.equal(bassMidi.mounted.ok, true);
+
+  const finalDoc = bucket.json(`bands/${BAND}/studio/ses_live/session.json`) as Record<string, any>;
+  assert.equal(finalDoc.tracks.length, 3);
+  await client.close();
+});
+
+test('MCP Etapa 3: control de gasto (spender), Demucs/Accompany con auto_mount y bandait_inspirar_pista (brief_lyria)', async () => {
+  const SCOPED_NO_SPEND = 'mcp-scoped-nospend-token-0123456789';
+  const { bucket, world, connect, flush } = setup({
+    MCP_WRITE_TOKENS: `band:${BAND}:${SCOPED_NO_SPEND}`,
+    MCP_SPENDER_TOKENS: MCP_WRITE_TOKEN,
+    STUDIO_INPUT_URL_KEY: 'clave-firma-estudio-etapa-3-secreta',
+    STUDIO_CHAT_LISTEN: '1',
+  });
+  const wavBytes = makeSynthWavBytes(6, 110, 24000);
+  await bucket.put(`bands/${BAND}/studio/ses_live/assets/ast_ref.wav`, wavBytes);
+  const doc = sampleSessionDoc('ses_live');
+  (doc.assets as any[]).push({
+    id: 'ast_ref',
+    file: 'ast_ref.wav',
+    kind: 'import',
+    label: 'Referencia',
+    channels: 1,
+    sample_rate: 24000,
+    duration_s: 6,
+    size: wavBytes.byteLength,
+    source: null,
+  });
+  bucket.write(`bands/${BAND}/studio/ses_live/session.json`, doc);
+
+  // 1. Token acotado sin spender: puede cotizar (confirm=false, $0), pero falla con forbidden_spender en confirm=true
+  const scopedClient = await connect(SCOPED_NO_SPEND);
+  const quote = (await scopedClient.callTool({
+    name: 'bandait_trabajo_lanzar',
+    arguments: { band: BAND, session: 'ses_live', kind: 'separate', asset_id: 'ast_ref', provider: 'demucs' },
+  })).structuredContent as Record<string, any>;
+  assert.equal(quote.quote_only, true);
+  assert.ok(quote.estimated_cost_usd > 0);
+
+  const forbidden = await scopedClient.callTool({
+    name: 'bandait_trabajo_lanzar',
+    arguments: { band: BAND, session: 'ses_live', kind: 'separate', asset_id: 'ast_ref', provider: 'demucs', confirm: true },
+  });
+  assert.equal(forbidden.isError, true);
+  assert.match(String((forbidden.content as any)[0].text), /forbidden_spender/);
+  await scopedClient.close();
+
+  // 2. Token operador spender: lanza Accompany (Replicate via URiT) y monta salida con bandait_trabajo_estado
+  const outWav = makeSynthWavBytes(4, 220, 24000);
+  const outResp = () =>
+    new Response(outWav, {
+      status: 200,
+      headers: { 'Content-Type': 'audio/wav', 'Content-Length': String(outWav.byteLength) },
+    });
+  world.outputs.set('https://ai.urit.services/v1/audio/accompany/acc_1/output.wav', outResp);
+  world.accompanyPoll = () =>
+    Response.json({
+      id: 'acc_1',
+      status: 'succeeded',
+      outputs: { accompaniment: { url: 'https://ai.urit.services/v1/audio/accompany/acc_1/output.wav' } },
+      usage: { estimated_usd: 0.015 },
+    });
+
+  const opClient = await connect(MCP_WRITE_TOKEN);
+  const accLaunch = (await opClient.callTool({
+    name: 'bandait_inspirar_pista',
+    arguments: {
+      band: BAND,
+      session: 'ses_live',
+      source_asset_id: 'ast_ref',
+      prompt: 'Arpegio synth rock ochentero',
+      mode: 'accompany_replicate',
+      accompany_model: 'musicgen_melody',
+      start_bar: 1,
+      bars: 2,
+      confirm: true,
+    },
+  })).structuredContent as Record<string, any>;
+  assert.equal(accLaunch.quote_only, false);
+  assert.ok(accLaunch.job_id);
+
+  const accPolled = (await opClient.callTool({
+    name: 'bandait_trabajo_estado',
+    arguments: {
+      band: BAND,
+      session: 'ses_live',
+      job: accLaunch.job_id,
+      auto_mount: true,
+      track_name: 'Synth Condicionado Replicate',
+      take_group: 'tk_variaciones',
+    },
+  })).structuredContent as Record<string, any>;
+  assert.equal(accPolled.status, 'SUCCEEDED');
+  assert.equal(accPolled.mounted.ok, true);
+
+  // 3. bandait_inspirar_pista en modo brief_lyria: escucha WAV 16k en memoria -> sintetiza prompt -> genera en Lyria -> monta en el mismo take_group
+  world.text = (body: any) => {
+    const isListen = JSON.stringify(body).includes('audio/wav');
+    const jsonPayload = isListen
+      ? {
+          key: 'Am',
+          tempo_feel: 'pulso firme a 120 BPM',
+          intensity: 6,
+          energy_curve: 'estable',
+          style: 'indie synth rock',
+          instruments: ['bajo', 'bombo'],
+          register_space: 'registro agudo libre arriba de 1.5 kHz',
+          harmony: 'pedal en La menor',
+        }
+      : {
+          lyria_prompt: 'shimmering high-register analog synth pad in A minor at 120 BPM leaving low end clean',
+          summary_es: 'Se detecto bajo y bombo; se genera pad agudo complementario.',
+          key: 'Am',
+          bpm: 120,
+          intensity: 6,
+          style: 'indie synth rock',
+          instruments_present: ['bajo', 'bombo'],
+          instruments_to_add: ['pad analogico agudo'],
+          instruments_to_avoid: ['sub-bajo'],
+        };
+    return Response.json({ id: 'ai_brief_1', output: { json: jsonPayload }, usage: { estimated_usd: '0.008000' }, finish_reason: 'stop' });
+  };
+  const lyriaB64 = Buffer.from(outWav).toString('base64');
+  world.music = () =>
+    Response.json({
+      id: 'ai_lyria_1',
+      model: 'lyria-3-clip-preview',
+      output: { audio: { mime_type: 'audio/wav', data: lyriaB64, bytes: outWav.byteLength }, text: 'pad' },
+      usage: { songs: 1, estimated_usd: '0.040000' },
+      finish_reason: 'stop',
+    });
+
+  const inspired = (await opClient.callTool({
+    name: 'bandait_inspirar_pista',
+    arguments: {
+      band: BAND,
+      session: 'ses_live',
+      source_asset_id: 'ast_ref',
+      prompt: 'Pad atmosferico complementario',
+      mode: 'brief_lyria',
+      start_bar: 1,
+      bars: 2,
+      confirm: true,
+      auto_mount: true,
+      track_id: accPolled.mounted.applied.find((a: any) => a.op === 'add_audio_track').created_id,
+      take_group: 'tk_variaciones',
+    },
+  })).structuredContent as Record<string, any>;
+  assert.equal(inspired.quote_only, false);
+  assert.equal(inspired.generate_job.status, 'SUCCEEDED');
+  assert.equal(inspired.mounted.ok, true);
+  await flush();
+
+  const updatedDoc = bucket.json(`bands/${BAND}/studio/ses_live/session.json`) as Record<string, any>;
+  const compTrack = updatedDoc.tracks.find((t: any) => t.name === 'Synth Condicionado Replicate');
+  assert.equal(compTrack.clips.length, 2);
+  // Al montar la segunda toma activa en tk_variaciones, la primera pasa a active=false (comping limpio)
+  assert.equal(compTrack.clips.filter((c: any) => c.active).length, 1);
+  assert.equal(compTrack.clips.filter((c: any) => c.take_group === 'tk_variaciones').length, 2);
+
+  await opClient.close();
+});
+
 

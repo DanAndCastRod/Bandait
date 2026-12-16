@@ -383,13 +383,26 @@ como `users/<uuid>`.
 
 ### Etapa 2 — Colaboración DAW (`MCP_WRITE_TOKENS`)
 
-Para que un agente externo (Antigravity, Claude Code CLI, etc.) lea y edite sesiones del Estudio DAW en vivo sin romper la garantía de solo lectura de `MCP_TOKENS`, se configura un secreto separado `MCP_WRITE_TOKENS` (formato `<token>`, `sha256:<64 hex>`, `band:<uuid>:sha256:<64 hex>` o `user:<uuid>:sha256:<64 hex>`).
+Para que un agente externo (Antigravity, Claude Code CLI, etc.) lea y edite sesiones del Estudio DAW en vivo sin romper la garantía de solo lectura de `MCP_TOKENS`, se configura un secreto separado `MCP_WRITE_TOKENS` (formato `[spender:|nospend:][band:<uuid>:|user:<uuid>:]<token|sha256:<64 hex>>`).
 
 | Herramienta | Argumentos | Qué hace |
 |---|---|---|
 | `bandait_sesion_leer` | `band`, `session`, `branch` (opcional) | devuelve el `SessionDocument` completo, `etag` actual y ramas VCS (sin audio binario) |
 | `bandait_sesion_vcs` | `band`, `session`, `limite` (opcional) | lista las ramas y los commits recientes del historial VCS |
-| `bandait_sesion_aplicar` | `band`, `session`, `ops[]`, `etag` (en `live`), `target` (`live` \| `branch`), `branch`, `message`, `actor` | aplica un lote atómico (1 a 32 operaciones DAW) validado con `validateSession`, guarda commit automático en VCS y emite Broadcast HTTP a Supabase Realtime (`bandait-studio:<band>`) para reflejar el cambio en vivo en el Hub Web |
+| `bandait_sesion_aplicar` | `band`, `session`, `ops[]`, `etag` (en `live`), `target` (`live` \| `branch`), `branch`, `message`, `actor` | aplica un lote atómico (1 a 32 operaciones DAW: incluye `add_asset`, `add_audio_clip`, `set_clip_take`, pistas, MIDI, FX, acordes y marcadores) validado con `validateSession`, guarda commit automático en VCS y emite Broadcast HTTP a Supabase Realtime (`bandait-studio:<band>`) |
+
+### Etapa 3 — Ingesta Binaria, DSP en Worker e Inspiración Musical con IA (`MCP_SPENDER_TOKENS` / operador)
+
+Las herramientas que ejecutan trabajos con costo en proveedores externos cotizan gratis por omisión (`confirm: false`) y solo reservan/gastan cuota cuando se envía `confirm: true` con un token autorizado para gasto (un token de operador sin alcance en `MCP_WRITE_TOKENS`, una entrada con prefijo `spender:` o cualquier token en `MCP_SPENDER_TOKENS`).
+
+| Herramienta | Argumentos principales | Qué hace |
+|---|---|---|
+| `bandait_asset_importar` | `band`, `session`, `ext`, `asset_id?`, `source_url?`, `finalize?`, `auto_mount?` | emite URL firmada `PUT /v1/studio-upload/...` (hasta 200 MB sin base64) o descarga desde `source_url`, inspecciona cabeceras reales en R2 y opcionalmente monta `add_asset` + `add_audio_clip` |
+| `bandait_trabajo_lanzar` | `band`, `session`, `kind` (`separate`, `generate`, `accompany`, `master`, `analyze`, `compose`), `confirm?` | cotiza (`confirm=false`) o lanza (`confirm=true`) trabajos de IA completando automáticamente BPM, tono y duración desde la sesión |
+| `bandait_trabajo_estado` | `band`, `session`, `job`, `auto_mount?`, `take_group?` | sondea el trabajo (avanzando hasta 6 copias de stems en `IMPORTING` en una sola llamada) y con `auto_mount=true` monta stems, audios o notas MIDI en la sesión o rama VCS |
+| `bandait_inspirar_pista` | `band`, `session`, `source_asset_id`, `prompt`, `mode` (`brief_lyria` \| `accompany_replicate`), `start_bar?`, `bars?`, `confirm?`, `auto_mount?` | genera una pista inspirada en el audio existente: en `brief_lyria` recorta el WAV a 16 kHz mono en memoria, mide su espectro, hace que Gemini escuche los tramos y genera la pista complementaria en Lyria; en `accompany_replicate` condiciona directamente por onda en Replicate (`musicgen_melody` / `stable_audio`) vía URiT IA |
+| `bandait_sesion_metricas` | `band`, `session`, `branch?`, `start_s?`, `window_s?` | mide sonoridad aproximada K-weighted (LUFS), RMS, pico dBFS, cresta, centroide espectral y 4 bandas sobre los WAV en R2 + alertas de enmascaramiento ($0) |
+| `bandait_audio_a_midi` | `band`, `session`, `asset_id`, `mode` (`drums` \| `melodic`), `start_bar?`, `bars?`, `auto_mount?` | extrae Drum Triggers GM (`36`/`38`/`42`) por 3 bandas biquad o transcripción monofónica YIN ajustada a la escala en el Worker ($0) y opcionalmente monta la pista MIDI |
 
 ## Variables y secretos
 
@@ -398,7 +411,7 @@ Variables (en `wrangler.jsonc`, públicas): `SUPABASE_URL`, `SUPABASE_ANON_KEY`,
 `MUSICAI_MASTER_WORKFLOW`, `MUSICAI_MASTER_LUFS_PARAM`, `ASSIST_PROVIDER` (`urit`; también `gemini` o `anthropic`), `URIT_AI_URL` (`https://ai.urit.services`), `URIT_AI_CONSUMER` (`bandait`),
 `ASSIST_MODEL` (vacío: con `urit` manda la cadena de modelos de URiT; con `gemini`, `gemini-flash-latest`; con `anthropic`, `claude-sonnet-5-5`), `STUDIO_MONTHLY_BUDGET_USD`,
 `STUDIO_GLOBAL_MONTHLY_BUDGET_USD`, `STUDIO_SPENDER_UIDS` y, opcionales,
-`LYRIA_CLIP_MODEL`, `LYRIA_SONG_MODEL`, `STUDIO_DEMUCS_MODEL` (`htdemucs_ft` por defecto, o `htdemucs_6s`) y las tarifas `STUDIO_RATE_*` (entre ellas `STUDIO_RATE_DEMUCS_USD_PER_MIN`, 0.04).
+`LYRIA_CLIP_MODEL`, `LYRIA_SONG_MODEL`, `STUDIO_DEMUCS_MODEL` (`htdemucs_ft` por defecto, o `htdemucs_6s`), `STUDIO_ACCOMPANY_MODEL` (`musicgen_melody` o `stable_audio`) y las tarifas `STUDIO_RATE_*` (entre ellas `STUDIO_RATE_DEMUCS_USD_PER_MIN`, 0.04, y `STUDIO_RATE_ACCOMPANY_USD_PER_MIN`, 0.06).
 
 Secretos (nunca en el repositorio; `npx wrangler secret put <NOMBRE>`). El navegador no recibe
 ninguno:
@@ -406,14 +419,14 @@ ninguno:
 | Secreto | Para qué | Sin él |
 |---|---|---|
 | `MUSICAI_API_KEY` | análisis de canciones; trabajos `master`, `separate` y `analyze` | 503 `analysis_unavailable` / `provider_unavailable` |
-| `URIT_AI_TOKEN` | `separate` con `provider: "demucs"` (Demucs en Replicate, administrado por URiT; la clave de Replicate vive en URiT, nunca aquí), `generate` con Lyria, y `assist`, `compose` y `chat` con `ASSIST_PROVIDER` `urit` (token del consumidor `bandait` en URiT IA; ClipVault `urit-ai-credentials/bandait_token`) | 503 `provider_unavailable` |
+| `URIT_AI_TOKEN` | `separate` con `provider: "demucs"`, `accompany` condicionado por audio (Replicate administrado por URiT; la clave de Replicate vive en URiT, nunca aquí), `generate` con Lyria, y `assist`, `compose`, `chat` y `brief` con `ASSIST_PROVIDER` `urit` | 503 `provider_unavailable` |
 | `GEMINI_API_KEY` | opcional: solo `assist`, `compose` y `chat` con `ASSIST_PROVIDER` `gemini` (alternativa directa). Lyria ya no la usa | 503 `provider_unavailable` con `gemini` |
 | `ASSIST_API_KEY` | opcional: `assist`, `compose` y `chat` con `gemini` (si falta, usa `GEMINI_API_KEY`), o `assist` con `anthropic` (clave de Anthropic) | 503 `provider_unavailable` |
 | `SUNO_API_KEY` | futuro: hoy `suno` responde 501 aunque exista | no aplica |
-| `STUDIO_INPUT_URL_KEY` | firma las URL `/v1/studio-input/...` con que URiT IA lee el audio de `separate` con Demucs (32 bytes aleatorios o más) | 503 `provider_unavailable` con `demucs` |
-| `MCP_TOKENS` | acceso al MCP de operador (`POST /mcp`); tokens separados por coma, mejor como `sha256:<hex>`. ClipVault `bandait-mcp-token` | `/mcp` responde 404 |
-
-No hay `service_role` de Supabase en ningún lado: `SUPABASE_ANON_KEY` es la clave publicable.
+| `STUDIO_INPUT_URL_KEY` | firma las URL `/v1/studio-input/...` (lectura de URiT IA para Demucs/Accompany) y `/v1/studio-upload/...` (subida binaria MCP Etapa 3 con separación de dominio) | 503 `provider_unavailable` con `demucs`/`accompany` |
+| `MCP_TOKENS` | acceso solo lectura al MCP de operador (`POST /mcp`); tokens separados por coma, mejor como `sha256:<hex>` | `/mcp` responde 404 si tampoco hay tokens de escritura |
+| `MCP_WRITE_TOKENS` | acceso MCP Etapa 2/3 para lectura y edición DAW; sin alcance habilita gasto de operador salvo prefijo `nospend:`; con alcance `band:`/`user:` no gasta salvo prefijo `spender:` | herramientas de escritura ocultas |
+| `MCP_SPENDER_TOKENS` | opcional: tokens MCP con permiso explícito para confirmar gasto de IA (`confirm: true`), con o sin alcance `band:`/`user:` | se usa la regla de `MCP_WRITE_TOKENS` |
 
 ## Desarrollo y despliegue
 

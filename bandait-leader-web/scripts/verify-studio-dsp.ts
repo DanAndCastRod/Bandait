@@ -33,10 +33,12 @@ import {
   detectChordsViterbi,
   detectKeyLocal,
   detectPitchYin,
+  detectTransients,
   downmixMono,
   measureLoudnessSummary,
   planPhaseAlignment,
 } from '../src/services/studio/dspMath.ts'
+import { extractDrumTriggersToMidi } from '../src/services/studio/drumTrigger.ts'
 import { measureLoudnessInChunks } from '../src/services/studio/dspAnalysisClient.ts'
 import {
   BUTTERWORTH_Q_DB,
@@ -61,13 +63,18 @@ import { optimizeBarkMixUnmasking } from '../src/services/studio/mixOptimizer.ts
 import { synthesizeClickGuideMono } from '../src/services/studio/productionTools.ts'
 import {
   STUDIO_LIMITER_LOOKAHEAD_MS,
+  STUDIO_PROVIDERS,
   defaultFx,
   defaultTrack,
   parseSession,
   serializeSession,
+  type StudioClip,
   type StudioMaster,
   type StudioSession,
 } from '../src/services/studio/session.ts'
+import { cycleTakeInGroup, groupOverlappingClipsAsTakes } from '../src/services/studio/sessionOps.ts'
+import { studioToSongPatch } from '../src/services/studio/songStudioBridge.ts'
+import { computeClipGridAlignment } from '../src/services/studio/waveOps.ts'
 import { encodeWav24, parseWavHeader } from '../src/services/wav.ts'
 
 let passed = 0
@@ -671,6 +678,143 @@ await check('Optimizador Bark: sin muestras no pone HPF a ciegas; con muestras s
   assert.ok(t2 && t2.fx.length <= 5, 'la cadena no pasa del maximo')
   const roundTrip = parseSession(JSON.parse(JSON.stringify(serializeSession(res.session))))
   assert.equal(roundTrip.tracks.length, res.session.tracks.length, 'la sesion optimizada se guarda y se vuelve a leer')
+})
+
+console.log('\n9. Etapa 3 DAW: Proveedores Demucs/URiT, Auto-Warp a rejilla, Drum Trigger MIDI, Comping y Puente a Show')
+
+await check('Proveedores source.provider: parseSession admite demucs y urit sin perder compatibilidad con v2', () => {
+  assert.ok(STUDIO_PROVIDERS.includes('demucs'))
+  assert.ok(STUDIO_PROVIDERS.includes('urit'))
+  const raw = structuredClone(sessionFixtureV2) as Record<string, unknown>
+  const assets = raw.assets as Array<Record<string, unknown>>
+  assets.push({
+    id: 'ast_demucs1',
+    file: 'ast_demucs1.wav',
+    kind: 'stem',
+    label: 'Bateria Demucs',
+    channels: 2,
+    sample_rate: 48000,
+    duration_s: 12,
+    size: 123456,
+    source: { provider: 'demucs', job_id: 'job_dem1' },
+  })
+  assets.push({
+    id: 'ast_urit1',
+    file: 'ast_urit1.wav',
+    kind: 'generated',
+    label: 'Accompany Replicate',
+    channels: 2,
+    sample_rate: 48000,
+    duration_s: 12,
+    size: 123456,
+    source: { provider: 'urit', job_id: 'job_acc1', prompt: 'Synth arpeggio' },
+  })
+  const parsed = parseSession(raw)
+  assert.equal(parsed.assets.find((a) => a.id === 'ast_demucs1')?.source?.provider, 'demucs')
+  assert.equal(parsed.assets.find((a) => a.id === 'ast_urit1')?.source?.provider, 'urit')
+})
+
+await check('Auto-Warp (computeClipGridAlignment): recorta pre-roll al primer transiente y cuantiza al pulso', () => {
+  const preRollS = 0.14
+  const totalS = 2.0
+  const buf = new Float32Array(Math.floor(SR * totalS))
+  const attackStart = Math.floor(preRollS * SR)
+  for (let i = attackStart; i < attackStart + Math.floor(0.2 * SR); i++) {
+    buf[i] = 0.85 * Math.sin((2 * Math.PI * 220 * (i - attackStart)) / SR)
+  }
+  const clip: StudioClip = {
+    id: 'clp_ai',
+    assetId: 'ast_1',
+    startS: 0.91, // 0.91 + 0.14 = 1.05 s -> a 120 BPM (0.5 s/beat) el pulso mas cercano es 1.0 s (beat 2)
+    offsetS: 0,
+    lengthS: totalS,
+    gainDb: 0,
+    fadeInS: 0,
+    fadeOutS: 0,
+    takeGroup: null,
+    active: true,
+  }
+  const res = computeClipGridAlignment(clip, [buf], SR, 120, (channels, sr, maxW) => {
+    const sub = downmixMono(channels.map((c) => c.subarray(0, Math.floor(maxW * sr))))
+    const onsets = detectTransients(sub, sr, { sensitivity: 0.65, minIntervalMs: 50 })
+    return onsets[0] ?? null
+  })
+  assert.ok(res.trimmedMs >= 115 && res.trimmedMs <= 165, `trimmedMs esperado ~136 ms, recibido ${res.trimmedMs}`)
+  assert.equal(res.snappedStartS, 1)
+  assert.equal(res.gridBeat, 2)
+  assert.ok(res.clip.fadeInS >= 0.008)
+})
+
+await check('Drum Trigger (extractDrumTriggersToMidi): extrae bombo (36), caja (38) y hi-hat (42) sin solape', () => {
+  const loop = drums(120, 4, 30)
+  const notes = extractDrumTriggersToMidi([loop], SR, { bpm: 120, sensitivity: 0.6, maxClipBeats: 8 })
+  const pitches = new Set(notes.map((n) => n.pitch))
+  assert.ok(pitches.has(36), 'debe disparar bombo GM 36')
+  assert.ok(pitches.has(38), 'debe disparar caja GM 38')
+  assert.ok(pitches.has(42), 'debe disparar hi-hat GM 42')
+  // Verificar invariante sin solape por pitch
+  const byPitch = new Map<number, number>()
+  for (const n of notes) {
+    const prevEnd = byPitch.get(n.pitch) ?? -1
+    assert.ok(n.start >= prevEnd - 1e-6, `solape en pitch ${n.pitch}: ${n.start} < ${prevEnd}`)
+    assert.ok(n.start + n.length <= 8 + 1e-6)
+    byPitch.set(n.pitch, n.start + n.length)
+  }
+})
+
+await check('Comping (groupOverlappingClipsAsTakes / cycleTakeInGroup): agrupa tomas solapadas y cicla A/B/C', () => {
+  let s = baseSession()
+  const audioTrack = s.tracks.find((t) => t.kind === 'audio')!
+  const baseClip = audioTrack.clips[0]
+  const takeB: StudioClip = { ...baseClip, id: 'clp_take_b', startS: baseClip.startS + 0.1, takeGroup: null, active: true }
+  const takeC: StudioClip = { ...baseClip, id: 'clp_take_c', startS: baseClip.startS + 0.2, takeGroup: null, active: true }
+  s = {
+    ...s,
+    tracks: s.tracks.map((t) => (t.id === audioTrack.id ? { ...t, clips: [baseClip, takeB, takeC] } : t)),
+  }
+  const grouped = groupOverlappingClipsAsTakes(s, { clipId: 'clp_take_b', takeGroupId: 'tk_coro' })
+  const gTrack = grouped.tracks.find((t) => t.id === audioTrack.id)!
+  assert.equal(gTrack.clips.filter((c) => c.takeGroup === 'tk_coro').length, 3)
+  assert.deepEqual(
+    gTrack.clips.filter((c) => c.active).map((c) => c.id),
+    ['clp_take_b'],
+  )
+  const cycled = cycleTakeInGroup(grouped, { clipId: 'clp_take_b' })
+  assert.equal(cycled.activeClipId, 'clp_take_c')
+  assert.deepEqual(
+    cycled.session.tracks.find((t) => t.id === audioTrack.id)!.clips.filter((c) => c.active).map((c) => c.id),
+    ['clp_take_c'],
+  )
+})
+
+await check('Puente Estudio -> Show (autoPopulateCues): rellena avisos de voz vacios sin pisar los personalizados', () => {
+  const s = baseSession()
+  const withMarkers: StudioSession = {
+    ...s,
+    markers: [
+      { id: 'mk_1', beat: 0, label: 'Intro Sintetizador', kind: 'intro' },
+      { id: 'mk_2', beat: 16, label: 'Coro Explosivo', kind: 'chorus' },
+    ],
+  }
+  const song = {
+    id: 'song_1',
+    title: 'Al reves',
+    artist: 'Bandait',
+    bpm: 84,
+    beatsPerBar: 4,
+    beatUnit: 4 as const,
+    key: 'C#m',
+    sections: [
+      { id: 'sec_1', kind: 'intro' as const, label: 'Intro Sintetizador', bars: 4, chordpro: '[C#m]', cueText: 'Entra solo teclado' },
+      { id: 'sec_2', kind: 'chorus' as const, label: 'Coro Explosivo', bars: 4, chordpro: '[A] [B]' },
+    ],
+    notes: '',
+    updatedAt: '2026-12-16T00:00:00Z',
+  }
+  const preview = studioToSongPatch(song, withMarkers, undefined, '2026-12-16T01:00:00Z', { autoPopulateCues: true })
+  assert.equal(preview.updatedSong.sections[0].cueText, 'Entra solo teclado', 'conserva cueText existente')
+  assert.equal(preview.updatedSong.sections[1].cueText, 'Coro Explosivo', 'genera cueText faltante')
+  assert.deepEqual(preview.cuesGenerated, ['Coro Explosivo'])
 })
 
 console.log(`\n${passed} ok, ${failures.length} fallas`)

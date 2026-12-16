@@ -186,6 +186,10 @@ export interface Env {
   STUDIO_RATE_DEMUCS_USD_PER_MIN?: string;
   /** Modelo de Demucs en URiT IA: `htdemucs_ft` (por defecto) o `htdemucs_6s`. */
   STUDIO_DEMUCS_MODEL?: string;
+  /** `accompany` condicionado por audio en URiT IA / Replicate: por minuto (por defecto 0.06). */
+  STUDIO_RATE_ACCOMPANY_USD_PER_MIN?: string;
+  /** Modelo de acompañamiento condicionado por audio en URiT IA: `musicgen_melody` (por defecto) o `stable_audio`. */
+  STUDIO_ACCOMPANY_MODEL?: string;
   /**
    * Secreto (wrangler secret put): firma de las URL de entrada que se dan a URiT IA
    * (STUDIO_V2.md 3.4). No es una clave de proveedor. Sin el, `demucs` responde 503.
@@ -202,11 +206,16 @@ export interface Env {
   MCP_TOKENS?: string;
   /**
    * Secreto (wrangler secret put): tokens de escritura/colaboracion DAW para `POST /mcp`,
-   * separados por coma. Formatos: `<token>`, `sha256:<64 hex>`, `band:<uuid>:sha256:<64 hex>` o
-   * `user:<uuid>:sha256:<64 hex>`. Habilitan bandait_sesion_leer, bandait_sesion_vcs y
-   * bandait_sesion_aplicar. Sin el, solo operan los tokens de lectura (MCP_TOKENS).
+   * separados por coma. Formatos: `<token>`, `sha256:<64 hex>`, `band:<uuid>:sha256:<64 hex>`,
+   * `user:<uuid>:sha256:<64 hex>`, o con prefijo `spender:` / `readonly:`.
+   * Los tokens globales sin alcance son del operador y pueden lanzar trabajos con `confirm: true`
+   * salvo que lleven `nospend:`; los acotados a banda solo gastan si llevan `spender:`.
    */
   MCP_WRITE_TOKENS?: string;
+  /**
+   * Secreto opcional dedicado para tokens de operador con permiso explicito de gasto en IA via MCP.
+   */
+  MCP_SPENDER_TOKENS?: string;
   /**
    * Secreto opcional para emitir Broadcast HTTP a Supabase Realtime si los canales pasan a ser
    * privados; si falta, se usa SUPABASE_ANON_KEY.

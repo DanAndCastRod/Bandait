@@ -117,6 +117,16 @@ export const StudioClipActionBar: React.FC<Props> = ({ controller }) => {
             type="button"
             className="stu-btn"
             data-size="small"
+            onClick={() => controller.alignSelectedClipToGrid()}
+            title="Recortar pre-roll al primer ataque rítmico y encajar el clip en el pulso de la rejilla (Auto-Warp)"
+            data-testid="studio-clip-align-grid"
+          >
+            A REJILLA
+          </button>
+          <button
+            type="button"
+            className="stu-btn"
+            data-size="small"
             data-on={audioLoc.clip.phaseInvert === true}
             aria-pressed={audioLoc.clip.phaseInvert === true}
             onClick={() => controller.invertSelectedClipsPhase()}
@@ -161,6 +171,16 @@ export const StudioClipActionBar: React.FC<Props> = ({ controller }) => {
           >
             <Music size={11} />
             DETECTAR
+          </button>
+          <button
+            type="button"
+            className="stu-btn"
+            data-size="small"
+            onClick={() => controller.triggerDrumsFromSelectedClip()}
+            title="Disparar bombo (36), caja (38) y hi-hat (42) a pista MIDI de batería (3 bandas biquad, 0 cuota IA)"
+            data-testid="studio-clip-drum-trigger"
+          >
+            BATERÍA -&gt; MIDI
           </button>
           <button
             type="button"

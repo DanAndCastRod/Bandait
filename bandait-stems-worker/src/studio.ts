@@ -123,7 +123,8 @@ export function tokenSubject(req: Request): string | null {
  * Quien puede gastar creditos de IA. Con STUDIO_SPENDER_UIDS vacia, cualquier editor (y cualquier
  * cuenta sobre su workspace `me`); con valor, solo los uuid listados. Lanza 403 `not_a_spender`.
  */
-export function assertSpender(env: Env, user: string | null): void {
+export function assertSpender(env: Env, user: string | null, role?: string): void {
+  if (role === 'OperatorMcp') return;
   const allowed = (env.STUDIO_SPENDER_UIDS || '').split(',').map((u) => u.trim().toLowerCase()).filter(Boolean);
   if (!allowed.length) return;
   if (!user || !allowed.includes(user)) throw new ApiError(403, 'not_a_spender');
@@ -466,7 +467,7 @@ async function deleteSession(ctx: StudioContext): Promise<Response> {
 
 // --------------------------------------------------------------------------- audios
 
-async function putAsset(req: Request, ctx: StudioContext, file: string): Promise<Response> {
+export async function putAssetObject(req: Request, env: Env, sessionPrefix: string, file: string): Promise<Response> {
   const lengthHeader = req.headers.get('Content-Length');
   if (lengthHeader === null || !/^\d+$/.test(lengthHeader.trim())) throw new ApiError(411, 'length_required');
   const length = Number(lengthHeader);
@@ -475,8 +476,8 @@ async function putAsset(req: Request, ctx: StudioContext, file: string): Promise
   const type = (req.headers.get('Content-Type') || 'application/octet-stream').split(';')[0].trim().toLowerCase();
   if (!type.startsWith('audio/') && type !== 'application/octet-stream') throw new ApiError(415, 'not_audio');
 
-  const bucket = ctx.env.STEMS;
-  const key = `${ctx.sessionPrefix}assets/${file}`;
+  const bucket = env.STEMS;
+  const key = `${sessionPrefix}assets/${file}`;
   const existing = await bucket.head(key);
   if (existing) {
     // Inmutable: reintentar la misma subida es seguro; otro contenido con ese nombre, no.
@@ -485,7 +486,7 @@ async function putAsset(req: Request, ctx: StudioContext, file: string): Promise
     return json(200, { file, size: existing.size });
   }
   // Tope de audios por sesion: el documento admite 256, pero la subida no pasa por el documento.
-  const listed = await bucket.list({ prefix: `${ctx.sessionPrefix}assets/`, limit: MAX_SESSION_ASSET_FILES + 1 });
+  const listed = await bucket.list({ prefix: `${sessionPrefix}assets/`, limit: MAX_SESSION_ASSET_FILES + 1 });
   if (listed.objects.length >= MAX_SESSION_ASSET_FILES) {
     await req.body.cancel().catch(() => {});
     throw new ApiError(409, 'too_many_assets');
@@ -503,6 +504,10 @@ async function putAsset(req: Request, ctx: StudioContext, file: string): Promise
     throw new ApiError(400, 'incomplete_upload');
   }
   return json(200, { file, size: stored.size });
+}
+
+async function putAsset(req: Request, ctx: StudioContext, file: string): Promise<Response> {
+  return putAssetObject(req, ctx.env, ctx.sessionPrefix, file);
 }
 
 // --------------------------------------------------------------------------- subida por partes

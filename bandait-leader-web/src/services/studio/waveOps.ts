@@ -227,3 +227,74 @@ export function reverseChannels(channels: readonly Float32Array[]): Float32Array
     return rev
   })
 }
+
+// ---------------------------------------------------------------------------
+// Auto-Warp / Alineacion de Ataque a Rejilla Musical
+// ---------------------------------------------------------------------------
+
+export interface GridAlignmentOptions {
+  /** Ventana maxima inicial a escanear buscando el primer ataque musical (segundos). Por defecto 2.0 s. */
+  maxTrimS?: number
+  /** Subdivisión de rejilla por pulso (1 = negra, 2 = corchea, 4 = semicorchea). Por defecto 1. */
+  snapSubdivision?: 1 | 2 | 4
+  /** Micro-fade minimo de entrada para evitar chasquidos al recortar el pre-roll (segundos). Por defecto 0.008 s. */
+  minFadeInS?: number
+}
+
+export interface ClipGridAlignmentResult {
+  clip: StudioClip
+  trimmedMs: number
+  snappedStartS: number
+  gridBeat: number
+}
+
+/**
+ * Detecta el primer transiente ritmico en el audio del clip (tipico pre-roll de Lyria/Replicate o grabacion),
+ * recorta el silencio previo ajustando `offsetS` y `lengthS`, cuantiza `startS` al pulso musical mas cercano
+ * y garantiza un micro-fade de entrada limpio.
+ */
+export function computeClipGridAlignment(
+  clip: StudioClip,
+  clipSegmentChannels: readonly Float32Array[],
+  sampleRate: number,
+  bpm: number,
+  firstOnsetDetector: (channels: readonly Float32Array[], sr: number, maxWindowS: number) => number | null,
+  options: GridAlignmentOptions = {},
+): ClipGridAlignmentResult {
+  const safeBpm = Math.max(30, Math.min(300, bpm || 120))
+  const maxTrimS = Math.max(0.05, Math.min(4, options.maxTrimS ?? 2.0))
+  const subdiv = options.snapSubdivision ?? 1
+  const minFadeInS = Math.max(0.003, options.minFadeInS ?? 0.008)
+
+  const detectedOnsetS = firstOnsetDetector(clipSegmentChannels, sampleRate, maxTrimS)
+  // Dejar 4 ms de aire antes del pico del transiente para preservar consonantes/baqueta
+  const rawTrimS = detectedOnsetS !== null && detectedOnsetS > 0.006 ? detectedOnsetS - 0.004 : 0
+  const maxAllowedTrim = Math.max(0, clip.lengthS - Math.max(STUDIO_MIN_CLIP_SECONDS, 0.05))
+  const trimS = Math.min(rawTrimS, maxTrimS, maxAllowedTrim)
+
+  const attackS = clip.startS + trimS
+  const stepS = 60 / (safeBpm * subdiv)
+  const gridIndex = Math.max(0, Math.round(attackS / stepS))
+  const snappedStartS = Math.round(gridIndex * stepS * 10000) / 10000
+  const gridBeat = Math.round((gridIndex / subdiv) * 1000) / 1000
+
+  const nextLengthS = Math.max(STUDIO_MIN_CLIP_SECONDS, clip.lengthS - trimS)
+  const nextFadeInS = Math.max(clip.fadeInS, Math.min(minFadeInS, nextLengthS * 0.25))
+  const nextFadeOutS = Math.min(clip.fadeOutS, Math.max(0, nextLengthS - nextFadeInS))
+
+  const nextClip: StudioClip = {
+    ...clip,
+    startS: snappedStartS,
+    offsetS: clip.offsetS + trimS,
+    lengthS: nextLengthS,
+    fadeInS: nextFadeInS,
+    fadeOutS: nextFadeOutS,
+  }
+
+  return {
+    clip: nextClip,
+    trimmedMs: Math.round(trimS * 1000),
+    snappedStartS,
+    gridBeat,
+  }
+}

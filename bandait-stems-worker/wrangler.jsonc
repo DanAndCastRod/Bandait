@@ -18,15 +18,16 @@
   //   MCP_TOKENS        Tokens del MCP de operador solo lectura (POST /mcp, src/mcp.ts), separados
   //                     por coma. Cada entrada es el token o, mejor, `sha256:<64 hex>`. Sin el ni
   //                     MCP_WRITE_TOKENS, /mcp responde 404. ClipVault: bandait-mcp-token.
-  //   MCP_WRITE_TOKENS  Tokens del MCP Etapa 2 para lectura completa y edicion DAW en POST /mcp.
-  //                     Admite alcance opcional por banda/usuario: `band:<uuid>:sha256:<64 hex>`
-  //                     o `user:<uuid>:sha256:<64 hex>`. ClipVault: bandait-mcp-write-token.
+  //   MCP_WRITE_TOKENS  Tokens del MCP Etapa 2/3 para lectura completa y edicion DAW en POST /mcp.
+  //                     Admite `[spender:|nospend:][band:<uuid>:|user:<uuid>:]sha256:<64 hex>`.
+  //                     Un token de operador sin alcance puede gastar salvo `nospend:`; uno acotado
+  //                     no gasta salvo `spender:`. ClipVault: bandait-mcp-write-token.
+  //   MCP_SPENDER_TOKENS Opcional. Tokens del MCP Etapa 3 con permiso explicito de gasto IA (`confirm: true`).
   //   SUPABASE_REALTIME_KEY Opcional. Clave para Broadcast HTTP a Supabase Realtime si los canales
   //                     pasan a privados; sin el usa SUPABASE_ANON_KEY.
-  //   STUDIO_INPUT_URL_KEY  Firma de las URL de entrada que se le dan a URiT IA para `separate` con
-  //                     `demucs` (STUDIO_V2.md 3.4 y 4.8). Es de Bandait, no de un proveedor: un valor
-  //                     aleatorio largo. Sin el, `demucs` responde 503 y el Hub ofrece solo Music AI.
-  //                     La clave de Replicate NO va aqui: vive en URiT (decision del 2026-12-14).
+  //   STUDIO_INPUT_URL_KEY  Firma HMAC-SHA256 de `/v1/studio-input/...` (lectura de URiT IA para Demucs
+  //                     y Accompany) y `/v1/studio-upload/...` (subida binaria MCP Etapa 3 con separacion
+  //                     de dominio). La clave de Replicate NO va aqui: vive en URiT.
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "bandait-stems",
   "main": "src/index.ts",
@@ -93,5 +94,7 @@
     //   tramo escuchado) y STUDIO_RATE_BRIEF_USD (0.03 por la sintesis)
     //   separate con demucs (STUDIO_V2.md 4.8): STUDIO_RATE_DEMUCS_USD_PER_MIN (0.04),
     //   STUDIO_DEMUCS_MODEL (htdemucs_ft; o htdemucs_6s, que agrega guitarra y piano)
+    //   accompany (STUDIO_V2.md 4.9): STUDIO_RATE_ACCOMPANY_USD_PER_MIN (0.06),
+    //   STUDIO_ACCOMPANY_MODEL (musicgen_melody; o stable_audio)
   }
 }
