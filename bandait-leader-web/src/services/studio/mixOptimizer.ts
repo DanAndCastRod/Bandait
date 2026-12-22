@@ -421,3 +421,56 @@ export function optimizeBarkMixUnmasking(
     topPairs,
   }
 }
+
+/**
+ * Calcula un EQ no destructivo (Pocket EQ) para pistas de acompanamiento o arreglos IA:
+ * limpia subgraves en 130 Hz para no enturbiar bajo/bombo y talla un bolsillo suave en la banda
+ * Bark de presencia (1.1..3.7 kHz) donde domina la voz principal.
+ */
+export function computeAiTrackPocketEq(
+  aiSamples: Float32Array | null | undefined,
+  vocalSamples: Float32Array | null | undefined,
+  sampleRate: number,
+  existingFx: readonly StudioFx[] = [],
+): EqParams {
+  const base = getOrBuildTrackEq(existingFx)
+  const hpfHz = Math.max(base.hpfHz, 130)
+  if (!vocalSamples || vocalSamples.length < 1024 || !(sampleRate > 0)) {
+    return {
+      ...base,
+      hpfHz,
+      midHz: base.midDb !== 0 ? base.midHz : 2200,
+      midDb: base.midDb !== 0 ? base.midDb : -1.8,
+      midQ: base.midDb !== 0 ? base.midQ : 1.2,
+    }
+  }
+  const vPowers = barkBandPowers(vocalSamples, sampleRate)
+  const aPowers = aiSamples && aiSamples.length >= 1024 ? barkBandPowers(aiSamples, sampleRate) : fallbackBarkProfileForRole('keys')
+  let bestBand = 13 // ~2.1 kHz fallback
+  let bestCollision = -1
+  // Bandas Bark 9..16 cubren ~1080 Hz .. 3700 Hz (inteligibilidad y presencia vocal).
+  for (let b = 9; b <= 16; b++) {
+    const col = vPowers[b] * aPowers[b]
+    if (col > bestCollision) {
+      bestCollision = col
+      bestBand = b
+    }
+  }
+  const centerHz = barkCenterHz(bestBand)
+  const cutDb = bestCollision > 1e-4 ? -2.8 : -2.0
+  return {
+    ...base,
+    hpfHz,
+    midHz: centerHz,
+    midDb: cutDb,
+    midQ: 1.4,
+  }
+}
+
+/** Inserta o actualiza el EQ de bolsillo en la cadena de efectos de una pista respetando TRACK_MAX_FX. */
+export function applyPocketEqToTrackFx(fxChain: readonly StudioFx[], eqParams: EqParams): StudioFx[] {
+  const hasEq = fxChain.some((fx) => fx.type === 'eq')
+  if (!hasEq && fxChain.length >= TRACK_MAX_FX) return [...fxChain]
+  return replaceOrInsertEq(fxChain, eqParams)
+}
+

@@ -28,16 +28,26 @@ import {
   YIN_RELIABLE_CONFIDENCE,
   alignPhaseCrossCorrelation,
   analyzeMusical,
+  computeKeyAlignmentSemitones,
   createLoudnessSummaryMeter,
+  detectBeatWarpAnchors,
   detectBpmLocal,
   detectChordsViterbi,
   detectKeyLocal,
   detectPitchYin,
   detectTransients,
   downmixMono,
+  estimateConcertTuningCents,
   measureLoudnessSummary,
+  measureStereoPhaseCorrelation,
+  planChordFollowSegments,
   planPhaseAlignment,
 } from '../src/services/studio/dspMath.ts'
+import {
+  renderPiecewisePitchOffline,
+  renderPiecewiseTimeWarpOffline,
+  renderSpeedPitchOffline,
+} from '../src/services/pitchShifterCore.ts'
 import { extractDrumTriggersToMidi } from '../src/services/studio/drumTrigger.ts'
 import { measureLoudnessInChunks } from '../src/services/studio/dspAnalysisClient.ts'
 import {
@@ -59,7 +69,7 @@ import { graphLatency } from '../src/services/studio/graph.ts'
 import { LookaheadLimiter, limiterLookaheadFrames, limiterReleaseCoef } from '../src/services/studio/limiterCore.ts'
 import { AUTO_MASTER_PROFILES, calibrateAutoMaster, type AutoMasterMeasurement, type AutoMasterProfile } from '../src/services/studio/mastering.ts'
 import { MemoryTakeAccumulator } from '../src/services/studio/memoryTake.ts'
-import { optimizeBarkMixUnmasking } from '../src/services/studio/mixOptimizer.ts'
+import { computeAiTrackPocketEq, optimizeBarkMixUnmasking } from '../src/services/studio/mixOptimizer.ts'
 import { synthesizeClickGuideMono } from '../src/services/studio/productionTools.ts'
 import {
   STUDIO_LIMITER_LOOKAHEAD_MS,
@@ -72,8 +82,17 @@ import {
   type StudioMaster,
   type StudioSession,
 } from '../src/services/studio/session.ts'
-import { cycleTakeInGroup, groupOverlappingClipsAsTakes } from '../src/services/studio/sessionOps.ts'
+import { cycleTakeInGroup, groupOverlappingClipsAsTakes, swipeCompTakeRange } from '../src/services/studio/sessionOps.ts'
 import { studioToSongPatch } from '../src/services/studio/songStudioBridge.ts'
+import {
+  STAGE_CEILING_DBTP,
+  STAGE_TARGET_FOH_LUFS,
+  applyFlightCheckFixesToSession,
+  applyStageBusCalibration,
+  evaluateStageFlightCheck,
+  planStageBuses,
+} from '../src/services/studio/stageFlightCheck.ts'
+import { readLastHubContext, writeLastHubContext } from '../src/services/lastContext.ts'
 import { computeClipGridAlignment } from '../src/services/studio/waveOps.ts'
 import { encodeWav24, parseWavHeader } from '../src/services/wav.ts'
 
@@ -817,5 +836,260 @@ await check('Puente Estudio -> Show (autoPopulateCues): rellena avisos de voz va
   assert.deepEqual(preview.cuesGenerated, ['Coro Explosivo'])
 })
 
+await check('Afinar a sesion (computeKeyAlignmentSemitones + WSOLA): encaja pads IA corridos +-1 st (Bb6 / Ab6/9 -> Re Mayor) y respeta La Mixolidio en 0 st', () => {
+  const synthChord = (midiNotes: number[], durS = 4): Float32Array => {
+    const n = Math.round(durS * SR)
+    const out = new Float32Array(n)
+    for (const midi of midiNotes) {
+      const f0 = 440 * Math.pow(2, (midi - 69) / 12)
+      for (let h = 1; h <= 4; h++) {
+        const amp = 0.14 / h
+        const w = (2 * Math.PI * f0 * h) / SR
+        for (let i = 0; i < n; i++) out[i] += amp * Math.sin(w * i)
+      }
+    }
+    return out
+  }
+
+  // 1) Pad IA en Bb6 {Bb3, D4, F4, G4} dentro de sesion en Re Mayor -> debe pedir -1 st -> A6 {A3, C#4, E4, F#4}
+  const bb6 = synthChord([58, 62, 65, 67])
+  const alignBb = computeKeyAlignmentSemitones(bb6, SR, 'D')
+  assert.ok(alignBb)
+  assert.equal(alignBb.semitones, -1)
+  const shiftedBb = renderSpeedPitchOffline([bb6], SR, 1, alignBb.semitones).output[0]
+  const postBb = computeKeyAlignmentSemitones(shiftedBb, SR, 'D')
+  assert.ok(postBb)
+  assert.equal(postBb.semitones, 0, 'idempotente tras afinar con WSOLA')
+  assert.ok(postBb.diatonicBefore >= 0.92, `energia diatonica tras WSOLA=${postBb.diatonicBefore}`)
+
+  // 2) Pad IA en Ab6/9 {Ab3, C4, Eb4, F4, Bb4} dentro de sesion en Re Mayor -> +-1 st encaja 100 % en escala
+  const ab69 = synthChord([56, 60, 63, 65, 70])
+  const alignAb = computeKeyAlignmentSemitones(ab69, SR, 'D')
+  assert.ok(alignAb)
+  assert.ok(alignAb.semitones === 1 || alignAb.semitones === -1, `esperaba +-1 st, dio ${alignAb.semitones}`)
+  assert.ok(alignAb.diatonicAfter >= 0.95)
+
+  // 3) Riff en La Mixolidio {A3, C#4, E4, G4, B4, D5} dentro de sesion en Re Mayor -> ya es 100 % diatonico (0 st)
+  const aMixo = synthChord([57, 61, 64, 67, 71, 74])
+  const alignMixo = computeKeyAlignmentSemitones(aMixo, SR, 'D')
+  assert.ok(alignMixo)
+  assert.equal(alignMixo.semitones, 0, 'no desplaza modos relativos que ya pertenecen a la armadura')
+})
+
+await check('Calibracion de concierto en cents + Chord-Follow WSOLA + Pocket EQ Bark: encaja Bb6 sobre | A | Em - G | a 439,67 Hz', () => {
+  const synthWithCents = (midiNotes: number[], cents: number, durS: number): Float32Array => {
+    const n = Math.round(durS * SR)
+    const out = new Float32Array(n)
+    const a4 = 440 * Math.pow(2, cents / 1200)
+    for (const midi of midiNotes) {
+      const f0 = a4 * Math.pow(2, (midi - 69) / 12)
+      for (let h = 1; h <= 4; h++) {
+        const amp = 0.14 / h
+        const w = (2 * Math.PI * f0 * h) / SR
+        for (let i = 0; i < n; i++) out[i] += amp * Math.sin(w * i)
+      }
+    }
+    return out
+  }
+
+  // 1) Recuperacion de -1.3 cents (439.67 Hz) y +14.0 cents con error < 1.5 cents
+  const refMixo = synthWithCents([45, 52, 57, 61, 64], -1.3, 4)
+  const estLow = estimateConcertTuningCents(refMixo, SR)
+  assert.ok(Math.abs(estLow.cents - -1.3) <= 1.5, `esperaba ~-1.3 cents, dio ${estLow.cents}`)
+  assert.ok(estLow.confidence > 0.5)
+
+  const refSharp = synthWithCents([48, 55, 60, 64, 67], 14.0, 4)
+  const estHigh = estimateConcertTuningCents(refSharp, SR)
+  assert.ok(Math.abs(estHigh.cents - 14.0) <= 1.5, `esperaba ~+14 cents, dio ${estHigh.cents}`)
+
+  // 2) Chord-Follow sobre 2 compases a 84 BPM (5.714 s): pad estacionario en Bb6 {Bb3, D4, F4, G4}
+  //    Compas 1: A (0..4 beats), Compas 2: Em (4..6) + G (6..8)
+  const barS = (4 * 60) / 84
+  const padBb6 = synthWithCents([58, 62, 65, 67], 0, barS * 2)
+  const plan = planChordFollowSegments(padBb6, SR, {
+    bpm: 84,
+    beatsPerBar: 4,
+    clipStartS: 0,
+    clipLengthS: barS * 2,
+    chords: [
+      { beat: 0, lengthBeats: 4, name: 'A' },
+      { beat: 4, lengthBeats: 2, name: 'Em' },
+      { beat: 6, lengthBeats: 2, name: 'G' },
+    ],
+    sessionKey: 'D',
+    concertCents: -1.3,
+  })
+  assert.ok(plan.length >= 1)
+  const { output } = renderPiecewisePitchOffline([padBb6, padBb6], SR, plan)
+  assert.equal(output[0].length, padBb6.length)
+  const postBar1 = computeKeyAlignmentSemitones(output[0].subarray(0, Math.floor(barS * SR)), SR, 'D')
+  const postBar2 = computeKeyAlignmentSemitones(output[0].subarray(Math.floor(barS * SR)), SR, 'D')
+  assert.ok(postBar1 && postBar1.diatonicBefore >= 0.9)
+  assert.ok(postBar2 && postBar2.diatonicBefore >= 0.9)
+
+  // 3) Pocket EQ Bark: limpia subgraves en 130 Hz y abre bolsillo en presencia vocal (~2.2 kHz)
+  const vocalSim = synthWithCents([69, 73], 0, 2) // A4/C#5 con armonicos en 1.3..3.5 kHz
+  const pocket = computeAiTrackPocketEq(padBb6, vocalSim, SR)
+  assert.ok(pocket.hpfHz >= 130)
+  assert.ok(pocket.midDb <= -1.8)
+  assert.ok(pocket.midHz >= 1000 && pocket.midHz <= 3800)
+})
+
+await check('Estabilizador WSOLA multipista en fase (detectBeatWarpAnchors + renderPiecewiseTimeWarpOffline): cuadra deriva humana sin desafinar', () => {
+  const targetBpm = 100
+  const idealStepS = (2 * 60) / targetBpm // 1.2 s cada 2 beats
+  // Simular 8 medios-compases con deriva humana (+7 % lento al inicio, -6 % rapido al medio)
+  const stepFactors = [1.07, 1.06, 1.03, 0.95, 0.94, 0.98, 1.04, 1.0]
+  const hitTimesS: number[] = [0]
+  for (const f of stepFactors) hitTimesS.push(hitTimesS[hitTimesS.length - 1] + idealStepS * f)
+  const totalDurS = hitTimesS[hitTimesS.length - 1] + 0.5
+  const totalFrames = Math.round(totalDurS * SR)
+
+  const drums = new Float32Array(totalFrames)
+  const bassTone = new Float32Array(totalFrames)
+  for (let i = 0; i < totalFrames; i++) {
+    bassTone[i] = 0.25 * Math.sin((2 * Math.PI * 220 * i) / SR)
+  }
+  for (const tHit of hitTimesS) {
+    const start = Math.round(tHit * SR)
+    for (let k = 0; k < Math.round(0.06 * SR) && start + k < totalFrames; k++) {
+      const env = Math.exp(-k / (0.012 * SR))
+      drums[start + k] += 0.8 * env * Math.sin((2 * Math.PI * 95 * k) / SR)
+    }
+  }
+
+  const warpPlan = detectBeatWarpAnchors(drums, SR, { targetBpm, beatsPerBar: 4, maxDriftRatio: 0.12 })
+  assert.ok(warpPlan.anchors.length >= 5)
+  assert.ok(warpPlan.driftPctMax >= 3, `detecta deriva real (${warpPlan.driftPctMax}%)`)
+
+  const warpedDrums = renderPiecewiseTimeWarpOffline([drums], SR, warpPlan.anchors).output[0]
+  const warpedBass = renderPiecewiseTimeWarpOffline([bassTone], SR, warpPlan.anchors).output[0]
+  assert.equal(warpedDrums.length, warpedBass.length, 'los dos stems quedan alineados exactamente a la muestra')
+
+  // La afinacion del bajo (220 Hz = La3) permanece intacta tras el estiramiento temporal WSOLA
+  const yinAfter = detectPitchYin(warpedBass.subarray(SR, SR + 4096), SR)
+  assert.ok(yinAfter && Math.abs(yinAfter.hz - 220) < 3.5, `tono conservado en 220 Hz (dio ${yinAfter?.hz})`)
+})
+
+await check('Swipe Comping (swipeCompTakeRange): recorta [startS, endS], activa el tramo elegido y aplica fundidos scurve de 15 ms', () => {
+  let s = baseSession()
+  const audioTrack = s.tracks.find((t) => t.kind === 'audio')!
+  const baseClip = audioTrack.clips[0]
+  const takeA: StudioClip = { ...baseClip, id: 'clp_sw_a', startS: 0, offsetS: 0, lengthS: 6, takeGroup: 'tk_sw', active: true }
+  const takeB: StudioClip = { ...baseClip, id: 'clp_sw_b', startS: 0, offsetS: 0, lengthS: 6, takeGroup: 'tk_sw', active: false }
+  s = {
+    ...s,
+    tracks: s.tracks.map((t) => (t.id === audioTrack.id ? { ...t, clips: [takeA, takeB] } : t)),
+  }
+
+  let seq = 0
+  const comped = swipeCompTakeRange(s, {
+    clipId: 'clp_sw_b',
+    startS: 2,
+    endS: 4,
+    crossfadeS: 0.015,
+    newId: () => `clp_gen_${++seq}`,
+  })
+  const activeClips = comped.tracks
+    .find((t) => t.id === audioTrack.id)!
+    .clips.filter((c) => c.active && c.takeGroup === 'tk_sw')
+    .sort((a, b) => a.startS - b.startS)
+
+  assert.equal(activeClips.length, 3, 'quedan 3 tramos activos contiguos: [0..2] Toma A, [2..4] Toma B, [4..6] Toma A')
+  assert.ok(Math.abs(activeClips[0].startS - 0) < 1e-4 && Math.abs(activeClips[0].lengthS - 2) < 1e-4)
+  assert.ok(Math.abs(activeClips[1].startS - 2) < 1e-4 && Math.abs(activeClips[1].lengthS - 2) < 1e-4)
+  assert.ok(Math.abs(activeClips[2].startS - 4) < 1e-4 && Math.abs(activeClips[2].lengthS - 2) < 1e-4)
+  assert.equal(activeClips[1].fadeShape, 'scurve')
+  assert.ok(Math.abs(activeClips[1].fadeInS - 0.015) < 1e-4)
+  assert.ok(Math.abs(activeClips[1].fadeOutS - 0.015) < 1e-4)
+})
+
+await check('Stage Flight Check + Buses de Escenario + Memoria de Contexto: detecta/repara fuga de Guia/Clic, cancelacion Mono PA y calibra -16 LUFS uniforme', () => {
+  let s = baseSession()
+  const baseAudio = s.tracks.find((t) => t.kind === 'audio')!
+  const bleedTrack = {
+    ...defaultTrack({ id: 'trk_bleed_test', name: 'Guia Conteo Coro', role: 'other' }),
+    clips: [{ ...baseAudio.clips[0], id: 'clp_bleed_test' }],
+  }
+  const padTrack = {
+    ...defaultTrack({ id: 'trk_pad_phase', name: 'Pad Estereo Ancho', role: 'keys' }),
+    clips: [{ ...baseAudio.clips[0], id: 'clp_pad_phase' }],
+  }
+  s = { ...s, tracks: [baseAudio, padTrack, bleedTrack] }
+
+  const specsBefore = planStageBuses(s)
+  assert.ok(specsBefore.some((b) => b.role === 'other' && b.trackIds.includes('trk_bleed_test')))
+
+  // Simular audio: baseAudio en fase a -22 LUFS; padTrack en contrafase L = -R (cancelacion total en PA mono!)
+  const n = SR * 3
+  const goodL = new Float32Array(n)
+  const goodR = new Float32Array(n)
+  const badL = new Float32Array(n)
+  const badR = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    const v = 0.08 * Math.sin((2 * Math.PI * 220 * i) / SR)
+    goodL[i] = v
+    goodR[i] = v
+    const p = 0.06 * Math.sin((2 * Math.PI * 440 * i) / SR)
+    badL[i] = p
+    badR[i] = -p
+  }
+  const phaseBad = measureStereoPhaseCorrelation(badL, badR, SR)
+  assert.ok(phaseBad.correlation < -0.95)
+  assert.ok(phaseBad.monoLossDb > 20)
+
+  const report = evaluateStageFlightCheck(s, [
+    { spec: specsBefore[0], channels: [goodL, goodR], sampleRate: SR },
+    { spec: specsBefore.find((b) => b.role === 'keys')!, channels: [badL, badR], sampleRate: SR },
+    { spec: specsBefore.find((b) => b.role === 'other')!, channels: [goodL, goodR], sampleRate: SR },
+  ])
+  assert.equal(report.overall, 'blocker')
+  assert.equal(report.bleedFindings.length, 1)
+  assert.equal(report.bleedFindings[0].suggestedRole, 'guide')
+  assert.equal(report.monoOffenders.length, 1)
+  assert.ok(report.uniformFohGainDb > 0, 'sube ganancia uniforme hacia -16 LUFS')
+
+  // Calibracion uniforme de grupo clava la suma FOH en -16.0 LUFS respetando -1.0 dBTP y conservando el balance interno
+  const preDeltaLu = measureLoudnessSummary([goodL, goodR], SR).lufs - measureLoudnessSummary([badL, badR], SR).lufs
+  const calGood = applyStageBusCalibration([goodL, goodR], report.uniformFohGainDb, STAGE_CEILING_DBTP)
+  const calBad = applyStageBusCalibration([badL, badR], report.uniformFohGainDb, STAGE_CEILING_DBTP)
+  const calOther = applyStageBusCalibration([goodL, goodR], report.uniformFohGainDb, STAGE_CEILING_DBTP)
+  const postDeltaLu = measureLoudnessSummary(calGood, SR).lufs - measureLoudnessSummary(calBad, SR).lufs
+  assert.ok(Math.abs(postDeltaLu - preDeltaLu) < 0.05, 'el balance relativo entre buses FOH queda intacto')
+
+  const fohSumL = new Float32Array(n)
+  const fohSumR = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    fohSumL[i] = calGood[0][i] + calBad[0][i] + calOther[0][i]
+    fohSumR[i] = calGood[1][i] + calBad[1][i] + calOther[1][i]
+  }
+  const fohSumSummary = measureLoudnessSummary([fohSumL, fohSumR], SR)
+  assert.ok(fohSumSummary.truePeakDb <= STAGE_CEILING_DBTP + 0.05)
+  assert.ok(Math.abs(fohSumSummary.lufs - STAGE_TARGET_FOH_LUFS) < 0.35, `suma FOH calibrada en ${fohSumSummary.lufs} LUFS`)
+
+  // Reparacion en 1 clic aisla Guia a Salida 3 In-Ear e inserta stereo_imager con graves mono < 160 Hz
+  const fixed = applyFlightCheckFixesToSession(s, report)
+  assert.equal(fixed.appliedCount, 2)
+  const specsAfter = planStageBuses(fixed.session)
+  const guideBus = specsAfter.find((b) => b.role === 'guide')
+  assert.ok(guideBus && guideBus.routing === 'inear_out3')
+  const fixedPad = fixed.session.tracks.find((t) => t.id === 'trk_pad_phase')!
+  assert.ok(fixedPad.fx.some((fx) => fx.type === 'stereo_imager' && fx.params.monoBassHz >= 160))
+
+  // Memoria de contexto UX (lastContext.ts)
+  const mem = new Map<string, string>()
+  const fakeStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => void mem.set(k, v),
+  }
+  assert.equal(readLastHubContext(fakeStorage), null)
+  writeLastHubContext({ view: 'studio', activeStudioSessionId: 'ses_123', bandKey: 'me' }, fakeStorage)
+  const restored = readLastHubContext(fakeStorage)
+  assert.equal(restored?.view, 'studio')
+  assert.equal(restored?.activeStudioSessionId, 'ses_123')
+})
+
 console.log(`\n${passed} ok, ${failures.length} fallas`)
 if (failures.length > 0) process.exit(1)
+
+

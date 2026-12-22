@@ -241,3 +241,87 @@ export const uritText: TextProvider = {
       : { value: null, failure: FAILURE_UNREADABLE, costUsd: result.costUsd, meta: result.meta };
   },
 };
+
+export interface UritConsumerProbe {
+  configured: boolean;
+  url: string;
+  consumer: string;
+  health_ok: boolean;
+  service_version: string | null;
+  consumer_ok: boolean;
+  consumer_http: number | null;
+  consumer_info: Record<string, unknown> | null;
+  error?: string;
+}
+
+/** Llamada diagnostica gratuita a URiT IA (`/health` + `GET /v1/consumer`): nunca expone tokens. */
+export async function probeUritConsumer(env: Env, fetchFn: FetchLike): Promise<UritConsumerProbe> {
+  const baseUrl = uritAiUrl(env);
+  const consumer = uritAiConsumer(env);
+  const tok = (env.URIT_AI_TOKEN || '').trim();
+  let healthOk = false;
+  let serviceVersion: string | null = null;
+  try {
+    const hRes = await fetchFn(`${baseUrl}/health`, { method: 'GET', signal: AbortSignal.timeout(8000) });
+    const hBody = (await hRes.json().catch(() => null)) as { version?: unknown } | null;
+    healthOk = hRes.ok;
+    if (typeof hBody?.version === 'string') serviceVersion = hBody.version.slice(0, 32);
+  } catch {
+    healthOk = false;
+  }
+  if (!tok) {
+    return {
+      configured: false,
+      url: baseUrl,
+      consumer,
+      health_ok: healthOk,
+      service_version: serviceVersion,
+      consumer_ok: false,
+      consumer_http: null,
+      consumer_info: null,
+      error: 'missing_urit_ai_token',
+    };
+  }
+  try {
+    const headers = uritHeaders(env, tok);
+    delete headers['Content-Type'];
+    const cRes = await fetchFn(`${baseUrl}/v1/consumer`, {
+      method: 'GET',
+      headers,
+      signal: AbortSignal.timeout(10000),
+    });
+    const cBody = (await cRes.json().catch(() => null)) as Record<string, unknown> | null;
+    let safeInfo: Record<string, unknown> | null = null;
+    if (cBody && typeof cBody === 'object' && !Array.isArray(cBody)) {
+      safeInfo = {};
+      for (const [k, v] of Object.entries(cBody)) {
+        if (/token|secret|key|auth|password/i.test(k)) continue;
+        safeInfo[k] = v;
+      }
+    }
+    return {
+      configured: true,
+      url: baseUrl,
+      consumer,
+      health_ok: healthOk,
+      service_version: serviceVersion,
+      consumer_ok: cRes.ok,
+      consumer_http: cRes.status,
+      consumer_info: safeInfo,
+      ...(!cRes.ok ? { error: `http_${cRes.status}` } : {}),
+    };
+  } catch {
+    return {
+      configured: true,
+      url: baseUrl,
+      consumer,
+      health_ok: healthOk,
+      service_version: serviceVersion,
+      consumer_ok: false,
+      consumer_http: null,
+      consumer_info: null,
+      error: 'network_error',
+    };
+  }
+}
+

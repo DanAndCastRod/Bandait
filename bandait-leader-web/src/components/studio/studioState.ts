@@ -157,6 +157,7 @@ import {
   snapTime,
   splitClip,
   splitMidiClip,
+  swipeCompTakeRange,
   toggleClipsActive,
   trimClipsAt,
   updateMidiClip,
@@ -209,15 +210,30 @@ import { measureMix, renderBriefListen, renderListenExcerpt, type MeasureMixOpti
 import {
   alignPhaseCrossCorrelation,
   barkBandEnergiesDb,
+  computeKeyAlignmentSemitones,
+  detectBeatWarpAnchors,
   detectTransients,
   downmixMono,
+  estimateConcertTuningCents,
+  planChordFollowSegments,
   planPhaseAlignment,
   type LoudnessSummary,
 } from '../../services/studio/dspMath'
+import {
+  renderPiecewisePitchOffline,
+  renderPiecewiseTimeWarpOffline,
+  renderSpeedPitchOffline,
+} from '../../services/pitchShifterCore'
 import { extractDrumTriggersToMidi } from '../../services/studio/drumTrigger'
 import { analyzeMusicalAsync, measureLoudnessInChunks } from '../../services/studio/dspAnalysisClient'
 import { calibrateAutoMaster, type AutoMasterMeasurement, type AutoMasterProfile, type AutoMasterTone } from '../../services/studio/mastering'
-import { optimizeBarkMixUnmasking, type MixUnmaskResult, type TrackSpectralInput } from '../../services/studio/mixOptimizer'
+import {
+  applyPocketEqToTrackFx,
+  computeAiTrackPocketEq,
+  optimizeBarkMixUnmasking,
+  type MixUnmaskResult,
+  type TrackSpectralInput,
+} from '../../services/studio/mixOptimizer'
 import {
   computeDefaultClickBars,
   generateChordProgressionNotes,
@@ -4474,6 +4490,425 @@ export class StudioController {
     } catch (err) {
       this.fail(err, 'No se pudo invertir el clip en reversa.')
     }
+  }
+
+  /**
+   * Afina localmente el clip de audio elegido a la escala de `session.key` mediante cromagrama
+   * diezmado + sintesis granular WSOLA estereo (`renderSpeedPitchOffline`), guardando un nuevo
+   * StudioAsset WAV de 24 bits sin consumir cuota de IA en nube.
+   */
+  async tuneSelectedClipToSessionKey(manualSemitones?: number): Promise<void> {
+    if (this.snap.recording) return
+    const session = this.snap.session
+    const clipId = this.snap.selectedClipId
+    const loc = clipId ? findClip(session, clipId) : null
+    if (!loc) {
+      this.notify('info', 'Elige un clip de audio para afinarlo a la tonalidad de la sesión.')
+      return
+    }
+    const targetKey = session.key?.trim()
+    if (!targetKey && manualSemitones === undefined) {
+      this.notify('warn', 'Fija primero la tonalidad de la sesión (o usa DETECTAR sobre la pista guía).')
+      return
+    }
+    const seg = this.getClipSegmentChannels(loc.clip)
+    if (!seg) {
+      this.notify('warn', 'El audio del clip todavía no está decodificado.')
+      return
+    }
+    try {
+      let semitones = manualSemitones
+      let diatonicAfterPct: number | null = null
+      if (semitones === undefined) {
+        const limit = Math.min(seg.channels[0].length, Math.round(seg.sampleRate * 45))
+        const mono = downmixMono(seg.channels.map((ch) => ch.subarray(0, limit)))
+        const alignment = computeKeyAlignmentSemitones(mono, seg.sampleRate, targetKey!)
+        if (!alignment) {
+          this.notify('warn', 'No se detectó contenido armónico suficiente en este clip para calcular el desplazamiento.')
+          return
+        }
+        if (alignment.semitones === 0) {
+          this.notify(
+            'info',
+            `Este clip ya encaja en la escala de ${targetKey} (${Math.round(alignment.diatonicBefore * 100)} % diatónico).`,
+          )
+          return
+        }
+        semitones = alignment.semitones
+        diatonicAfterPct = Math.round(alignment.diatonicAfter * 100)
+      }
+      if (!Number.isFinite(semitones) || semitones === 0) return
+
+      const { output } = renderSpeedPitchOffline(seg.channels, seg.sampleRate, 1, semitones)
+      const wavBlob = new Blob([encodeWav24(output, seg.sampleRate)], { type: 'audio/wav' })
+      const sign = semitones > 0 ? `+${semitones}` : `${semitones}`
+      const baseAsset = session.assets.find((a) => a.id === loc.clip.assetId)
+      const suffix = targetKey ? ` (${sign} st -> ${targetKey})` : ` (${sign} st)`
+      const label = `${baseAsset?.label ?? loc.track.name}${suffix}`.slice(0, STUDIO_MAX_ASSET_LABEL)
+      const { asset } = await this.ingestAudio(wavBlob, `${label}.wav`, 'import', label)
+      this.run(`Afinar clip (${sign} st)`, (cur) => {
+        const added = addAsset(cur, { asset })
+        return {
+          ...added,
+          tracks: added.tracks.map((t) =>
+            t.id === loc.track.id
+              ? {
+                  ...t,
+                  clips: t.clips.map((c) =>
+                    c.id === loc.clip.id
+                      ? { ...c, assetId: asset.id, offsetS: 0, lengthS: Math.min(loc.clip.lengthS, asset.durationS) }
+                      : c,
+                  ),
+                }
+              : t,
+          ),
+        }
+      })
+      void this.ensurePeaks()
+      const detail = diatonicAfterPct !== null ? ` (${diatonicAfterPct} % en escala ${targetKey})` : ''
+      this.notify('info', `Clip afinado localmente ${sign} semitonos con WSOLA estéreo${detail}.`)
+    } catch (err) {
+      this.fail(err, 'No se pudo afinar el clip a la tonalidad de la sesión.')
+    }
+  }
+
+  /**
+   * Estima la desviacion fina de concierto (cents respecto a A4 = 440 Hz) desde las pistas reales
+   * audibles de la sesion (bajo, guitarra, teclas, otros o voz), excluyendo clic, guia y la pista excluida.
+   */
+  estimateSessionConcertCents(excludeTrackId?: string): { cents: number; a4Hz: number; confidence: number } {
+    const session = this.snap.session
+    let sr = session.sampleRate
+    let mixMono: Float32Array | null = null
+    for (const track of session.tracks) {
+      if (track.id === excludeTrackId || track.kind !== 'audio' || track.mute) continue
+      if (track.role === 'click' || track.role === 'guide' || track.role === 'drums') continue
+      for (const clip of track.clips) {
+        if (!clip.active) continue
+        const seg = this.getClipSegmentChannels(clip)
+        if (!seg) continue
+        sr = seg.sampleRate
+        const limit = Math.min(seg.channels[0].length, Math.round(sr * 30))
+        const mono = downmixMono(seg.channels.map((ch) => ch.subarray(0, limit)))
+        if (!mixMono) {
+          mixMono = new Float32Array(mono)
+        } else {
+          const n = Math.min(mixMono.length, mono.length)
+          for (let i = 0; i < n; i++) mixMono[i] += mono[i]
+        }
+        break
+      }
+    }
+    if (!mixMono || mixMono.length < 16384) return { cents: 0, a4Hz: 440, confidence: 0 }
+    return estimateConcertTuningCents(mixMono, sr)
+  }
+
+  /**
+   * Afina compas por compas (Chord-Follow WSOLA + micro-afinacion en cents respecto al A4 real de
+   * la banda) el clip elegido, conservando la toma original sin alterar como respaldo inactivo en
+   * el mismo `takeGroup`.
+   */
+  async chordFollowSelectedClip(targetClipId?: string, silentIfAlreadyTuned = false): Promise<boolean> {
+    if (this.snap.recording) return false
+    const session = this.snap.session
+    const clipId = targetClipId ?? this.snap.selectedClipId
+    const loc = clipId ? findClip(session, clipId) : null
+    if (!loc) {
+      if (!silentIfAlreadyTuned) this.notify('info', 'Elige un clip de audio para moldearlo a los acordes de la sesión.')
+      return false
+    }
+    const chords = session.chords ?? []
+    if (chords.length === 0 && !session.key) {
+      if (!silentIfAlreadyTuned) {
+        this.notify('warn', 'La sesión no tiene acordes ni tonalidad definidos (usa DETECTAR sobre la pista guía primero).')
+      }
+      return false
+    }
+    const seg = this.getClipSegmentChannels(loc.clip)
+    if (!seg) {
+      if (!silentIfAlreadyTuned) this.notify('warn', 'El audio del clip todavía no está decodificado.')
+      return false
+    }
+    try {
+      const tuning = this.estimateSessionConcertCents(loc.track.id)
+      const mono = downmixMono(seg.channels)
+      const plan = planChordFollowSegments(mono, seg.sampleRate, {
+        bpm: session.bpm,
+        beatsPerBar: session.beatsPerBar,
+        clipStartS: loc.clip.startS,
+        clipLengthS: loc.clip.lengthS,
+        chords,
+        sessionKey: session.key,
+        concertCents: tuning.cents,
+      })
+      const needsShift = plan.some((p) => Math.abs(p.semitones) >= 0.025)
+      if (!needsShift) {
+        if (!silentIfAlreadyTuned) {
+          this.notify('info', `El clip ya sigue los acordes y la afinación de la sesión (${tuning.a4Hz.toFixed(1)} Hz).`)
+        }
+        return false
+      }
+
+      const { output } = renderPiecewisePitchOffline(seg.channels, seg.sampleRate, plan)
+      const wavBlob = new Blob([encodeWav24(output, seg.sampleRate)], { type: 'audio/wav' })
+      const baseAsset = session.assets.find((a) => a.id === loc.clip.assetId)
+      const label = `${baseAsset?.label ?? loc.track.name} (Acordes ${tuning.a4Hz.toFixed(1)}Hz)`.slice(0, STUDIO_MAX_ASSET_LABEL)
+      const { asset } = await this.ingestAudio(wavBlob, `${label}.wav`, 'import', label)
+      const newClipId = newStudioId('clp')
+      const takeGroup = loc.clip.takeGroup ?? newStudioId('tk')
+
+      this.run(
+        'Seguir acordes (WSOLA)',
+        (cur) => {
+          const curLoc = findClip(cur, loc.clip.id)
+          if (!curLoc) return cur
+          const added = addAsset(cur, { asset })
+          const tunedClip: StudioClip = {
+            ...curLoc.clip,
+            id: newClipId,
+            assetId: asset.id,
+            offsetS: 0,
+            lengthS: Math.min(curLoc.clip.lengthS, asset.durationS),
+            takeGroup,
+            active: true,
+          }
+          return {
+            ...added,
+            tracks: added.tracks.map((t) =>
+              t.id === curLoc.track.id
+                ? {
+                    ...t,
+                    clips: [
+                      ...t.clips.map((c) =>
+                        c.id === curLoc.clip.id
+                          ? { ...c, takeGroup, active: false }
+                          : c.takeGroup === takeGroup && c.startS < tunedClip.startS + tunedClip.lengthS && tunedClip.startS < c.startS + c.lengthS
+                            ? { ...c, active: false }
+                            : c,
+                      ),
+                      tunedClip,
+                    ],
+                  }
+                : t,
+            ),
+          }
+        },
+        { selectedClipId: newClipId, selectedTrackId: loc.track.id },
+      )
+      void this.ensurePeaks()
+      this.notify(
+        'info',
+        `Arreglo afinado en ${plan.length} tramo(s) sobre los acordes (${tuning.a4Hz.toFixed(2)} Hz; toma cruda guardada como respaldo).`,
+      )
+      return true
+    } catch (err) {
+      this.fail(err, 'No se pudo moldear el clip a los acordes de la sesión.')
+      return false
+    }
+  }
+
+  /**
+   * Pulido automatico no destructivo al montar pistas de audio generadas por IA:
+   *   1. Inserta Pocket EQ (HPF 130 Hz + bolsillo Bark frente a la pista vocal principal).
+   *   2. Ejecuta Chord-Follow WSOLA + micro-afinacion en cents guardando la toma cruda como respaldo.
+   */
+  async applyAutoAiPolish(
+    trackId: string,
+    clipId: string,
+    options: { chordFollow?: boolean; pocketEq?: boolean } = {},
+  ): Promise<void> {
+    const doEq = options.pocketEq !== false
+    const doChordFollow = options.chordFollow !== false
+    const curSession = this.snap.session
+    const loc = findClip(curSession, clipId)
+    if (!loc) return
+
+    if (doEq) {
+      const aiSeg = this.getClipSegmentChannels(loc.clip)
+      const aiMono = aiSeg ? downmixMono(aiSeg.channels.map((ch) => ch.subarray(0, Math.min(ch.length, Math.round(aiSeg.sampleRate * 25))))) : null
+      let vocalMono: Float32Array | null = null
+      let sr = aiSeg?.sampleRate ?? curSession.sampleRate
+      const vocalTrack = curSession.tracks.find((t) => t.id !== trackId && t.kind === 'audio' && !t.mute && t.role === 'vocals')
+      if (vocalTrack) {
+        const overlappingVocal =
+          vocalTrack.clips.find(
+            (c) => c.active && c.startS < loc.clip.startS + loc.clip.lengthS && loc.clip.startS < c.startS + c.lengthS,
+          ) ?? vocalTrack.clips.find((c) => c.active)
+        if (overlappingVocal) {
+          const vSeg = this.getClipSegmentChannels(overlappingVocal)
+          if (vSeg) {
+            sr = vSeg.sampleRate
+            vocalMono = downmixMono(vSeg.channels.map((ch) => ch.subarray(0, Math.min(ch.length, Math.round(sr * 25)))))
+          }
+        }
+      }
+      const eqParams = computeAiTrackPocketEq(aiMono, vocalMono, sr, loc.track.fx)
+      this.run('Aplicar Pocket EQ a pista IA', (s) => {
+        const trk = s.tracks.find((t) => t.id === trackId)
+        if (!trk) return s
+        return {
+          ...s,
+          tracks: s.tracks.map((t) => (t.id === trackId ? { ...t, fx: applyPocketEqToTrackFx(t.fx, eqParams) } : t)),
+        }
+      })
+    }
+
+    if (doChordFollow && ((this.snap.session.chords?.length ?? 0) > 0 || Boolean(this.snap.session.key))) {
+      await this.chordFollowSelectedClip(clipId, true)
+    }
+  }
+
+  /**
+   * Estabiliza una maqueta o ensayo grabado sin clic hacia `session.bpm` constante aplicando
+   * exactamente la misma curva de estiramiento temporal WSOLA (tono compensado, deriva acotada a +-12 %)
+   * a todos los stems sincronos de la sesion, conservando las tomas libres como respaldo inactivo.
+   */
+  async stabilizeSessionTempoWsola(targetClipId?: string): Promise<void> {
+    if (this.snap.recording) return
+    const session = this.snap.session
+    const primaryId = targetClipId ?? this.snap.selectedClipId
+    const primaryLoc = primaryId ? findClip(session, primaryId) : null
+    if (!primaryLoc) {
+      this.notify('info', 'Elige un clip de audio para cuadrar su tempo a la rejilla de la sesión.')
+      return
+    }
+    const primarySeg = this.getClipSegmentChannels(primaryLoc.clip)
+    if (!primarySeg) {
+      this.notify('warn', 'El audio todavía no está decodificado.')
+      return
+    }
+
+    // Si existe una pista de bateria audible que cubra el mismo rango de inicio/largo (+-0.25 s), usarla como guia ritmica maestra.
+    let refSeg = primarySeg
+    for (const trk of session.tracks) {
+      if (trk.kind !== 'audio' || trk.mute || trk.role !== 'drums') continue
+      const match = trk.clips.find(
+        (c) =>
+          c.active &&
+          Math.abs(c.startS - primaryLoc.clip.startS) <= 0.25 &&
+          Math.abs(c.lengthS - primaryLoc.clip.lengthS) <= 0.5,
+      )
+      if (match) {
+        const dSeg = this.getClipSegmentChannels(match)
+        if (dSeg) {
+          refSeg = dSeg
+          break
+        }
+      }
+    }
+
+    const refMono = downmixMono(refSeg.channels)
+    const warpPlan = detectBeatWarpAnchors(refMono, refSeg.sampleRate, {
+      targetBpm: session.bpm,
+      beatsPerBar: session.beatsPerBar,
+      maxDriftRatio: 0.12,
+    })
+    if (warpPlan.anchors.length < 3 || warpPlan.driftPctMax < 0.35) {
+      this.notify('info', `El audio ya está estable respecto a ${session.bpm} BPM (deriva máxima ${warpPlan.driftPctMax.toFixed(1)} %).`)
+      return
+    }
+
+    // Reunir todos los clips sincronos (mismo inicio y duracion +-0.25 s) para preservar coherencia de fase multipista.
+    const syncClips: Array<{ trackId: string; trackName: string; clip: StudioClip }> = []
+    for (const trk of session.tracks) {
+      if (trk.kind !== 'audio' || trk.role === 'click' || trk.role === 'guide') continue
+      for (const cl of trk.clips) {
+        if (!cl.active && cl.id !== primaryLoc.clip.id) continue
+        if (
+          cl.id === primaryLoc.clip.id ||
+          (Math.abs(cl.startS - primaryLoc.clip.startS) <= 0.2 && Math.abs(cl.lengthS - primaryLoc.clip.lengthS) <= 0.35)
+        ) {
+          syncClips.push({ trackId: trk.id, trackName: trk.name, clip: cl })
+        }
+      }
+    }
+
+    try {
+      const prepared: Array<{ trackId: string; oldClipId: string; newClipId: string; takeGroup: string; asset: StudioAsset }> = []
+      for (const item of syncClips) {
+        const seg = this.getClipSegmentChannels(item.clip)
+        if (!seg) continue
+        const { output } = renderPiecewiseTimeWarpOffline(seg.channels, seg.sampleRate, warpPlan.anchors, { maxSpeedRatio: 1.15 })
+        const wavBlob = new Blob([encodeWav24(output, seg.sampleRate)], { type: 'audio/wav' })
+        const baseAsset = session.assets.find((a) => a.id === item.clip.assetId)
+        const label = `${baseAsset?.label ?? item.trackName} (${session.bpm} BPM)`.slice(0, STUDIO_MAX_ASSET_LABEL)
+        const { asset } = await this.ingestAudio(wavBlob, `${label}.wav`, 'import', label)
+        prepared.push({
+          trackId: item.trackId,
+          oldClipId: item.clip.id,
+          newClipId: newStudioId('clp'),
+          takeGroup: item.clip.takeGroup ?? newStudioId('tk'),
+          asset,
+        })
+      }
+      if (prepared.length === 0) return
+
+      const primaryNew = prepared.find((p) => p.oldClipId === primaryLoc.clip.id) ?? prepared[0]
+      this.run(
+        `Cuadrar tempo WSOLA (${prepared.length} pista${prepared.length === 1 ? '' : 's'})`,
+        (cur) => {
+          let next = cur
+          for (const p of prepared) next = addAsset(next, { asset: p.asset })
+          return {
+            ...next,
+            tracks: next.tracks.map((t) => {
+              const items = prepared.filter((p) => p.trackId === t.id)
+              if (items.length === 0) return t
+              let clips = [...t.clips]
+              for (const p of items) {
+                const orig = clips.find((c) => c.id === p.oldClipId)
+                if (!orig) continue
+                clips = clips.map((c) => (c.id === p.oldClipId ? { ...c, takeGroup: p.takeGroup, active: false } : c))
+                clips.push({
+                  ...orig,
+                  id: p.newClipId,
+                  assetId: p.asset.id,
+                  offsetS: 0,
+                  lengthS: p.asset.durationS,
+                  takeGroup: p.takeGroup,
+                  active: true,
+                })
+              }
+              return { ...t, clips }
+            }),
+          }
+        },
+        { selectedClipId: primaryNew.newClipId, selectedTrackId: primaryNew.trackId },
+      )
+      void this.ensurePeaks()
+      this.notify(
+        'info',
+        `Tempo estabilizado a ${session.bpm} BPM en ${prepared.length} pista(s) sincronizadas (deriva corregida hasta ${warpPlan.driftPctMax.toFixed(1)} %; tomas libres guardadas como respaldo).`,
+      )
+    } catch (err) {
+      this.fail(err, 'No se pudo estabilizar el tempo del audio.')
+    }
+  }
+
+  /**
+   * Activa la toma elegida dentro de la region de Loop activa con fundidos scurve de 15 ms (Swipe
+   * Comping de 1 toque para movil/tablet), o activa la toma entera si no hay Loop.
+   */
+  swipeCompTakeInLoop(targetClipId?: string): void {
+    if (this.snap.recording) return
+    const clipId = targetClipId ?? this.snap.selectedClipId
+    if (!clipId) return
+    const loc = findClip(this.snap.session, clipId)
+    if (!loc) return
+    const loop = this.snap.engine.loop
+    if (loop && loc.clip.takeGroup !== null && loop.endS - loop.startS >= 0.03) {
+      this.run('Comping de toma en Loop', (cur) =>
+        swipeCompTakeRange(cur, {
+          clipId,
+          startS: loop.startS,
+          endS: loop.endS,
+          crossfadeS: 0.015,
+        }),
+      )
+      this.notify('info', 'Toma activada en la región de Loop con fundidos scurve de 15 ms.')
+      return
+    }
+    this.activateTake(clipId)
   }
 
   /**

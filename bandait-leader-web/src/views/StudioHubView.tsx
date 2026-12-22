@@ -17,11 +17,13 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Pencil,
+  Play,
   Plus,
   RefreshCw,
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Upload,
   Users,
   X,
 } from 'lucide-react'
@@ -38,7 +40,7 @@ import { StudioDevicePanel } from '../components/studio/StudioDevicePanel'
 import { StudioDeviceProbe } from '../components/studio/StudioDeviceProbe'
 import { StudioCommandPalette } from '../components/studio/StudioCommandPalette'
 import { createStudioCommandRegistry, StudioUiBridge, studioKeymapStorage, type StudioCommandCtx, type StudioRegistry } from '../components/studio/studioCommandHandlers'
-import { StudioExportDialog } from '../components/studio/StudioExportDialog'
+import { StudioExportDialog, type StudioExportMode } from '../components/studio/StudioExportDialog'
 import { StudioShortcuts } from '../components/studio/StudioShortcuts'
 import { StudioAssistant } from '../components/studio/StudioAssistant'
 import { StudioCloudCleanup } from '../components/studio/StudioCloudCleanup'
@@ -50,6 +52,7 @@ import { StudioMobileQuickSurface } from '../components/studio/StudioMobileQuick
 import { StudioTimeline } from '../components/studio/StudioTimeline'
 import { StudioTransport } from '../components/studio/StudioTransport'
 import { StudioVersionPanel } from '../components/studio/StudioVersionPanel'
+import { readLastHubContext, writeLastHubContext } from '../services/lastContext'
 import { clearStudioSession, peekStudioSession } from '../services/studio/openRequest'
 import {
   createSession,
@@ -228,13 +231,14 @@ const StudioWorkspace: React.FC<WorkspaceProps> = ({ controller, songs, playlist
   const [waveformOpen, setWaveformOpen] = useState(false)
   const [probeOpen, setProbeOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
+  const [exportInitialMode, setExportInitialMode] = useState<StudioExportMode>('mix')
   const [songBridgeOpen, setSongBridgeOpen] = useState(false)
 
   const showPanel = useCallback((tab: StudioSideTab) => {
     setVersionsOpen(false)
     setPanels((current) => showSideTab(current, tab))
   }, [])
-  const showVersions = useCallback(() => {
+  const showVersions = useCallback(( ) => {
     setVersionsOpen(true)
     setPanels((current) => (current.sideOpen ? current : { ...current, sideOpen: true }))
   }, [])
@@ -252,6 +256,12 @@ const StudioWorkspace: React.FC<WorkspaceProps> = ({ controller, songs, playlist
   }, [controller])
   const openExport = useCallback(() => {
     controller.pause()
+    setExportInitialMode('mix')
+    setExportOpen(true)
+  }, [controller])
+  const openPublishToShow = useCallback(() => {
+    controller.pause()
+    setExportInitialMode('buses')
     setExportOpen(true)
   }, [controller])
 
@@ -490,6 +500,18 @@ const StudioWorkspace: React.FC<WorkspaceProps> = ({ controller, songs, playlist
         >
           <ArrowLeftRight size={12} />
           {song ? song.title.toUpperCase().slice(0, 22) : 'MAQUETA LIBRE'}
+        </button>
+        <button
+          type="button"
+          className="stu-btn"
+          data-size="small"
+          onClick={openPublishToShow}
+          disabled={recording || !snap.ready}
+          title="Agrupar pistas en Buses de Escenario (Salidas 1-2 PA vs Salida 3 Clic/Guía), ejecutar Flight Check FOH y publicar stems al Show"
+          data-testid="studio-publish-show-open"
+        >
+          <CloudUpload size={12} />
+          AL SHOW
         </button>
         {!mobile && (
           <div className="stu-seg stu-view-seg" role="tablist" aria-label="Vista del Estudio" data-testid="studio-view-switch">
@@ -945,7 +967,14 @@ const StudioWorkspace: React.FC<WorkspaceProps> = ({ controller, songs, playlist
 
       {shortcutsOpen && <StudioShortcuts registry={registry} keymap={keymap} platform={PLATFORM} onChange={setKeymap} onClose={() => setShortcutsOpen(false)} />}
 
-      {exportOpen && <StudioExportDialog controller={controller} song={song ? { id: song.id, title: song.title } : null} onClose={() => setExportOpen(false)} />}
+      {exportOpen && (
+        <StudioExportDialog
+          controller={controller}
+          song={song ? { id: song.id, title: song.title } : null}
+          initialMode={exportInitialMode}
+          onClose={() => setExportOpen(false)}
+        />
+      )}
 
       {songBridgeOpen && (
         <StudioSongBridgeDialog controller={controller} session={session} song={song} playlists={playlists} onClose={() => setSongBridgeOpen(false)} />
@@ -983,7 +1012,9 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
   // Al volver se retoma la sesion abierta de esta banda (misma clave que el `key` de StudioHome).
   const audio = useGlobalAudioEngine()
   const homeFocus = useFocusMode()
-  const { activeBand, activeSongId, setActiveSongId, bands: allBands, sharing: hubSharing } = useHub()
+  const { activeBand, activeSongId, setActiveSongId, bands: allBands, sharing: hubSharing, members: bandMembers, user: hubUser } = useHub()
+  const homeMe = currentMember(bandMembers, hubUser)
+  const homeMyPart = memberStemRole(homeMe)
   const audioTag = `${activeBand?.id ?? 'none'}:${band}`
   const [controller, setController] = useState<StudioController | null>(() => audio.adoptStudio(audioTag))
   const controllerRef = useRef<StudioController | null>(controller)
@@ -1110,10 +1141,21 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
     []
   )
 
-  const launch = (opened: OpenedSession, importStemsOf: string | null) => {
+  const quickDropInputRef = useRef<HTMLInputElement>(null)
+  const [dropActive, setDropActive] = useState(false)
+  const autoResumedRef = useRef(false)
+
+  const launch = (opened: OpenedSession, importStemsOf: string | null, afterStart?: (ctrl: StudioController) => void | Promise<void>) => {
     if (opened.session.songId) {
       setActiveSongId(opened.session.songId)
     }
+    writeLastHubContext({
+      view: 'studio',
+      activeStudioSessionId: opened.session.id,
+      recentStudioSessionId: opened.session.id,
+      recentStudioSessionTitle: opened.session.title,
+      bandKey: band,
+    })
     const sb = getSupabaseClient() as unknown as RealtimeClientLike | null
     const next = new StudioController({
       session: opened.session,
@@ -1133,13 +1175,15 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
     setController(next)
     // El audio global pasa a ser el dueno (cierra la sesion anterior si habia otra abierta).
     audio.openStudio(next, audioTag)
-    void next.start().then(() => {
-      if (importStemsOf) void next.importSongStems(importStemsOf)
+    void next.start().then(async () => {
+      if (importStemsOf) await next.importSongStems(importStemsOf)
+      if (afterStart) await afterStart(next)
     })
   }
 
   const closeSession = () => {
     const current = controllerRef.current
+    writeLastHubContext({ activeStudioSessionId: null, bandKey: band })
     controllerRef.current = null
     setController(null)
     setEntries(null)
@@ -1189,6 +1233,25 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
     }
   }, [requestBandId, controller, entries, busyId, cloud, cloudChecked, cloudError])
 
+  // Auto-reanudacion tras F5: si el musico recargo con una sesion abierta en esta misma banda, reabrirla directo.
+  useEffect(() => {
+    if (autoResumedRef.current || controller || busyId || entries === null) return
+    if (peekStudioSession(requestBandId)) return
+    const remembered = readLastHubContext()
+    if (!remembered?.activeStudioSessionId || remembered.bandKey !== band) {
+      autoResumedRef.current = true
+      return
+    }
+    const match = entries.find((e) => e.id === remembered.activeStudioSessionId)
+    if (match) {
+      autoResumedRef.current = true
+      void openEntryRef.current(match)
+    } else if (!cloud || cloudChecked || cloudError) {
+      autoResumedRef.current = true
+      writeLastHubContext({ activeStudioSessionId: null })
+    }
+  }, [band, requestBandId, controller, busyId, entries, cloud, cloudChecked, cloudError])
+
   const create = async (event: React.FormEvent) => {
     event.preventDefault()
     if (creating) return
@@ -1215,6 +1278,130 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
       launch(opened, pickedSong && withStems && stemSongIds.has(pickedSong.id) ? pickedSong.id : null)
     } catch (err) {
       setError(errorText(err, 'No se pudo crear la sesión.'))
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  /** Tarjeta 1: Suelta MP3/WAV/FLAC -> crea sesion, importa audio en compas 1 y detecta BPM/Tono/Acordes automaticamente. */
+  const launchFromDroppedAudio = async (fileList: FileList | null) => {
+    if (creating || busyId || !fileList || fileList.length === 0) return
+    const files = Array.from(fileList).filter((f) => f.type.startsWith('audio/') || /\.(wav|mp3|flac|m4a|ogg|aac)$/i.test(f.name))
+    if (files.length === 0) {
+      setError('Elige al menos un archivo de audio (.mp3, .wav, .flac, .m4a u .ogg).')
+      return
+    }
+    setCreating(true)
+    setError(null)
+    try {
+      const baseName = files[0].name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim() || 'Maqueta importada'
+      const opened = await createSession({
+        title: baseName.slice(0, STUDIO_MAX_TITLE),
+        band,
+        song: null,
+        fullSong: null,
+        updatedBy: actor.userId,
+        cloud,
+        canEditCloud: canCollaborateCloud,
+      })
+      homeCollabRef.current?.broadcast({
+        type: 'session_catalog_changed',
+        sessionId: opened.session.id,
+        senderId: actor.userId,
+        title: opened.session.title,
+      })
+      launch(opened, null, async (ctrl) => {
+        await ctrl.importFiles(files)
+        await ctrl.detectLocalMusicalAnalysis()
+      })
+    } catch (err) {
+      setError(errorText(err, 'No se pudo crear la sesión desde el audio.'))
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  /** Tarjeta 2: Grabar idea rapida -> crea sesion con pista de microfono ya armada lista para pulsar REC. */
+  const launchQuickRecordIdea = async () => {
+    if (creating || busyId) return
+    setCreating(true)
+    setError(null)
+    try {
+      const stamp = new Date().toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+      const opened = await createSession({
+        title: `Idea rápida (${stamp})`.slice(0, STUDIO_MAX_TITLE),
+        band,
+        song: pickedSong ? { id: pickedSong.id, bpm: pickedSong.bpm, beatsPerBar: pickedSong.beatsPerBar, key: pickedSong.key ?? '' } : null,
+        fullSong: pickedSong ?? null,
+        updatedBy: actor.userId,
+        cloud,
+        canEditCloud: canCollaborateCloud,
+      })
+      homeCollabRef.current?.broadcast({
+        type: 'session_catalog_changed',
+        sessionId: opened.session.id,
+        senderId: actor.userId,
+        title: opened.session.title,
+      })
+      launch(opened, null, (ctrl) => {
+        ctrl.addEmptyTrack()
+        const trk = ctrl.snapshot().session.tracks[0]
+        if (trk) {
+          ctrl.updateTrack(trk.id, { name: 'Voz / Instrumento', role: homeMyPart ?? 'vocals' }, 'Preparar pista de grabación')
+          ctrl.setArm(trk.id, 0)
+        }
+        ctrl.notify('info', 'Pista de micrófono armada. Pulsa R o el botón rojo REC para grabar tu idea.')
+      })
+    } catch (err) {
+      setError(errorText(err, 'No se pudo iniciar la sesión de grabación rápida.'))
+    } finally {
+      setCreating(false)
+    }
+  }
+
+  /** Tarjeta 3: Practicar cancion del repertorio silenciando mi instrumento ("Sin mi parte" pre-activado). */
+  const launchQuickPractice = async () => {
+    if (creating || busyId) return
+    const targetSong = pickedSong ?? sortedSongs[0]
+    const existingEntry =
+      (targetSong && (entries ?? []).find((e) => e.songId === targetSong.id)) ??
+      (entries ?? [])[0]
+    if (existingEntry) {
+      setBusyId(existingEntry.id)
+      setError(null)
+      try {
+        const opened = await openSessionEntry(existingEntry, band, cloud)
+        launch(opened, null, (ctrl) => {
+          if (homeMyPart) ctrl.setListenWithout(homeMyPart)
+        })
+      } catch (err) {
+        setError(errorText(err, 'No se pudo abrir la sesión de práctica.'))
+      } finally {
+        setBusyId(null)
+      }
+      return
+    }
+    if (!targetSong) {
+      setError('Agrega primero una canción en la Librería o suelta un audio en la tarjeta "Soltar Audio y Producir".')
+      return
+    }
+    setCreating(true)
+    setError(null)
+    try {
+      const opened = await createSession({
+        title: `${targetSong.title} - práctica`.slice(0, STUDIO_MAX_TITLE),
+        band,
+        song: { id: targetSong.id, bpm: targetSong.bpm, beatsPerBar: targetSong.beatsPerBar, key: targetSong.key ?? '' },
+        fullSong: targetSong,
+        updatedBy: actor.userId,
+        cloud,
+        canEditCloud: canCollaborateCloud,
+      })
+      launch(opened, stemSongIds.has(targetSong.id) ? targetSong.id : null, (ctrl) => {
+        if (homeMyPart) ctrl.setListenWithout(homeMyPart)
+      })
+    } catch (err) {
+      setError(errorText(err, 'No se pudo abrir el modo práctica.'))
     } finally {
       setCreating(false)
     }
@@ -1360,6 +1547,171 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
           <span>Sin sesión de nube: las sesiones del Estudio quedan solo en este navegador. Entra con tu cuenta de nube para compartirlas en tiempo real con la banda.</span>
         </div>
       )}
+
+      {(() => {
+        const remembered = readLastHubContext()
+        const resumeEntry =
+          remembered?.recentStudioSessionId && remembered.bandKey === band
+            ? (entries ?? []).find((e) => e.id === remembered.recentStudioSessionId)
+            : undefined
+        return (
+          <section
+            aria-label="Inicio rápido del Estudio"
+            data-testid="studio-quick-launcher"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '10px',
+              padding: '0 clamp(12px, 2vw, 20px)',
+              marginBottom: '6px',
+            }}
+          >
+            {resumeEntry && (
+              <div
+                className="stu-item"
+                style={{
+                  border: '1px solid var(--stu-accent, var(--b-accent))',
+                  background: 'color-mix(in srgb, var(--stu-accent, var(--b-accent)) 10%, var(--stu-panel, transparent))',
+                  padding: '8px 12px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '10px',
+                  flexWrap: 'wrap',
+                }}
+                data-testid="studio-resume-banner"
+              >
+                <span style={{ fontSize: '13px' }}>
+                  Última sesión activa: <strong>{resumeEntry.title}</strong>
+                </span>
+                <button
+                  type="button"
+                  className="stu-btn"
+                  data-tone="primary"
+                  disabled={busyId !== null || creating}
+                  onClick={() => void openEntry(resumeEntry)}
+                  data-testid="studio-resume-btn"
+                >
+                  <Play size={13} />
+                  CONTINUAR DONDE QUEDASTE
+                </button>
+              </div>
+            )}
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                gap: '10px',
+              }}
+            >
+              <div
+                className="stu-card"
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  if (!dropActive) setDropActive(true)
+                }}
+                onDragLeave={() => setDropActive(false)}
+                onDrop={(e) => {
+                  e.preventDefault()
+                  setDropActive(false)
+                  void launchFromDroppedAudio(e.dataTransfer.files)
+                }}
+                style={{
+                  border: dropActive ? '1px solid var(--b-accent)' : undefined,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                  gap: '8px',
+                }}
+                data-testid="studio-quick-drop"
+              >
+                <div>
+                  <span className="stu-label">1 CLIC · MAQUETA A PRODUCCIÓN</span>
+                  <strong style={{ display: 'block', marginTop: '2px', fontSize: '14px' }}>Soltar Audio y Analizar</strong>
+                  <p className="stu-help" style={{ margin: '4px 0 0' }}>
+                    Arrastra un MP3/WAV/FLAC aquí: crea la sesión y detecta BPM, tonalidad y acordes automáticamente.
+                  </p>
+                </div>
+                <input
+                  ref={quickDropInputRef}
+                  type="file"
+                  accept="audio/*,.wav,.mp3,.flac,.m4a,.ogg,.aac"
+                  multiple
+                  hidden
+                  onChange={(e) => {
+                    const list = e.target.files
+                    void launchFromDroppedAudio(list)
+                    e.target.value = ''
+                  }}
+                  data-testid="studio-quick-drop-input"
+                />
+                <button
+                  type="button"
+                  className="stu-btn"
+                  data-tone="primary"
+                  disabled={creating || busyId !== null}
+                  onClick={() => quickDropInputRef.current?.click()}
+                  data-testid="studio-quick-drop-btn"
+                >
+                  <Upload size={13} />
+                  {creating ? 'PREPARANDO...' : 'SOLTAR O ELEGIR AUDIO'}
+                </button>
+              </div>
+
+              <div
+                className="stu-card"
+                style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '8px' }}
+                data-testid="studio-quick-record-card"
+              >
+                <div>
+                  <span className="stu-label">1 CLIC · CAPTURA INMEDIATA</span>
+                  <strong style={{ display: 'block', marginTop: '2px', fontSize: '14px' }}>Grabar Idea con Micrófono</strong>
+                  <p className="stu-help" style={{ margin: '4px 0 0' }}>
+                    Abre una sesión limpia con tu canal de micrófono ya armado para pulsar REC sin configurar pistas.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="stu-btn"
+                  disabled={creating || busyId !== null}
+                  onClick={() => void launchQuickRecordIdea()}
+                  data-testid="studio-quick-record"
+                >
+                  <Mic size={13} />
+                  GRABAR IDEA AHORA
+                </button>
+              </div>
+
+              <div
+                className="stu-card"
+                style={{ display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: '8px' }}
+                data-testid="studio-quick-practice-card"
+              >
+                <div>
+                  <span className="stu-label">1 CLIC · ENSAYO PERSONAL</span>
+                  <strong style={{ display: 'block', marginTop: '2px', fontSize: '14px' }}>
+                    Practicar{homeMyPart ? ` sin ${memberStemRoleLabel(homeMyPart)}` : ' Repertorio'}
+                  </strong>
+                  <p className="stu-help" style={{ margin: '4px 0 0' }}>
+                    Abre {(pickedSong ?? sortedSongs[0])?.title ? `«${(pickedSong ?? sortedSongs[0])!.title}»` : 'tu repertorio'} silenciando tu instrumento para tocar encima.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  className="stu-btn"
+                  disabled={creating || busyId !== null || (sortedSongs.length === 0 && (entries ?? []).length === 0)}
+                  onClick={() => void launchQuickPractice()}
+                  data-testid="studio-quick-practice"
+                >
+                  <Headphones size={13} />
+                  ENTRAR A PRACTICAR
+                </button>
+              </div>
+            </div>
+          </section>
+        )
+      })()}
 
       <div className="stu-home">
         <section aria-label="Sesiones guardadas" style={{ minWidth: 0 }}>
