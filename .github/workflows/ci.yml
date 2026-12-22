@@ -6,6 +6,10 @@ on:
   pull_request:
     branches: [main, develop]
 
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 # Ningun paso enmascara fallos (sin `|| true`): una prueba roja debe poner el CI en rojo.
 
 jobs:
