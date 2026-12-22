@@ -429,6 +429,91 @@ export function cycleTakeInGroup(
   }
 }
 
+export interface SwipeCompTakeRangeArgs {
+  clipId: string
+  startS: number
+  endS: number
+  /** Duracion del fundido scurve en costuras contiguas (0.015 s = 15 ms por defecto). */
+  crossfadeS?: number
+  newId?: (prefix: 'clp') => string
+}
+
+/**
+ * Comping de tomas por tramo (Quick Swipe Comping): recorta la toma elegida y cualquier toma activa
+ * competidora del mismo `takeGroup` en `[startS, endS]`, activa exclusivamente la toma elegida en
+ * ese intervalo y aplica fundidos `scurve` de 15 ms en cada costura contigua entre tomas activas.
+ */
+export function swipeCompTakeRange(session: StudioSession, args: SwipeCompTakeRangeArgs): StudioSession {
+  const loc = locate(session, args.clipId)
+  const chosen = loc.clip
+  if (chosen.takeGroup === null) return session
+  const group = chosen.takeGroup
+  const rawStart = Math.min(args.startS, args.endS)
+  const rawEnd = Math.max(args.startS, args.endS)
+  const s0 = Math.max(chosen.startS, rawStart)
+  const s1 = Math.min(clipEnd(chosen), rawEnd)
+  const MIN_COMP_S = 0.025
+  if (!(s1 - s0 >= MIN_COMP_S)) return session
+
+  const idGen = args.newId ?? newStudioId
+  const nextUniqueId = (cur: StudioSession): string => {
+    for (let k = 0; k < 16; k++) {
+      const cand = idGen('clp')
+      if (!isClipIdTaken(cur, cand)) return cand
+    }
+    return `${idGen('clp')}_${Math.random().toString(36).slice(2, 6)}`
+  }
+
+  let cur = session
+  let targetChosenId = chosen.id
+
+  // 1. Dividir en s0 tanto la toma elegida como cualquier toma activa del grupo que cruce s0.
+  const trackAtS0 = cur.tracks[loc.trackIndex]
+  const splitAtS0 = trackAtS0.clips.filter(
+    (c) => c.takeGroup === group && (c.id === targetChosenId || c.active) && s0 - c.startS >= MIN_COMP_S && clipEnd(c) - s0 >= MIN_COMP_S,
+  )
+  for (const c of splitAtS0) {
+    const rightId = nextUniqueId(cur)
+    cur = splitClip(cur, { clipId: c.id, atS: s0, newClipId: rightId })
+    if (c.id === targetChosenId) targetChosenId = rightId
+  }
+
+  // 2. Dividir en s1 tanto el tramo elegido como cualquier toma activa del grupo que cruce s1.
+  const trackAtS1 = cur.tracks[loc.trackIndex]
+  const splitAtS1 = trackAtS1.clips.filter(
+    (c) => c.takeGroup === group && (c.id === targetChosenId || c.active) && s1 - c.startS >= MIN_COMP_S && clipEnd(c) - s1 >= MIN_COMP_S,
+  )
+  for (const c of splitAtS1) {
+    const rightId = nextUniqueId(cur)
+    cur = splitClip(cur, { clipId: c.id, atS: s1, newClipId: rightId })
+    // Para s1 el tramo dentro de [s0, s1] es el izquierdo (conserva c.id).
+  }
+
+  // 3. Activar el tramo ganador y desactivar los del mismo takeGroup que se solapen con [s0, s1].
+  cur = setActiveTake(cur, { clipId: targetChosenId })
+
+  // 4. Aplicar fundidos scurve de 15 ms en las costuras contiguas entre segmentos activos del takeGroup.
+  const xfade = Math.max(0, Math.min(0.08, args.crossfadeS ?? 0.015))
+  if (xfade > 0) {
+    const trk = cur.tracks[loc.trackIndex]
+    const activeGroup = trk.clips
+      .filter((c) => c.active && c.takeGroup === group)
+      .sort((a, b) => a.startS - b.startS)
+    for (let i = 0; i + 1 < activeGroup.length; i++) {
+      const left = activeGroup[i]
+      const right = activeGroup[i + 1]
+      if (Math.abs(clipEnd(left) - right.startS) <= 0.006) {
+        const leftOut = Math.min(xfade, left.lengthS * 0.45)
+        const rightIn = Math.min(xfade, right.lengthS * 0.45)
+        cur = setClipFades(cur, { clipId: left.id, fadeOutS: leftOut, fadeShape: 'scurve' })
+        cur = setClipFades(cur, { clipId: right.id, fadeInS: rightIn, fadeShape: 'scurve' })
+      }
+    }
+  }
+
+  return checked(cur)
+}
+
 export function addClip(session: StudioSession, args: AddClipArgs): StudioSession {
   const index = trackIndexOf(session, args.trackId)
   const track = session.tracks[index]

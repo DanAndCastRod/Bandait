@@ -31,6 +31,9 @@ interface Props {
 export const StudioClipActionBar: React.FC<Props> = ({ controller }) => {
   const snap = useStudio(controller)
   const [transcribing, setTranscribing] = useState(false)
+  const [tuning, setTuning] = useState(false)
+  const [followingChords, setFollowingChords] = useState(false)
+  const [warpingTempo, setWarpingTempo] = useState(false)
 
   const clipId = snap.selectedClipId
   if (!clipId || snap.recording) return null
@@ -38,6 +41,36 @@ export const StudioClipActionBar: React.FC<Props> = ({ controller }) => {
   const audioLoc = findClip(snap.session, clipId)
   const midiLoc = audioLoc ? null : findMidiClip(snap.session, clipId)
   if (!audioLoc && !midiLoc) return null
+
+  const runTuneToSession = async () => {
+    if (!audioLoc || tuning) return
+    setTuning(true)
+    try {
+      await controller.tuneSelectedClipToSessionKey()
+    } finally {
+      setTuning(false)
+    }
+  }
+
+  const runChordFollow = async () => {
+    if (!audioLoc || followingChords) return
+    setFollowingChords(true)
+    try {
+      await controller.chordFollowSelectedClip(audioLoc.clip.id)
+    } finally {
+      setFollowingChords(false)
+    }
+  }
+
+  const runTempoWarp = async () => {
+    if (!audioLoc || warpingTempo) return
+    setWarpingTempo(true)
+    try {
+      await controller.stabilizeSessionTempoWsola(audioLoc.clip.id)
+    } finally {
+      setWarpingTempo(false)
+    }
+  }
 
   const runAudioToMidi = async () => {
     if (!audioLoc || transcribing) return
@@ -104,6 +137,23 @@ export const StudioClipActionBar: React.FC<Props> = ({ controller }) => {
     <div className="stu-clip-actionbar" role="toolbar" aria-label="Acciones rápidas del clip elegido" data-testid="studio-clip-actionbar">
       {audioLoc && (
         <>
+          {audioLoc.clip.takeGroup !== null && (
+            <button
+              type="button"
+              className="stu-btn"
+              data-size="small"
+              data-tone="primary"
+              onClick={() => controller.swipeCompTakeInLoop(audioLoc.clip.id)}
+              title={
+                snap.engine.loop
+                  ? 'Activar esta toma exclusivamente en la región de Loop con fundidos scurve de 15 ms'
+                  : 'Activar esta toma como principal del grupo'
+              }
+              data-testid="studio-clip-comp-loop"
+            >
+              {snap.engine.loop ? 'ACTIVAR EN LOOP' : 'ACTIVAR TOMA'}
+            </button>
+          )}
           <button
             type="button"
             className="stu-btn"
@@ -122,6 +172,17 @@ export const StudioClipActionBar: React.FC<Props> = ({ controller }) => {
             data-testid="studio-clip-align-grid"
           >
             A REJILLA
+          </button>
+          <button
+            type="button"
+            className="stu-btn"
+            data-size="small"
+            disabled={warpingTempo}
+            onClick={() => void runTempoWarp()}
+            title="Estabilizar maqueta grabada sin clic hacia el BPM de la sesión con WSOLA multipista en fase (conserva toma libre de respaldo)"
+            data-testid="studio-clip-tempo-warp"
+          >
+            {warpingTempo ? 'CUADRANDO...' : 'CUADRAR TEMPO'}
           </button>
           <button
             type="button"
@@ -171,6 +232,30 @@ export const StudioClipActionBar: React.FC<Props> = ({ controller }) => {
           >
             <Music size={11} />
             DETECTAR
+          </button>
+          <button
+            type="button"
+            className="stu-btn"
+            data-size="small"
+            disabled={tuning}
+            onClick={() => void runTuneToSession()}
+            title="Afinar el clip a la escala de la sesión con cambio de tono WSOLA estéreo local (0 cuota IA)"
+            data-testid="studio-clip-tune-key"
+          >
+            <Sliders size={11} />
+            {tuning ? 'AFINANDO...' : 'AFINAR'}
+          </button>
+          <button
+            type="button"
+            className="stu-btn"
+            data-size="small"
+            disabled={followingChords}
+            onClick={() => void runChordFollow()}
+            title="Moldear el clip compás por compás siguiendo los acordes de la sesión y el A4 real en cents (guarda toma cruda de respaldo)"
+            data-testid="studio-clip-chord-follow"
+          >
+            <Sparkles size={11} />
+            {followingChords ? 'AFINANDO COMPASES...' : 'SEGUIR ACORDES'}
           </button>
           <button
             type="button"

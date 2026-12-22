@@ -46,6 +46,20 @@ import { signedInputUrl } from './studioInput.ts';
 import { gemini, geminiText } from './providers/gemini.ts';
 import { urit, uritText } from './providers/urit.ts';
 import { CLIP_SECONDS, detectAudioExt, lyria, lyriaModel } from './providers/lyria.ts';
+import {
+  assertElevenLabsAvailable,
+  DEFAULT_ELEVENLABS_ISOLATE_MODEL,
+  DEFAULT_ELEVENLABS_SFX_MODEL,
+  DEFAULT_ELEVENLABS_TTS_MODEL,
+  elevenlabsMusic,
+  elevenlabsMusicModel,
+  generateElevenLabsSfx,
+  isolateElevenLabsAudio,
+  synthesizeElevenLabsVoiceCue,
+  type ElevenLabsGenerateRequest,
+  type ElevenLabsSectionSpec,
+} from './providers/elevenlabs.ts';
+import { encodeMonoWav16, readWavMonoWindowFromR2 } from './studioAudioDsp.ts';
 import { suno } from './providers/suno.ts';
 import { ProviderError } from './providers/types.ts';
 import type { AsyncPoll } from './providers/types.ts';
@@ -73,6 +87,8 @@ const JOB_BODY_LIMIT = 64 * 1024;
 const MAX_SUGGESTIONS = 32;
 const MAX_REASON = 280;
 const MAX_USAGE_ENTRIES = 2000;
+/** Tope de bytes binarios para enviar directo a /v1/audio-isolation en la RAM del Worker. */
+const ISOLATE_DIRECT_MAX_BYTES = 45 * 1024 * 1024;
 /** Reintentos de una escritura condicional (contador de gasto) antes de responder 503 `usage_busy`. */
 const USAGE_ATTEMPTS = 6;
 /** Contador de gasto de todo el Worker (todas las bandas y workspaces personales). */
@@ -86,7 +102,10 @@ const PENDING_GRACE_MS = 10 * 60 * 1000;
 const HEADER_PROBE_BYTES = 64 * 1024;
 
 export const DEFAULT_RATES = {
-  masterPerMin: 0.2, separatePerMin: 0.5, demucsPerMin: 0.04, accompanyPerMin: 0.06, lyriaClip: 0.04, lyriaSong: 0.08, assist: 0.05, compose: 0.05, analyzePerMin: 0.8,
+  masterPerMin: 0.2, separatePerMin: 0.5, demucsPerMin: 0.04, accompanyPerMin: 0.06,
+  lyriaClip: 0.04, lyriaSong: 0.08,
+  elevenlabsMusicPerMin: 0.08, elevenlabsSfx: 0.02, elevenlabsCue: 0.005, elevenlabsIsolatePerMin: 0.05,
+  assist: 0.05, compose: 0.05, analyzePerMin: 0.8,
   chat: 0.03, chatPer32Kb: 0.015, chatListen: 0.002, briefListen: 0.01, brief: 0.03,
 };
 
@@ -100,7 +119,7 @@ export function briefRates(env: Env): { listen: number; synth: number } {
   return { listen: rate(env.STUDIO_RATE_BRIEF_LISTEN_USD, DEFAULT_RATES.briefListen), synth: rate(env.STUDIO_RATE_BRIEF_USD, DEFAULT_RATES.brief) };
 }
 
-export type JobKind = 'master' | 'separate' | 'generate' | 'assist' | 'compose' | 'analyze' | 'chat' | 'brief' | 'accompany';
+export type JobKind = 'master' | 'separate' | 'generate' | 'sfx' | 'isolate' | 'voice_cue' | 'assist' | 'compose' | 'analyze' | 'chat' | 'brief' | 'accompany';
 
 export interface JobAsset {
   id: string; file: string; kind: 'master' | 'stem' | 'generated'; label: string; role: string | null; size: number;
@@ -172,10 +191,29 @@ export interface AccompanyJobRequest {
   model?: AccompanyModel;
 }
 
+export interface SfxJobRequest {
+  kind: 'sfx';
+  prompt: string;
+  duration_s: number;
+  loop: boolean;
+}
+
+export interface IsolateJobRequest {
+  kind: 'isolate';
+  asset_id: string;
+  duration_s: number;
+  offset_s?: number;
+  label?: string;
+}
+
+export type GenerateProviderName = 'lyria' | 'suno' | 'elevenlabs';
+
 export type JobRequest =
   | { kind: 'master'; asset_id: string; duration_s: number; target_lufs: number }
   | { kind: 'separate'; asset_id: string; duration_s: number; provider: SeparateProvider }
-  | ({ kind: 'generate'; provider: 'lyria' | 'suno' } & GenerateRequest)
+  | ({ kind: 'generate'; provider: GenerateProviderName } & ElevenLabsGenerateRequest)
+  | SfxJobRequest
+  | IsolateJobRequest
   | { kind: 'assist'; metrics: Metrics }
   | AccompanyJobRequest
   | V2JobRequest
@@ -184,7 +222,7 @@ export type JobRequest =
 /** Quien separa (STUDIO_V2.md 4.8): Music AI directo, o Demucs por URiT IA. */
 export type SeparateProvider = 'musicai' | 'demucs';
 
-const GENERATE_PROVIDERS: Record<'lyria' | 'suno', GenerateProvider> = { lyria, suno };
+const GENERATE_PROVIDERS: Record<GenerateProviderName, GenerateProvider> = { lyria, suno, elevenlabs: elevenlabsMusic };
 const ASSIST_PROVIDERS: Record<string, AssistProvider> = { anthropic, gemini, urit };
 /** compose y chat: sin anthropic (STUDIO_V2.md 4). */
 const TEXT_PROVIDERS: Record<string, TextProvider> = { gemini: geminiText, urit: uritText };
@@ -288,14 +326,65 @@ export function validateJobRequest(raw: unknown): JobRequest {
     return { kind, asset_id: ident(o.asset_id), duration_s: duration(o.duration_s), provider };
   }
   if (kind === 'generate') {
-    const o = obj(raw, ['kind', 'provider', 'prompt', 'duration_s', 'bpm', 'key', 'instrumental']);
-    if (o.provider !== 'lyria' && o.provider !== 'suno') bad();
+    const withSections = (raw as Raw).sections !== undefined;
+    const o = obj(
+      raw,
+      withSections
+        ? ['kind', 'provider', 'prompt', 'duration_s', 'bpm', 'key', 'instrumental', 'sections']
+        : ['kind', 'provider', 'prompt', 'duration_s', 'bpm', 'key', 'instrumental'],
+    );
+    if (o.provider !== 'lyria' && o.provider !== 'suno' && o.provider !== 'elevenlabs') bad();
     if (typeof o.instrumental !== 'boolean') bad();
     const prompt = str(o.prompt, 1, MAX_PROMPT);
     if (!prompt.trim()) bad();
+    let sections: ElevenLabsSectionSpec[] | undefined;
+    if (withSections) {
+      if (o.provider !== 'elevenlabs' || !Array.isArray(o.sections) || o.sections.length < 1 || o.sections.length > 16) bad();
+      sections = o.sections.map((item) => {
+        const hasStyle = typeof item === 'object' && item !== null && (item as Raw).style !== undefined;
+        const s = obj(item, hasStyle ? ['name', 'duration_ms', 'style'] : ['name', 'duration_ms']);
+        const name = str(s.name, 1, 80).trim();
+        if (!name) bad();
+        const duration_ms = Math.round(num(s.duration_ms, 3000, 120000));
+        const style = hasStyle ? str(s.style, 1, 160).trim() : undefined;
+        return { name, duration_ms, ...(style ? { style } : {}) };
+      });
+    }
+    const minDuration = o.provider === 'elevenlabs' ? 3 : 5;
+    const totalFromSections = sections ? Math.min(240, Math.max(3, sections.reduce((acc, s) => acc + s.duration_ms, 0) / 1000)) : null;
+    const durationS = totalFromSections ?? num(o.duration_s, minDuration, 240);
     return {
-      kind, provider: o.provider, prompt, duration_s: num(o.duration_s, 5, 240), bpm: num(o.bpm, 40, 260),
+      kind, provider: o.provider, prompt, duration_s: durationS, bpm: num(o.bpm, 40, 260),
       key: o.key === null ? null : str(o.key, 1, 12), instrumental: o.instrumental,
+      ...(sections ? { sections } : {}),
+    };
+  }
+  if (kind === 'sfx') {
+    const withLoop = (raw as Raw).loop !== undefined;
+    const o = obj(raw, withLoop ? ['kind', 'prompt', 'duration_s', 'loop'] : ['kind', 'prompt', 'duration_s']);
+    const prompt = str(o.prompt, 1, MAX_PROMPT);
+    if (!prompt.trim()) bad();
+    if (withLoop && typeof o.loop !== 'boolean') bad();
+    return {
+      kind,
+      prompt,
+      duration_s: num(o.duration_s, 0.5, 22),
+      loop: withLoop ? Boolean(o.loop) : false,
+    };
+  }
+  if (kind === 'isolate') {
+    const allowedKeys = ['kind', 'asset_id', 'duration_s'];
+    if ((raw as Raw).offset_s !== undefined) allowedKeys.push('offset_s');
+    if ((raw as Raw).label !== undefined) allowedKeys.push('label');
+    const o = obj(raw, allowedKeys);
+    const offset_s = o.offset_s !== undefined ? num(o.offset_s, 0, MAX_SESSION_SECONDS) : undefined;
+    const label = o.label !== undefined ? str(o.label, 1, 80).trim() : undefined;
+    return {
+      kind,
+      asset_id: ident(o.asset_id),
+      duration_s: num(o.duration_s, 1, MAX_SESSION_SECONDS),
+      ...(offset_s !== undefined ? { offset_s } : {}),
+      ...(label ? { label } : {}),
     };
   }
   if (kind === 'assist') {
@@ -407,11 +496,22 @@ export function estimateCost(env: Env, request: JobRequest): { cost: number; sec
     return { cost: round4((request.duration_s / 60) * perMin), seconds: request.duration_s };
   }
   if (request.kind === 'generate') {
+    if (request.provider === 'elevenlabs') {
+      const perMin = rate(env.STUDIO_RATE_ELEVENLABS_MUSIC_USD_PER_MIN, DEFAULT_RATES.elevenlabsMusicPerMin);
+      return { cost: round4(Math.max(0.02, (request.duration_s / 60) * perMin)), seconds: request.duration_s };
+    }
     // Una cancion por pedido: el clip corto (hasta 30 s, y siempre dura 30 s) o la cancion larga.
     const perSong = request.duration_s <= CLIP_SECONDS
       ? rate(env.STUDIO_RATE_LYRIA_CLIP_USD, DEFAULT_RATES.lyriaClip)
       : rate(env.STUDIO_RATE_LYRIA_SONG_USD, DEFAULT_RATES.lyriaSong);
     return { cost: round4(perSong), seconds: request.duration_s };
+  }
+  if (request.kind === 'sfx') {
+    return { cost: round4(rate(env.STUDIO_RATE_ELEVENLABS_SFX_USD, DEFAULT_RATES.elevenlabsSfx)), seconds: request.duration_s };
+  }
+  if (request.kind === 'isolate') {
+    const perMin = rate(env.STUDIO_RATE_ELEVENLABS_ISOLATE_USD_PER_MIN, DEFAULT_RATES.elevenlabsIsolatePerMin);
+    return { cost: round4(Math.max(0.015, (request.duration_s / 60) * perMin)), seconds: request.duration_s };
   }
   if (request.kind === 'analyze') {
     return { cost: round4((request.duration_s / 60) * rate(env.STUDIO_RATE_ANALYZE_USD_PER_MIN, DEFAULT_RATES.analyzePerMin)), seconds: request.duration_s };
@@ -637,6 +737,7 @@ function isDemucs(request: JobRequest): boolean {
 function assertAvailable(env: Env, request: JobRequest): void {
   if (isDemucs(request)) assertDemucsAvailable(env);
   else if (request.kind === 'accompany') assertAccompanyAvailable(env);
+  else if (request.kind === 'sfx' || request.kind === 'isolate') assertElevenLabsAvailable(env);
   else if (isAsyncAudioKind(request.kind)) musicAiWorkflow(env, request.kind);
   else if (request.kind === 'generate') GENERATE_PROVIDERS[request.provider].assertAvailable(env);
   else if (request.kind === 'compose' || request.kind === 'chat') {
@@ -707,6 +808,7 @@ async function readListenAudio(ctx: StudioContext, input: { file: string; size: 
 
 function providerName(env: Env, request: JobRequest): string {
   if (request.kind === 'generate') return request.provider;
+  if (request.kind === 'sfx' || request.kind === 'isolate') return 'elevenlabs';
   if (request.kind === 'assist' || request.kind === 'compose' || request.kind === 'chat' || request.kind === 'brief') return textProviderName(env);
   // Demucs y Accompany corren en URiT IA: el gasto y el registro de eventos lo anotan como `urit`.
   if (isDemucs(request) || request.kind === 'accompany') return 'urit';
@@ -797,6 +899,10 @@ function workflowName(env: Env, kind: JobKind): string | null {
 /** Modelo que se anota cuando el proveedor no lo informa. */
 function fallbackModel(env: Env, kind: JobKind, provider: string, durationS: number | null): string | null {
   if (kind === 'generate' && provider === 'lyria' && durationS !== null) return lyriaModel(env, durationS);
+  if (kind === 'generate' && provider === 'elevenlabs') return elevenlabsMusicModel(env);
+  if (kind === 'sfx') return DEFAULT_ELEVENLABS_SFX_MODEL;
+  if (kind === 'isolate') return DEFAULT_ELEVENLABS_ISOLATE_MODEL;
+  if (kind === 'voice_cue') return DEFAULT_ELEVENLABS_TTS_MODEL;
   // separate por URiT IA es Demucs (STUDIO_V2.md 4.8).
   if (kind === 'separate' && provider === 'urit') return demucsModel(env);
   if (kind === 'accompany') return accompanyModel(env);
@@ -910,15 +1016,21 @@ export async function startJob(req: Request, ctx: StudioContext, estimate: boole
     }
     providerFailure(err);
   }
-  // `input`: el audio de assets/ que usa el trabajo (Music AI / Demucs / Accompany) o el fragmento que escucha el chat.
-  const input = isAsyncAudioKind(parsed.kind) || parsed.kind === 'accompany'
+  // `input`: el audio de assets/ que usa el trabajo (Music AI / Demucs / Accompany / Isolate) o el fragmento que escucha el chat.
+  const input = isAsyncAudioKind(parsed.kind) || parsed.kind === 'accompany' || parsed.kind === 'isolate'
     ? await findAsset(ctx, (parsed as { asset_id: string }).asset_id)
     : await findListenAsset(ctx, parsed);
+  if (parsed.kind === 'isolate' && input && input.size > ISOLATE_DIRECT_MAX_BYTES && !input.file.endsWith('.wav')) {
+    throw new ApiError(413, 'file_too_large');
+  }
   // `brief`: los tramos a escuchar, todos comprobados antes de estimar o cobrar.
   const briefInputs = await findBriefAssets(ctx, parsed);
-  // master, separate y analyze se cobran por la duracion real del audio en R2, no por la que
+  // master, separate, analyze e isolate completo se cobran por la duracion real del audio en R2, no por la que
   // declara el cliente: se toma la mayor de las dos (un cliente que declara de menos no baja el costo).
-  const request: JobRequest = input && (parsed.kind === 'master' || parsed.kind === 'separate' || parsed.kind === 'analyze')
+  const request: JobRequest = input && (
+    parsed.kind === 'master' || parsed.kind === 'separate' || parsed.kind === 'analyze' ||
+    (parsed.kind === 'isolate' && parsed.offset_s === undefined)
+  )
     ? { ...parsed, duration_s: Math.max(parsed.duration_s, await assetSeconds(ctx, input)) }
     : parsed;
 
@@ -1120,8 +1232,55 @@ async function runProvider(
         record.label = lufsParam ? `Master ${Number(request.target_lufs.toFixed(1))} LUFS` : 'Master';
       }
       record.external_id = await launchMusicAi(ctx, request.kind, input!.file, musicAiWorkflow(env, request.kind), params);
-    } else if (request.kind === 'generate') {
-      const generated = await GENERATE_PROVIDERS[request.provider].generate(env, ctx.fetchFn, request);
+    } else if (request.kind === 'generate' || request.kind === 'sfx' || request.kind === 'isolate') {
+      let generated;
+      let srcProvider: string;
+      let assetKind: 'generated' | 'stem' = 'generated';
+      let assetRole: string | null = null;
+      let assetLabel: string;
+      let assetPrompt: string | undefined;
+
+      if (request.kind === 'isolate') {
+        srcProvider = 'elevenlabs';
+        assetKind = 'stem';
+        assetRole = 'vocals';
+        assetLabel = (request.label || 'Voz limpia (Isolate)').slice(0, 60);
+        const objectKey = `${ctx.sessionPrefix}assets/${input!.file}`;
+        const ext = input!.file.slice(input!.file.lastIndexOf('.') + 1);
+        let isolateBytes: Uint8Array;
+        let isolateName: string;
+        let isolateMime: string;
+        if (ext === 'wav' && (request.offset_s !== undefined || input!.size > ISOLATE_DIRECT_MAX_BYTES)) {
+          const sliceStart = request.offset_s ?? 0;
+          const sliceDur = Math.min(120, Math.max(1, request.duration_s));
+          const win = await readWavMonoWindowFromR2(env.STEMS, objectKey, sliceStart, sliceDur);
+          isolateBytes = encodeMonoWav16(win.samples, win.sampleRate);
+          isolateName = `${request.asset_id}_slice.wav`;
+          isolateMime = 'audio/wav';
+        } else {
+          const obj = await env.STEMS.get(objectKey);
+          if (!obj) throw new ApiError(404, 'no_asset');
+          isolateBytes = new Uint8Array(await new Response(obj.body).arrayBuffer());
+          isolateName = input!.file;
+          isolateMime = ASSET_CONTENT_TYPES[ext] || 'audio/mpeg';
+        }
+        generated = await isolateElevenLabsAudio(env, ctx.fetchFn, {
+          bytes: isolateBytes,
+          fileName: isolateName,
+          contentType: isolateMime,
+        });
+      } else if (request.kind === 'sfx') {
+        srcProvider = 'elevenlabs';
+        assetLabel = request.prompt.trim().slice(0, 60);
+        assetPrompt = request.prompt;
+        generated = await generateElevenLabsSfx(env, ctx.fetchFn, request);
+      } else {
+        srcProvider = request.provider;
+        assetLabel = request.prompt.trim().slice(0, 60);
+        assetPrompt = request.prompt;
+        generated = await (GENERATE_PROVIDERS[request.provider].generate as (e: Env, f: typeof ctx.fetchFn, r: ElevenLabsGenerateRequest) => ReturnType<GenerateProvider['generate']>)(env, ctx.fetchFn, request);
+      }
+
       keep(generated.meta);
       // Costo real (URiT: usage.estimated_usd; 0 si no cobro: bloqueo, sin audio, cuota).
       await settle(generated.costUsd);
@@ -1142,17 +1301,18 @@ async function runProvider(
       const file = `${id}.${audio.ext}`;
       const stored = await env.STEMS.put(`${ctx.sessionPrefix}assets/${file}`, audio.bytes, { httpMetadata: { contentType: ASSET_CONTENT_TYPES[audio.ext] } });
       if (!stored || stored.size !== audio.bytes.byteLength) {
-        // Lyria ya genero (y cobro): el costo queda anotado y el trabajo, fallido.
+        // El proveedor ya genero (y cobro): el costo queda anotado y el trabajo, fallido.
         record.status = 'FAILED';
         record.error = 'El audio generado no se pudo guardar. Genera de nuevo.';
         await finish();
         throw new ApiError(502, 'asset_copy_failed');
       }
+      const assetProvider = srcProvider === 'elevenlabs' ? 'urit' : srcProvider;
       record.status = 'SUCCEEDED';
       record.assets = [{
-        id, file, kind: 'generated', label: request.prompt.trim().slice(0, 60), role: null, size: stored.size,
+        id, file, kind: assetKind, label: assetLabel, role: assetRole, size: stored.size,
         channels: null, sample_rate: null, duration_s: null,
-        source: { provider: request.provider, job_id: jobId, prompt: request.prompt },
+        source: { provider: assetProvider, job_id: jobId, ...(assetPrompt ? { prompt: assetPrompt } : {}) },
       }];
     } else {
       const result = await assistProvider(env).suggest(env, ctx.fetchFn, request.metrics);
@@ -1625,3 +1785,194 @@ export async function runInMemoryBrief(
     actualCostUsd: record.cost_usd,
   };
 }
+
+export interface PlannedVoiceCue {
+  label: string;
+  spokenText: string;
+  targetBeat: number;
+  cueBeat: number;
+}
+
+export interface SynthesizedVoiceCue extends PlannedVoiceCue {
+  asset: JobAsset;
+}
+
+/**
+ * Sintetiza un lote de avisos hablados de monitoreo In-Ear en ElevenLabs (`eleven_flash_v2_5`),
+ * deduplicando textos identicos para no gastar creditos repetidos y registrando presupuesto/eventos.
+ */
+export async function runElevenLabsVoiceCueBatch(
+  ctx: StudioContext,
+  cues: readonly PlannedVoiceCue[],
+  opts: { voiceId?: string | null; languageCode?: string; estimate: boolean },
+): Promise<{
+  quoteOnly: boolean;
+  uniquePhrases: number;
+  totalCues: number;
+  estimatedCostUsd: number;
+  bandSpentUsd: number;
+  bandBudgetUsd: number | null;
+  allowed: boolean;
+  jobId?: string;
+  synthesized?: SynthesizedVoiceCue[];
+  totalCharacters?: number;
+}> {
+  const { env } = ctx;
+  assertSpender(env, ctx.user, ctx.role);
+  try {
+    assertElevenLabsAvailable(env);
+  } catch (err) {
+    providerFailure(err);
+  }
+
+  const uniqueTexts = Array.from(new Set(cues.map((c) => c.spokenText.trim()).filter(Boolean)));
+  const perCueUsd = rate(env.STUDIO_RATE_ELEVENLABS_CUE_USD, DEFAULT_RATES.elevenlabsCue);
+  const cost = round4(uniqueTexts.length * perCueUsd);
+  const slots = usageSlots(ctx);
+  const [bandUsage, globalUsage] = await Promise.all([readUsage(ctx, slots.band), readUsage(ctx, slots.global)]);
+  const allowed = fits(bandUsage.file.total_usd, cost, slots.band.budget) && fits(globalUsage.file.total_usd, cost, slots.global.budget);
+
+  if (opts.estimate) {
+    return {
+      quoteOnly: true,
+      uniquePhrases: uniqueTexts.length,
+      totalCues: cues.length,
+      estimatedCostUsd: cost,
+      bandSpentUsd: bandUsage.file.total_usd,
+      bandBudgetUsd: slots.band.budget,
+      allowed,
+    };
+  }
+  if (!allowed) throw new ApiError(429, 'quota_exceeded');
+
+  const jobId = ctx.deps.newId('job');
+  const nowIso = ctx.deps.now().toISOString();
+  const startedMs = ctx.deps.now().getTime();
+  const record: JobRecord = {
+    job_id: jobId,
+    kind: 'voice_cue',
+    provider: 'elevenlabs',
+    status: 'STARTED',
+    created_at: nowIso,
+    user: ctx.user,
+    cost_usd: cost,
+  };
+  await env.STEMS.put(jobKey(ctx, jobId), JSON.stringify(record), {
+    httpMetadata: { contentType: 'application/json' },
+    customMetadata: jobMetadata(record),
+    onlyIf: createOnly(),
+  });
+
+  const entry: UsageEntry = {
+    at: nowIso,
+    job_id: jobId,
+    kind: 'voice_cue',
+    provider: 'elevenlabs',
+    seconds: uniqueTexts.length * 2,
+    cost_usd: cost,
+    user: ctx.user ?? 'mcp',
+  };
+  const release = async () => {
+    await releaseUsage(ctx, slots.band, jobId).catch(() => {});
+    await releaseUsage(ctx, slots.global, jobId).catch(() => {});
+    await env.STEMS.delete(jobKey(ctx, jobId)).catch(() => {});
+  };
+  const globalOk = await reserveUsage(ctx, slots.global, { ...entry, scope: ctx.studioPrefix });
+  if (!globalOk) {
+    await release();
+    throw new ApiError(429, 'quota_exceeded');
+  }
+  const bandOk = await reserveUsage(ctx, slots.band, entry);
+  if (!bandOk) {
+    await release();
+    throw new ApiError(429, 'quota_exceeded');
+  }
+
+  const byPhrase = new Map<string, JobAsset>();
+  let totalChars = 0;
+  let lastMeta: ProviderMeta | undefined;
+
+  for (const phrase of uniqueTexts) {
+    let ttsRes;
+    try {
+      ttsRes = await synthesizeElevenLabsVoiceCue(env, ctx.fetchFn, {
+        text: phrase,
+        voice_id: opts.voiceId,
+        language_code: opts.languageCode ?? 'es',
+      });
+    } catch (err) {
+      if (byPhrase.size === 0) {
+        await release();
+        emitRejected(ctx, record, err, { model: DEFAULT_ELEVENLABS_TTS_MODEL, durationMs: ctx.deps.now().getTime() - startedMs });
+      } else {
+        record.status = 'FAILED';
+        record.error = 'Falló la síntesis de uno de los avisos hablados en ElevenLabs.';
+        await saveJob(ctx, record);
+        emitJobEvent(ctx, record, 'FAILED', { model: DEFAULT_ELEVENLABS_TTS_MODEL, durationMs: ctx.deps.now().getTime() - startedMs, cost: record.cost_usd });
+      }
+      providerFailure(err);
+    }
+    lastMeta = ttsRes.meta;
+    if (ttsRes.meta.requestId) record.urit_request_id = ttsRes.meta.requestId;
+    if (ttsRes.failure !== null || !ttsRes.audio) {
+      record.status = 'FAILED';
+      record.error = ttsRes.failure ?? 'Audio de aviso ilegible.';
+      await saveJob(ctx, record);
+      emitJobEvent(ctx, record, 'FAILED', { meta: ttsRes.meta, model: DEFAULT_ELEVENLABS_TTS_MODEL, durationMs: ctx.deps.now().getTime() - startedMs, cost: record.cost_usd });
+      throw new ApiError(502, 'provider_failed', record.error);
+    }
+    totalChars += ttsRes.characterCost ?? phrase.length;
+    const astId = ctx.deps.newId('ast');
+    const file = `${astId}.${ttsRes.audio.ext}`;
+    const stored = await env.STEMS.put(`${ctx.sessionPrefix}assets/${file}`, ttsRes.audio.bytes, {
+      httpMetadata: { contentType: ASSET_CONTENT_TYPES[ttsRes.audio.ext] },
+    });
+    if (!stored || stored.size !== ttsRes.audio.bytes.byteLength) {
+      record.status = 'FAILED';
+      record.error = 'No se pudo guardar el aviso hablado en R2.';
+      await saveJob(ctx, record);
+      throw new ApiError(502, 'asset_copy_failed');
+    }
+    byPhrase.set(phrase, {
+      id: astId,
+      file,
+      kind: 'generated',
+      label: `Cue: ${phrase}`.slice(0, 60),
+      role: 'guide',
+      size: stored.size,
+      channels: null,
+      sample_rate: null,
+      duration_s: null,
+      source: { provider: 'urit', job_id: jobId, prompt: phrase },
+    });
+  }
+
+  record.status = 'SUCCEEDED';
+  record.assets = Array.from(byPhrase.values());
+  await saveJob(ctx, record);
+  emitJobEvent(ctx, record, 'SUCCEEDED', {
+    meta: lastMeta,
+    model: DEFAULT_ELEVENLABS_TTS_MODEL,
+    durationMs: ctx.deps.now().getTime() - startedMs,
+    cost: record.cost_usd,
+  });
+
+  const synthesized: SynthesizedVoiceCue[] = cues.map((c) => ({
+    ...c,
+    asset: byPhrase.get(c.spokenText.trim())!,
+  }));
+
+  return {
+    quoteOnly: false,
+    uniquePhrases: uniqueTexts.length,
+    totalCues: cues.length,
+    estimatedCostUsd: cost,
+    bandSpentUsd: round4(bandUsage.file.total_usd + record.cost_usd),
+    bandBudgetUsd: slots.band.budget,
+    allowed: true,
+    jobId,
+    synthesized,
+    totalCharacters: totalChars,
+  };
+}
+

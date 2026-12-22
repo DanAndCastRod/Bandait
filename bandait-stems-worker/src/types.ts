@@ -190,6 +190,22 @@ export interface Env {
   STUDIO_RATE_ACCOMPANY_USD_PER_MIN?: string;
   /** Modelo de acompañamiento condicionado por audio en URiT IA: `musicgen_melody` (por defecto) o `stable_audio`. */
   STUDIO_ACCOMPANY_MODEL?: string;
+  /** Secreto (wrangler secret put): clave de API de ElevenLabs para Music v1, SFX y Voice Cues In-Ear. */
+  ELEVENLABS_API_KEY?: string;
+  /** Base opcional de ElevenLabs (por defecto `https://api.elevenlabs.io`). */
+  ELEVENLABS_API_URL?: string;
+  /** Modelo de ElevenLabs Music (por defecto `music_v1`). */
+  ELEVENLABS_MUSIC_MODEL?: string;
+  /** Voz por defecto de ElevenLabs para guia hablada In-Ear (por defecto `onwK4e9ZLuTAKqWW03F9`). */
+  ELEVENLABS_VOICE_ID?: string;
+  /** Tarifa estimada por minuto para `generate` con `elevenlabs` (por defecto 0.08 USD/min, piso 0.02). */
+  STUDIO_RATE_ELEVENLABS_MUSIC_USD_PER_MIN?: string;
+  /** Tarifa estimada por efecto en `sfx` con `elevenlabs` (por defecto 0.02 USD). */
+  STUDIO_RATE_ELEVENLABS_SFX_USD?: string;
+  /** Tarifa estimada por aviso hablado en `voice_cue` con `elevenlabs` (por defecto 0.005 USD). */
+  STUDIO_RATE_ELEVENLABS_CUE_USD?: string;
+  /** Tarifa estimada por minuto en `isolate` (limpieza vocal / de-bleed) con `elevenlabs` (por defecto 0.05 USD/min, piso 0.015). */
+  STUDIO_RATE_ELEVENLABS_ISOLATE_USD_PER_MIN?: string;
   /**
    * Secreto (wrangler secret put): firma de las URL de entrada que se dan a URiT IA
    * (STUDIO_V2.md 3.4). No es una clave de proveedor. Sin el, `demucs` responde 503.

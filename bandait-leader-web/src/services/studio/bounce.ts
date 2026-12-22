@@ -214,4 +214,122 @@ export async function bounce(session: StudioSession, buffers: StudioBuffers, opt
   return { mode: 'tracks', tracks }
 }
 
+export function busGroupSession(session: StudioSession, trackIds: readonly string[]): StudioSession | null {
+  const wanted = new Set(trackIds)
+  const selected = session.tracks
+    .filter((t) => wanted.has(t.id))
+    .map((t) => ({ ...t, mute: false, solo: false }))
+  if (selected.length === 0) return null
+  // Master a ganancia unidad (0 dB) y sin efectos de master para preservar la suma lineal exacta de los buses en consola FOH.
+  return {
+    ...session,
+    tracks: selected,
+    master: { ...session.master, volumeDb: 0, fx: [] },
+  }
+}
+
+import {
+  STAGE_CEILING_DBTP,
+  STAGE_TARGET_FOH_LUFS,
+  applyStageBusCalibration,
+  evaluateStageFlightCheck,
+  planStageBuses,
+  type StageBusSpec,
+  type StageFlightCheckReport,
+} from './stageFlightCheck.ts'
+
+export interface BouncedStageBus extends BounceFile {
+  busId: string
+  role: StageBusSpec['role']
+  label: string
+  fileNameBase: string
+  routing: StageBusSpec['routing']
+  trackIds: string[]
+  trackNames: string[]
+}
+
+export interface BounceStageBusesResult {
+  buses: BouncedStageBus[]
+  flightCheck: StageFlightCheckReport
+}
+
+/**
+ * Renderiza Buses de Escenario por rol musical (FOH Salidas 1-2 separados de Guia/Clic Salida 3),
+ * ejecuta el Stage Flight Check y aplica calibracion uniforme de sonoridad hacia -16 LUFS / -1.0 dBTP.
+ */
+export async function bounceStageBuses(
+  session: StudioSession,
+  buffers: StudioBuffers,
+  options: Omit<BounceOptions, 'mode' | 'trackIds'> & {
+    includeMuted?: boolean
+    calibrateLoudness?: boolean
+    targetFohLufs?: number
+    ceilingDbTp?: number
+  },
+): Promise<BounceStageBusesResult> {
+  if (options.bitDepth !== 16 && options.bitDepth !== 24) throw new Error('La exportación es de 16 o 24 bits.')
+  const range = bounceRange(session, options.range, true)
+  const specs = planStageBuses(session, { includeMuted: options.includeMuted })
+  if (!range || specs.length === 0) throw new Error('No hay pistas activas para armar los buses de escenario.')
+  const rate = Math.round(options.sampleRate)
+
+  const rawRendered: Array<{ spec: StageBusSpec; channels: Float32Array[]; sampleRate: number }> = []
+  for (let i = 0; i < specs.length; i++) {
+    const spec = specs[i]
+    const subSession = busGroupSession(session, spec.trackIds)
+    if (!subSession) continue
+    const onProgress = options.onProgress
+    const rendered = await renderOffline(
+      subSession,
+      buffers,
+      rate,
+      range,
+      null,
+      options.signal,
+      onProgress ? (fraction) => onProgress(((i + fraction) / specs.length) * 0.9) : undefined,
+    )
+    const channels = usefulChannels(rendered).map((ch) => new Float32Array(ch))
+    rawRendered.push({ spec, channels, sampleRate: rate })
+  }
+
+  const targetFohLufs = options.targetFohLufs ?? STAGE_TARGET_FOH_LUFS
+  const ceilingDbTp = options.ceilingDbTp ?? STAGE_CEILING_DBTP
+  const flightCheck = evaluateStageFlightCheck(session, rawRendered, {
+    targetFohLufs,
+    ceilingDbTp,
+    includeMuted: options.includeMuted,
+  })
+  const applyGain = options.calibrateLoudness !== false
+
+  const buses: BouncedStageBus[] = rawRendered.map(({ spec, channels }) => {
+    let gainDb = 0
+    if (applyGain) {
+      if (spec.routing === 'foh_pa') {
+        gainDb = flightCheck.uniformFohGainDb
+      } else {
+        const tp = truePeakDb(channels, rate)
+        gainDb = Number.isFinite(tp) && tp > ceilingDbTp ? ceilingDbTp - tp : 0
+      }
+    }
+    const calibrated = applyGain ? applyStageBusCalibration(channels, gainDb, ceilingDbTp) : channels
+    return {
+      blob: new Blob([encodeWavPcm(calibrated, rate, options.bitDepth)], { type: 'audio/wav' }),
+      durationS: (calibrated[0]?.length ?? 0) / rate,
+      lufs: integratedLufs(calibrated, rate),
+      truePeakDb: truePeakDb(calibrated, rate),
+      busId: spec.id,
+      role: spec.role,
+      label: spec.label,
+      fileNameBase: spec.fileNameBase,
+      routing: spec.routing,
+      trackIds: spec.trackIds,
+      trackNames: spec.trackNames,
+    }
+  })
+
+  options.onProgress?.(1)
+  return { buses, flightCheck }
+}
+
 void ({ bounce, renderMix } satisfies BounceApi)
+

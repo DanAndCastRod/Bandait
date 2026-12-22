@@ -82,7 +82,7 @@ export const STUDIO_MASTER_ID = 'master'
 
 export const STUDIO_ASSET_EXTENSIONS = ['wav', 'flac', 'mp3'] as const
 export const STUDIO_ASSET_KINDS = ['recording', 'import', 'stem', 'generated', 'bounce', 'master'] as const
-export const STUDIO_PROVIDERS = ['musicai', 'lyria', 'suno', 'demucs', 'urit'] as const
+export const STUDIO_PROVIDERS = ['musicai', 'lyria', 'suno', 'demucs', 'urit', 'elevenlabs'] as const
 export const STUDIO_FX_TYPES_V1 = ['eq', 'compressor', 'limiter'] as const
 export const STUDIO_FX_TYPES = ['eq', 'compressor', 'de_esser', 'saturator', 'stereo_imager', 'limiter'] as const
 export const STUDIO_CLIP_FADE_SHAPES = ['linear', 'exp', 'scurve'] as const

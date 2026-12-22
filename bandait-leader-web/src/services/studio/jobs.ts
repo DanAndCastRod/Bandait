@@ -96,9 +96,12 @@ import type {
   ComposeJobRequest,
   ComposeRole,
   GenerateJobRequest,
+  GenerateSectionSpec,
+  IsolateJobRequest,
   MixMetrics,
   MixSuggestion,
   SessionMetaPatch,
+  SfxJobRequest,
   StudioAnalysis,
   StudioChatMessage,
   StudioChatToolResult,
@@ -126,6 +129,8 @@ export const JOB_TARGET_LUFS_MAX = -6
 export const JOB_DEFAULT_TARGET_LUFS = LOUDNESS_DEFAULT_TARGET_LUFS
 export const JOB_GENERATE_SECONDS_MIN = 5
 export const JOB_GENERATE_SECONDS_MAX = 240
+export const JOB_SFX_SECONDS_MIN = 0.5
+export const JOB_SFX_SECONDS_MAX = 22
 
 // ---------------------------------------------------------------------------
 // Textos
@@ -225,16 +230,25 @@ export function jobRequestProblem(req: StudioJobRequest): string | null {
       return null
     }
     case 'generate': {
-      if (req.provider !== 'lyria' && req.provider !== 'suno') return 'Proveedor de generación no admitido.'
+      if (req.provider !== 'lyria' && req.provider !== 'elevenlabs' && req.provider !== 'suno') return 'Proveedor de generación no admitido.'
       const prompt = typeof req.prompt === 'string' ? req.prompt.trim() : ''
       if (prompt.length < 1) return 'Escribe qué quieres generar.'
       if (req.prompt.length > STUDIO_MAX_PROMPT) return `La descripción admite hasta ${STUDIO_MAX_PROMPT} caracteres.`
-      if (!between(req.durationS, JOB_GENERATE_SECONDS_MIN, JOB_GENERATE_SECONDS_MAX)) {
-        return `La duración debe estar entre ${JOB_GENERATE_SECONDS_MIN} y ${JOB_GENERATE_SECONDS_MAX} segundos.`
+      const minSec = req.provider === 'elevenlabs' ? 3 : JOB_GENERATE_SECONDS_MIN
+      if (!between(req.durationS, minSec, JOB_GENERATE_SECONDS_MAX)) {
+        return `La duración debe estar entre ${minSec} y ${JOB_GENERATE_SECONDS_MAX} segundos.`
       }
       if (!between(req.bpm, STUDIO_BPM_MIN, STUDIO_BPM_MAX)) return `El tempo debe estar entre ${STUDIO_BPM_MIN} y ${STUDIO_BPM_MAX} BPM.`
       if (req.key !== null && (typeof req.key !== 'string' || req.key.length < 1 || req.key.length > STUDIO_MAX_KEY)) return 'La tonalidad no es válida.'
       if (typeof req.instrumental !== 'boolean') return 'Falta indicar si el audio es instrumental.'
+      if (req.sections !== undefined) {
+        if (req.provider !== 'elevenlabs') return 'El plan multi-sección solo está disponible con ElevenLabs.'
+        if (!Array.isArray(req.sections) || req.sections.length < 1 || req.sections.length > 16) return 'El plan multi-sección admite entre 1 y 16 secciones.'
+        for (const sec of req.sections) {
+          if (!sec || typeof sec.name !== 'string' || sec.name.trim().length < 1 || sec.name.length > 80) return 'Una sección del plan no tiene un nombre válido.'
+          if (!between(sec.durationMs, 3000, 120000)) return 'Cada sección del plan debe durar entre 3 y 120 segundos.'
+        }
+      }
       return null
     }
     case 'assist': {
@@ -516,6 +530,10 @@ export interface GenerateInput {
   prompt: string
   /** Largo pedido en compases de la sesion ("pad de 16 compases"). Gana sobre `durationS`. */
   bars?: number
+  /** Compas de inicio (1-indexed) cuando se arma un plan multi-seccion desde marcadores. */
+  startBar?: number
+  /** En ElevenLabs Music v1, arma `sections` desde los marcadores en el tramo [startBar, startBar + bars). */
+  useSectionMarkers?: boolean
   durationS?: number
   instrumental: boolean
   /**
@@ -525,13 +543,112 @@ export interface GenerateInput {
   fallbackKey?: string | null
 }
 
+function markerStyleHint(kind: string | undefined, label: string): string | undefined {
+  const k = (kind || '').toLowerCase()
+  const l = label.toLowerCase()
+  if (k === 'intro' || l.includes('intro')) return 'spacious atmospheric intro build'
+  if (k === 'verse' || l.includes('verso')) return 'restrained pocket verse groove, clear midrange headroom'
+  if (k === 'pre_chorus' || l.includes('pre')) return 'rising harmonic tension pre-chorus lift'
+  if (k === 'chorus' || l.includes('coro')) return 'wide energetic chorus climax, full stereo power'
+  if (k === 'bridge' || l.includes('puente')) return 'intimate atmospheric bridge, dynamic contrast building tension'
+  if (k === 'solo' || l.includes('solo')) return 'expressive lead feature section, driving rhythm'
+  if (k === 'break' || l.includes('corte')) return 'minimalist rhythmic breakdown'
+  if (k === 'outro' || l.includes('outro') || l.includes('final')) return 'resolving outro release'
+  return undefined
+}
+
 /**
- * Peticion `generate` con el BPM y la tonalidad de la sesion. La duracion se acota a 5..240 s
- * (el proveedor puede devolver otra: el Hub recorta el clip al compas al agregarlo).
+ * Construye el plan de secciones en milisegundos (`3000..120000 ms` por seccion, hasta 16) a
+ * partir de los marcadores de la sesion dentro del tramo `[startBar, startBar + bars)`.
+ */
+export function sectionsFromSessionMarkers(
+  session: Pick<StudioSession, 'bpm' | 'beatsPerBar' | 'markers'>,
+  startBar: number,
+  bars: number,
+): GenerateSectionSpec[] {
+  if (!session.markers.length || !(bars > 0)) return []
+  const safeStartBar = Math.max(1, Math.round(startBar))
+  const startBeat = (safeStartBar - 1) * session.beatsPerBar
+  const maxBeats = (JOB_GENERATE_SECONDS_MAX * session.bpm) / 60
+  const endBeat = startBeat + Math.min(bars * session.beatsPerBar, maxBeats)
+  const sorted = [...session.markers].sort((a, b) => a.beat - b.beat)
+
+  let activeLabel = 'Sección 1'
+  let activeKind: string | undefined = 'marker'
+  for (const m of sorted) {
+    if (m.beat <= startBeat + 1e-6) {
+      activeLabel = m.label.trim() || activeLabel
+      activeKind = m.kind
+    } else {
+      break
+    }
+  }
+
+  const cuts: Array<{ beat: number; label: string; kind?: string }> = [{ beat: startBeat, label: activeLabel, kind: activeKind }]
+  for (const m of sorted) {
+    if (m.beat > startBeat + 1e-6 && m.beat < endBeat - 1e-6) {
+      cuts.push({ beat: m.beat, label: m.label.trim() || 'Sección', kind: m.kind })
+    }
+  }
+
+  const raw: GenerateSectionSpec[] = []
+  for (let i = 0; i < cuts.length; i++) {
+    const nextBeat = i + 1 < cuts.length ? cuts[i + 1].beat : endBeat
+    const durMs = Math.round(((nextBeat - cuts[i].beat) * 60 * 1000) / session.bpm)
+    if (durMs <= 0) continue
+    const style = markerStyleHint(cuts[i].kind, cuts[i].label)
+    raw.push({ name: cuts[i].label.slice(0, 80), durationMs: durMs, ...(style ? { style } : {}) })
+  }
+  if (raw.length === 0) return []
+
+  const merged: GenerateSectionSpec[] = []
+  for (const item of raw) {
+    if (merged.length > 0 && item.durationMs < 3000) {
+      merged[merged.length - 1].durationMs += item.durationMs
+    } else {
+      merged.push({ ...item })
+    }
+  }
+  if (merged.length > 1 && merged[0].durationMs < 3000) {
+    merged[1].durationMs += merged[0].durationMs
+    merged.shift()
+  }
+  if (merged.length === 1 && merged[0].durationMs < 3000) {
+    merged[0].durationMs = 3000
+  }
+
+  const normalized: GenerateSectionSpec[] = []
+  for (const item of merged) {
+    let rem = item.durationMs
+    let part = 1
+    while (rem > 120_000) {
+      const chunk = rem - 120_000 < 3000 ? rem - 3000 : 120_000
+      normalized.push({ name: `${item.name} (${part})`.slice(0, 80), durationMs: chunk, ...(item.style ? { style: item.style } : {}) })
+      rem -= chunk
+      part++
+    }
+    normalized.push({ name: (part > 1 ? `${item.name} (${part})` : item.name).slice(0, 80), durationMs: Math.max(3000, rem), ...(item.style ? { style: item.style } : {}) })
+  }
+  return normalized.slice(0, 16)
+}
+
+/**
+ * Peticion `generate` con el BPM y la tonalidad de la sesion. La duracion se acota a 3..240 s en
+ * ElevenLabs (5..240 s en Lyria); con `useSectionMarkers` en ElevenLabs incluye el plan `sections`.
  */
 export function generateRequestForSession(session: StudioSession, input: GenerateInput): GenerateJobRequest {
-  const wanted = input.bars !== undefined ? barsToSeconds(session, input.bars) : input.durationS ?? 30
-  const durationS = Number.isFinite(wanted) ? Math.min(JOB_GENERATE_SECONDS_MAX, Math.max(JOB_GENERATE_SECONDS_MIN, wanted)) : 30
+  const sections =
+    input.provider === 'elevenlabs' && input.useSectionMarkers && input.bars !== undefined
+      ? sectionsFromSessionMarkers(session, input.startBar ?? 1, input.bars)
+      : []
+  const wanted =
+    sections.length > 0
+      ? sections.reduce((acc, s) => acc + s.durationMs, 0) / 1000
+      : input.bars !== undefined
+        ? barsToSeconds(session, input.bars)
+        : input.durationS ?? 30
+  const minSec = input.provider === 'elevenlabs' ? 3 : JOB_GENERATE_SECONDS_MIN
+  const durationS = Number.isFinite(wanted) ? Math.min(JOB_GENERATE_SECONDS_MAX, Math.max(minSec, wanted)) : 30
   return {
     kind: 'generate',
     provider: input.provider,
@@ -540,6 +657,7 @@ export function generateRequestForSession(session: StudioSession, input: Generat
     bpm: session.bpm,
     key: session.key ?? validFallbackKey(input.fallbackKey),
     instrumental: input.instrumental,
+    ...(sections.length > 0 ? { sections } : {}),
   }
 }
 
@@ -707,6 +825,8 @@ const KIND_LABELS_V2: Record<StudioJobKindV2, string> = {
   analyze: 'Analizar audio',
   chat: 'Asistente del Estudio',
   brief: 'Escuchar y escribir prompt',
+  sfx: 'Transición o efecto SFX',
+  isolate: 'Limpiar voz (De-bleed)',
 }
 
 const STARTED_TEXT_V2: Record<StudioJobKindV2, string> = {
@@ -715,6 +835,8 @@ const STARTED_TEXT_V2: Record<StudioJobKindV2, string> = {
   analyze: 'ANALIZANDO EN MUSIC AI...',
   chat: 'EL ASISTENTE ESTÁ PENSANDO...',
   brief: 'GEMINI ESTÁ ESCUCHANDO LAS PISTAS...',
+  sfx: 'GENERANDO EFECTO EN ELEVENLABS...',
+  isolate: 'AISLANDO VOZ EN ELEVENLABS...',
 }
 
 const FAILED_TEXT_V2: Record<StudioJobKindV2, string> = {
@@ -723,6 +845,8 @@ const FAILED_TEXT_V2: Record<StudioJobKindV2, string> = {
   analyze: 'EL ANÁLISIS FALLÓ',
   chat: 'EL ASISTENTE FALLÓ',
   brief: 'LA ESCUCHA FALLÓ',
+  sfx: 'EL EFECTO SFX FALLÓ',
+  isolate: 'LA LIMPIEZA VOCAL FALLÓ',
 }
 
 /**
@@ -730,7 +854,7 @@ const FAILED_TEXT_V2: Record<StudioJobKindV2, string> = {
  * el POST ya terminaron, asi que se consultan sin esperar un intervalo (el chat no paga 3 s de
  * espera por vuelta).
  */
-const SYNC_KINDS_V2: ReadonlySet<StudioJobKindV2> = new Set<StudioJobKindV2>(['generate', 'assist', 'compose', 'chat', 'brief'])
+const SYNC_KINDS_V2: ReadonlySet<StudioJobKindV2> = new Set<StudioJobKindV2>(['generate', 'assist', 'compose', 'chat', 'brief', 'sfx', 'isolate'])
 
 export function jobKindLabelV2(kind: StudioJobKindV2): string {
   return KIND_LABELS_V2[kind]
@@ -757,6 +881,9 @@ export function jobStatusTextV2(state: StudioJobStateV2): string {
     }
     case 'brief':
       return 'LISTO: PROMPT PARA LYRIA'
+    case 'sfx':
+    case 'isolate':
+      return state.assets.length === 1 ? 'LISTO: 1 AUDIO NUEVO' : `LISTO: ${state.assets.length} AUDIOS NUEVOS`
     default:
       return jobStatusText(state)
   }
@@ -815,6 +942,27 @@ export function composeRequestProblem(req: ComposeJobRequest): string | null {
 export function analyzeRequestProblem(req: AnalyzeJobRequest): string | null {
   if (!isStudioId(req.assetId)) return 'Falta elegir el audio que se va a analizar.'
   if (!(req.durationS > 0) || !between(req.durationS, 0, STUDIO_MAX_SESSION_SECONDS)) return 'El audio debe durar entre 0 y 20 minutos.'
+  return null
+}
+
+export function sfxRequestProblem(req: SfxJobRequest): string | null {
+  const prompt = typeof req.prompt === 'string' ? req.prompt.trim() : ''
+  if (prompt.length < 1) return 'Describe la transición o efecto que quieres generar.'
+  if (req.prompt.length > STUDIO_MAX_PROMPT) return `La descripción admite hasta ${STUDIO_MAX_PROMPT} caracteres.`
+  if (!between(req.durationS, JOB_SFX_SECONDS_MIN, JOB_SFX_SECONDS_MAX)) {
+    return `La duración del efecto debe estar entre ${JOB_SFX_SECONDS_MIN} y ${JOB_SFX_SECONDS_MAX} segundos.`
+  }
+  if (typeof req.loop !== 'boolean') return 'Falta indicar si el efecto es en bucle.'
+  return null
+}
+
+export function isolateRequestProblem(req: IsolateJobRequest): string | null {
+  if (!isStudioId(req.assetId)) return 'Falta elegir el audio de voz a limpiar.'
+  if (!between(req.durationS, 1, STUDIO_MAX_SESSION_SECONDS)) return 'El audio debe durar al menos 1 segundo.'
+  if (req.offsetS !== undefined && !between(req.offsetS, 0, STUDIO_MAX_SESSION_SECONDS)) return 'El inicio del recorte no es válido.'
+  if (req.label !== undefined && (typeof req.label !== 'string' || req.label.trim().length < 1 || req.label.length > 80)) {
+    return 'La etiqueta admite entre 1 y 80 caracteres.'
+  }
   return null
 }
 
@@ -879,6 +1027,10 @@ export function jobRequestProblemV2(req: StudioJobRequestV2): string | null {
       return chatRequestProblem(req)
     case 'brief':
       return briefRequestProblem(req)
+    case 'sfx':
+      return sfxRequestProblem(req)
+    case 'isolate':
+      return isolateRequestProblem(req)
     default:
       return jobRequestProblem(req)
   }

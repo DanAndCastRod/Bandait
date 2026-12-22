@@ -109,7 +109,7 @@ export const STUDIO_MAX_CHORD_NAME = 16
 export const STUDIO_TOOL_CALL_ID_RE = /^call_[A-Za-z0-9_-]{1,40}$/
 
 const JOB_KINDS: readonly StudioJobKind[] = ['master', 'separate', 'generate', 'assist']
-const JOB_KINDS_V2: readonly StudioJobKindV2[] = [...JOB_KINDS, 'compose', 'analyze', 'chat', 'brief']
+const JOB_KINDS_V2: readonly StudioJobKindV2[] = [...JOB_KINDS, 'compose', 'analyze', 'chat', 'brief', 'sfx', 'isolate']
 /** Topes de las listas y textos de `brief` (STUDIO_V2.md 4.7). */
 const BRIEF_MAX_LIST_ITEMS = 12
 const BRIEF_MAX_LIST_ITEM = 40
@@ -570,6 +570,15 @@ export function jobRequestToWire(req: StudioJobRequest): Record<string, unknown>
         bpm: req.bpm,
         key: req.key,
         instrumental: req.instrumental,
+        ...(req.sections && req.sections.length > 0
+          ? {
+              sections: req.sections.map((s) => ({
+                name: s.name,
+                duration_ms: Math.round(s.durationMs),
+                ...(s.style ? { style: s.style } : {}),
+              })),
+            }
+          : {}),
       }
     case 'assist':
       return { kind: 'assist', metrics: metricsToWire(req.metrics) }
@@ -976,6 +985,16 @@ export function jobRequestV2ToWire(req: StudioJobRequestV2): Record<string, unkn
           : null,
         listen: req.listen.map((l) => ({ asset_id: l.assetId, duration_s: l.durationS, offset_s: l.offsetS })),
       }
+    case 'sfx':
+      return { kind: 'sfx', prompt: req.prompt, duration_s: req.durationS, loop: req.loop }
+    case 'isolate':
+      return {
+        kind: 'isolate',
+        asset_id: req.assetId,
+        duration_s: req.durationS,
+        ...(req.offsetS !== undefined ? { offset_s: req.offsetS } : {}),
+        ...(req.label ? { label: req.label } : {}),
+      }
     default:
       return jobRequestToWire(req)
   }
@@ -1088,10 +1107,22 @@ export function parseJobStateV2(raw: unknown, jobId: string, status = 200): Stud
   if (!isObject(raw)) throw studioError('bad_response', status)
   const kind = raw.kind as StudioJobKindV2
   if (!JOB_KINDS_V2.includes(kind)) throw studioError('bad_response', status)
-  if (kind !== 'compose' && kind !== 'analyze' && kind !== 'chat' && kind !== 'brief') return parseJobState(raw, jobId, status)
+  if (kind !== 'compose' && kind !== 'analyze' && kind !== 'chat' && kind !== 'brief' && kind !== 'sfx' && kind !== 'isolate') {
+    return parseJobState(raw, jobId, status)
+  }
   const id = isStudioId(raw.job_id) ? raw.job_id : jobId
   const costUsd = finite(raw.cost_usd) ? raw.cost_usd : null
   if (raw.status === 'SUCCEEDED') {
+    if (kind === 'sfx' || kind === 'isolate') {
+      if (!Array.isArray(raw.assets)) throw studioError('bad_response', status)
+      const assets: StudioJobAsset[] = []
+      for (const item of raw.assets) {
+        const asset = parseJobAsset(item)
+        if (!asset) throw studioError('bad_response', status)
+        assets.push(asset)
+      }
+      return { status: 'SUCCEEDED', jobId: id, kind, assets, costUsd }
+    }
     if (kind === 'compose') {
       if (!finite(raw.length_beats) || raw.length_beats < STUDIO_MIDI_MIN_CLIP_BEATS || raw.length_beats > STUDIO_MAX_BEAT) throw studioError('bad_response', status)
       if (!Array.isArray(raw.notes)) throw studioError('bad_response', status)

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import { UserManualModal } from './UserManualModal'
 import { SupabaseConfigModal } from './SupabaseConfigModal'
+import { writeLastHubContext } from '../services/lastContext'
 
 const mono = 'var(--font-mono)'
 
@@ -315,6 +316,79 @@ export const AuthScreen: React.FC = () => {
             [ERROR // AUTH]: {authError}
           </div>
         )}
+
+        {/* 0. EXPRESS 1-CLICK LAUNCH (ZERO FORM FRICTION) */}
+        <section
+          style={{
+            ...sectionStyle,
+            border: '1px solid color-mix(in srgb, var(--b-accent) 55%, transparent)',
+            background: 'color-mix(in srgb, var(--b-accent) 6%, var(--b-card))',
+          }}
+          aria-label="Arranque instantáneo"
+          data-testid="auth-express-bar"
+        >
+          <div style={sectionTitleStyle}>
+            <Sliders size={14} style={{ color: 'var(--b-accent)' }} />
+            <span>ARRANQUE RÁPIDO // ENTRA A PRODUCIR EN 1 CLIC</span>
+          </div>
+          <p style={helpStyle}>
+            Entra directo al Estudio DAW o a tus Setlists en este navegador sin llenar formularios, o sincroniza con tu banda usando Google abajo.
+          </p>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              data-testid="auth-quick-studio"
+              onClick={() => {
+                writeLastHubContext({ view: 'studio' })
+                loginWithLocalProfile('Estudio Local', 'estudio.local@bandait.app')
+              }}
+              style={{
+                flex: '1 1 210px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '8px',
+                background: 'var(--b-accent)',
+                color: '#fff',
+                border: 'none',
+                borderRadius: 'var(--b-radius-field)',
+                padding: '11px 16px',
+                fontSize: '12px',
+                fontWeight: 700,
+                fontFamily: mono,
+                cursor: 'pointer',
+              }}
+            >
+              <Sliders size={14} />
+              <span>ABRIR ESTUDIO DAW AHORA</span>
+              <ArrowRight size={14} />
+            </button>
+            <button
+              type="button"
+              data-testid="auth-quick-local"
+              onClick={() => loginWithLocalProfile('Músico Local', 'local@bandait.app')}
+              style={{
+                flex: '1 1 180px',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: '8px',
+                background: 'var(--b-elevated)',
+                color: 'var(--b-text)',
+                border: '1px solid var(--b-border)',
+                borderRadius: 'var(--b-radius-field)',
+                padding: '11px 14px',
+                fontSize: '12px',
+                fontWeight: 700,
+                fontFamily: mono,
+                cursor: 'pointer',
+              }}
+            >
+              <HardDrive size={14} />
+              <span>PROBAR EN ESTE EQUIPO</span>
+            </button>
+          </div>
+        </section>
 
         {/* 1. CLOUD ACCOUNT: GOOGLE VIA SUPABASE AUTH */}
         <section style={{ ...sectionStyle, border: '1px solid color-mix(in srgb, var(--b-success) 45%, transparent)' }} aria-label="Cuenta de nube">

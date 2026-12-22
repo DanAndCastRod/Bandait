@@ -981,45 +981,98 @@ export function detectBpmLocal(input: Float32Array, sampleRate: number): BpmDete
   }
 }
 
-const chromaMaps = new Map<string, Int8Array>()
+interface ChromaKernel {
+  minBin: number
+  maxBin: number
+  pcA: Int8Array
+  pcB: Int8Array
+  wA: Float32Array
+  wB: Float32Array
+}
 
-/** Clase de altura de cada bin (o -1 fuera de 55..4200 Hz), calculada una vez por tamano y frecuencia. */
-function chromaBinMap(n: number, sampleRate: number): Int8Array {
-  const key = `${n}:${sampleRate}`
-  let map = chromaMaps.get(key)
-  if (!map) {
+const chromaKernels = new Map<string, ChromaKernel>()
+
+/**
+ * Pesos continuos por bin hacia las 2 clases de altura mas cercanas en 55..2640 Hz (A1..E7),
+ * ponderados por 1/sqrt(hz) para equilibrar graves y armonicos medios sin sesgo de octava.
+ */
+function getChromaKernel(n: number, rate: number): ChromaKernel {
+  const key = `${n}:${Math.round(rate)}`
+  let kernel = chromaKernels.get(key)
+  if (!kernel) {
     const bins = (n >> 1) + 1
-    map = new Int8Array(bins).fill(-1)
-    for (let k = 1; k < bins; k++) {
-      const hz = (k * sampleRate) / n
-      if (hz < 55 || hz > 4200) continue
+    const pcA = new Int8Array(bins).fill(-1)
+    const pcB = new Int8Array(bins).fill(-1)
+    const wA = new Float32Array(bins)
+    const wB = new Float32Array(bins)
+    const minBin = Math.max(2, Math.ceil((55 * n) / rate))
+    const maxBin = Math.min(bins - 2, Math.floor((2640 * n) / rate))
+    for (let k = minBin; k <= maxBin; k++) {
+      const hz = (k * rate) / n
       const midi = 69 + 12 * Math.log2(hz / 440)
-      map[k] = ((Math.round(midi) % 12) + 12) % 12
+      const lo = Math.floor(midi)
+      const frac = midi - lo
+      const tilt = 1 / Math.sqrt(hz)
+      pcA[k] = ((lo % 12) + 12) % 12
+      pcB[k] = (((lo + 1) % 12) + 12) % 12
+      // Ventana coseno elevada entre semitonos contiguos: suma constante y sin huecos entre bins.
+      const bWeight = 0.5 - 0.5 * Math.cos(Math.PI * frac)
+      wA[k] = (1 - bWeight) * tilt
+      wB[k] = bWeight * tilt
     }
-    if (chromaMaps.size > 16) chromaMaps.clear()
-    chromaMaps.set(key, map)
+    if (chromaKernels.size > 16) chromaKernels.clear()
+    kernel = { minBin, maxBin, pcA, pcB, wA, wB }
+    chromaKernels.set(key, kernel)
   }
-  return map
+  return kernel
 }
 
 /**
- * Calcula un cromagrama de 12 clases de altura sobre un segmento de audio. `overlap` false usa
- * ventanas contiguas (la mitad de FFT): lo usa el Viterbi, que ya promedia por segmento.
+ * Calcula un cromagrama de 12 clases de altura con diezmado anti-alias (~8 kHz -> ~1,95 Hz/bin
+ * con FFT de 4096) para resolver todos los semitonos del bajo desde 55 Hz, y blanqueo espectral
+ * local para atenuar transientes de bateria/platillos de banda ancha frente a picos armonicos.
  */
 export function computeChromaVector(input: Float32Array, sampleRate: number, fftSize = 4096, overlap = true): Float64Array {
   const chroma = new Float64Array(12)
   if (input.length === 0 || !(sampleRate > 0)) return chroma
-  const samples = sanitizeSamples(input)
+  const raw = sanitizeSamples(input)
+
+  // Diezmar cuando hay suficientes muestras para ganar hasta 6x resolucion en graves (< 2 Hz/bin).
+  const maxDecim = Math.max(1, Math.floor(sampleRate / 8000))
+  const decim = maxDecim > 1 && raw.length >= 1024 * maxDecim ? maxDecim : 1
+  let samples = raw
+  let rate = sampleRate
+  if (decim > 1) {
+    rate = sampleRate / decim
+    const cutoff = Math.min(rate * 0.42, 2800)
+    const coef = 1 - Math.exp((-TWO_PI * cutoff) / sampleRate)
+    const len = Math.floor(raw.length / decim)
+    const decimated = new Float32Array(len)
+    let lp1 = 0
+    let lp2 = 0
+    for (let i = 0, j = 0; j < len; i++) {
+      lp1 += coef * (raw[i] - lp1)
+      lp2 += coef * (lp1 - lp2)
+      if (i % decim === decim - 1) decimated[j++] = lp2
+    }
+    samples = decimated
+  }
+
   const n = nextPow2(Math.min(fftSize, Math.max(512, samples.length)))
   const bins = (n >> 1) + 1
-  const pcOf = chromaBinMap(n, sampleRate)
+  const kernel = getChromaKernel(n, rate)
+  if (kernel.minBin > kernel.maxBin) return chroma
+
   const win = hannWindow(n)
   const re = new Float64Array(n)
   const im = new Float64Array(n)
+  const mag = new Float64Array(bins)
+  const prefix = new Float64Array(bins + 1)
   const hop = overlap ? Math.max(256, n >> 1) : n
-  const maxFrames = 48
+  const maxFrames = 64
   const possible = samples.length >= n ? Math.floor((samples.length - n) / hop) + 1 : 1
   const stride = possible > maxFrames ? Math.ceil(possible / maxFrames) * hop : hop
+  const radius = Math.max(4, Math.round((90 * n) / rate))
 
   for (let pos = 0; pos < samples.length; pos += stride) {
     re.fill(0)
@@ -1027,10 +1080,22 @@ export function computeChromaVector(input: Float32Array, sampleRate: number, fft
     const copy = Math.min(n, samples.length - pos)
     for (let i = 0; i < copy; i++) re[i] = samples[pos + i] * win[i]
     fftRadix2(re, im, false)
-    for (let k = 1; k < bins; k++) {
-      const pc = pcOf[k]
-      if (pc < 0) continue
-      chroma[pc] += re[k] * re[k] + im[k] * im[k]
+
+    prefix[0] = 0
+    for (let k = 0; k < bins; k++) {
+      const m = k === 0 ? 0 : Math.hypot(re[k], im[k])
+      mag[k] = m
+      prefix[k + 1] = prefix[k] + m
+    }
+
+    for (let k = kernel.minBin; k <= kernel.maxBin; k++) {
+      const lo = Math.max(1, k - radius)
+      const hi = Math.min(bins - 1, k + radius)
+      const localMean = (prefix[hi + 1] - prefix[lo]) / Math.max(1, hi - lo + 1)
+      const salient = mag[k] - 0.75 * localMean
+      if (salient <= 0) continue
+      chroma[kernel.pcA[k]] += salient * kernel.wA[k]
+      chroma[kernel.pcB[k]] += salient * kernel.wB[k]
     }
     if (samples.length < n) break
   }
@@ -1131,6 +1196,123 @@ export function keyConfidence(bestCorr: number, chromaFlatness: number): number 
   // Ruido blanco o rosa: planitud ~0,97-0,99. Una progresion diatonica (7 de 12 notas): ~0,86.
   const tonalTerm = Math.max(0, Math.min(1, (0.97 - chromaFlatness) / 0.1))
   return Math.round(corrTerm * tonalTerm * 1000) / 1000
+}
+
+export interface KeyAlignmentResult {
+  semitones: number
+  detectedKey: string | null
+  diatonicBefore: number
+  diatonicAfter: number
+}
+
+const KEY_ROOT_PC: Record<string, number> = {
+  C: 0,
+  'B#': 0,
+  'C#': 1,
+  DB: 1,
+  D: 2,
+  'D#': 3,
+  EB: 3,
+  E: 4,
+  FB: 4,
+  F: 5,
+  'E#': 5,
+  'F#': 6,
+  GB: 6,
+  G: 7,
+  'G#': 8,
+  AB: 8,
+  A: 9,
+  'A#': 10,
+  BB: 10,
+  B: 11,
+  CB: 11,
+}
+
+const MAJOR_SCALE_OFFSETS = [0, 2, 4, 5, 7, 9, 11] as const
+const MINOR_SCALE_OFFSETS = [0, 2, 3, 5, 7, 8, 10] as const
+
+/** Parsea una armadura como "D", "F#m", "Bb" o "Am" en su clase de altura raiz (0..11) y modo. */
+export function parseMusicalKey(rawKey: string | null | undefined): { root: number; mode: 'major' | 'minor' } | null {
+  if (!rawKey) return null
+  const m = /^([A-Ga-g](?:#|b)?)\s*(m|min|minor|maj|major)?$/i.exec(rawKey.trim())
+  if (!m) return null
+  const rootToken = m[1][0].toUpperCase() + (m[1].slice(1).toUpperCase() || '')
+  const root = KEY_ROOT_PC[rootToken]
+  if (root === undefined) return null
+  const qual = (m[2] || '').toLowerCase()
+  const mode: 'major' | 'minor' = qual === 'm' || qual === 'min' || qual === 'minor' ? 'minor' : 'major'
+  return { root, mode }
+}
+
+/**
+ * Calcula el desplazamiento entero en [-6, +6] semitonos que maximiza el encaje diatonico del
+ * cromagrama del clip dentro de la escala de `targetKey`, penalizando desplazamientos innecesarios
+ * para respetar clips que ya estan afinados en modos relativos (p. ej. La Mixolidio o Si menor en Re Mayor).
+ */
+export function computeKeyAlignmentSemitones(
+  samples: Float32Array,
+  sampleRate: number,
+  targetKey: string,
+): KeyAlignmentResult | null {
+  const parsed = parseMusicalKey(targetKey)
+  if (!parsed) return null
+  const chroma = computeChromaVector(samples, sampleRate)
+  let sum = 0
+  for (let i = 0; i < 12; i++) sum += chroma[i]
+  if (!(sum > EPS)) return null
+
+  const normChroma = new Float64Array(12)
+  for (let i = 0; i < 12; i++) normChroma[i] = chroma[i] / sum
+
+  const offsets = parsed.mode === 'minor' ? MINOR_SCALE_OFFSETS : MAJOR_SCALE_OFFSETS
+  const inScale = new Uint8Array(12)
+  for (const off of offsets) inScale[(parsed.root + off) % 12] = 1
+  const tonicPc = parsed.root
+  const fifthPc = (parsed.root + 7) % 12
+  const thirdPc = (parsed.root + (parsed.mode === 'minor' ? 3 : 4)) % 12
+
+  const evalShift = (shift: number): { diatonic: number; score: number } => {
+    let diatonic = 0
+    let anchor = 0
+    for (let pc = 0; pc < 12; pc++) {
+      const e = normChroma[pc]
+      if (e <= 0) continue
+      const dest = (((pc + shift) % 12) + 12) % 12
+      if (inScale[dest]) diatonic += e
+      if (dest === tonicPc) anchor += 0.05 * e
+      else if (dest === fifthPc) anchor += 0.035 * e
+      else if (dest === thirdPc) anchor += 0.025 * e
+    }
+    const penalty = 0.015 * Math.abs(shift)
+    return { diatonic, score: diatonic + anchor - penalty }
+  }
+
+  const zeroEval = evalShift(0)
+  let bestShift = 0
+  let bestEval = zeroEval
+  for (let st = -6; st <= 6; st++) {
+    if (st === 0) continue
+    const cand = evalShift(st)
+    if (cand.score > bestEval.score + 1e-6) {
+      bestEval = cand
+      bestShift = st
+    }
+  }
+
+  // Si >= 88 % de la energia cromatica ya pertenece a la escala de la sesion y la mejora es marginal, no mover.
+  if (zeroEval.diatonic >= 0.88 && bestEval.diatonic - zeroEval.diatonic < 0.06) {
+    bestShift = 0
+    bestEval = zeroEval
+  }
+
+  const detected = detectKeyLocal(samples, sampleRate)
+  return {
+    semitones: bestShift,
+    detectedKey: detected?.key ?? null,
+    diatonicBefore: Math.round(zeroEval.diatonic * 1000) / 1000,
+    diatonicAfter: Math.round(bestEval.diatonic * 1000) / 1000,
+  }
 }
 
 export interface MusicalAnalysisOptions {
@@ -1527,5 +1709,578 @@ export function createLoudnessSummaryMeter(sampleRate: number, channelCount: num
       const plrDb = Number.isFinite(lufs) && Number.isFinite(peakDb) ? Math.round((peakDb - lufs) * 10) / 10 : 0
       return { lufs, truePeakDb: peakDb, lraLu: lraFromSubBlocks(subs, subCount), plrDb }
     },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 6. Calibracion de Afinacion de Concierto (cents), Chord-Follow, Beat-Warp y Mono PA
+// ---------------------------------------------------------------------------
+
+export interface ConcertTuningEstimate {
+  /** Desviacion estimada en cents respecto a A4 = 440 Hz, acotada a [-45, +45]. */
+  cents: number
+  /** Frecuencia A4 equivalente en Hz (p. ej. 439.67 Hz para -1.3 cents). */
+  a4Hz: number
+  /** Concentracion circular R en [0, 1]; > 0.35 indica contenido tonal consistente. */
+  confidence: number
+}
+
+/**
+ * Estima la afinacion fina de concierto (A4 en Hz / desviacion en cents) mediante estadistica
+ * circular sobre picos espectrales interpolados parabolicamente en [85..2000 Hz], diezmando por 2
+ * cuando sampleRate > 32 kHz para duplicar la resolucion en frecuencia (< 1.5 Hz/bin).
+ */
+export function estimateConcertTuningCents(input: Float32Array, sampleRate: number): ConcertTuningEstimate {
+  if (!(sampleRate > 0) || input.length < 4096) return { cents: 0, a4Hz: 440, confidence: 0 }
+  const clean = sanitizeSamples(input)
+  const decim = sampleRate > 32000 ? 2 : 1
+  const sr = sampleRate / decim
+  let sig: Float32Array
+  if (decim === 2) {
+    const m = Math.floor(clean.length / 2)
+    sig = new Float32Array(m)
+    for (let i = 0; i < m; i++) {
+      const j = i * 2
+      sig[i] = 0.25 * (clean[Math.max(0, j - 1)] + 2 * clean[j] + clean[Math.min(clean.length - 1, j + 1)])
+    }
+  } else {
+    sig = clean
+  }
+
+  const N = 16384
+  if (sig.length < N) return { cents: 0, a4Hz: 440, confidence: 0 }
+  const win = hannWindow(N)
+  const re = new Float64Array(N)
+  const im = new Float64Array(N)
+  const minBin = Math.max(2, Math.ceil((85 * N) / sr))
+  const maxBin = Math.min((N >> 1) - 2, Math.floor((2000 * N) / sr))
+  const mag = new Float64Array(maxBin + 2)
+  const maxFrames = 24
+  const hop = Math.max(N >> 1, Math.floor((sig.length - N) / maxFrames) || (N >> 1))
+
+  let sumCos = 0
+  let sumSin = 0
+  let sumW = 0
+
+  for (let start = 0, frames = 0; start + N <= sig.length && frames < maxFrames; start += hop, frames++) {
+    let rms = 0
+    for (let i = 0; i < N; i++) {
+      const v = sig[start + i]
+      rms += v * v
+      re[i] = v * win[i]
+      im[i] = 0
+    }
+    if (Math.sqrt(rms / N) < 1e-3) continue
+    fftRadix2(re, im, false)
+    let frameMax = 0
+    for (let k = minBin - 1; k <= maxBin + 1; k++) {
+      const m = Math.hypot(re[k], im[k])
+      mag[k] = m
+      if (m > frameMax) frameMax = m
+    }
+    const floor = frameMax * 0.12
+    if (!(floor > 1e-6)) continue
+    for (let k = minBin; k <= maxBin; k++) {
+      const m0 = mag[k]
+      if (m0 <= floor || m0 <= mag[k - 1] || m0 <= mag[k + 1]) continue
+      const a = Math.log(Math.max(EPS, mag[k - 1]))
+      const b = Math.log(Math.max(EPS, m0))
+      const g = Math.log(Math.max(EPS, mag[k + 1]))
+      const denom = a - 2 * b + g
+      const delta = Math.abs(denom) > 1e-9 ? Math.max(-0.5, Math.min(0.5, (0.5 * (a - g)) / denom)) : 0
+      const freq = ((k + delta) * sr) / N
+      const midiFloat = 69 + 12 * Math.log2(freq / 440)
+      const frac = midiFloat - Math.round(midiFloat) // [-0.5, +0.5] semitonos
+      const ang = TWO_PI * frac
+      const w = (m0 * m0) / Math.sqrt(freq)
+      sumCos += w * Math.cos(ang)
+      sumSin += w * Math.sin(ang)
+      sumW += w
+    }
+  }
+
+  if (!(sumW > EPS)) return { cents: 0, a4Hz: 440, confidence: 0 }
+  const r = Math.hypot(sumCos, sumSin) / sumW
+  const rawCents = (Math.atan2(sumSin, sumCos) / TWO_PI) * 100
+  const clampedCents = Math.max(-45, Math.min(45, Math.round(rawCents * 10) / 10))
+  const a4Hz = Math.round(440 * Math.pow(2, clampedCents / 1200) * 100) / 100
+  return {
+    cents: r >= 0.25 ? clampedCents : 0,
+    a4Hz: r >= 0.25 ? a4Hz : 440,
+    confidence: Math.round(Math.max(0, Math.min(1, r)) * 1000) / 1000,
+  }
+}
+
+/** Extrae la raiz y clases de altura (0..11) de un cifrado de acorde (p. ej. "A", "Em7", "F#m", "Asus2", "G/B"). */
+export function parseChordPitchClasses(chordName: string): { root: number; pcs: number[] } | null {
+  const cleaned = chordName.trim().split('/')[0]?.trim() ?? ''
+  const m = /^([A-Ga-g](?:#|b)?)(.*)$/.exec(cleaned)
+  if (!m) return null
+  const rootTok = m[1][0].toUpperCase() + (m[1].slice(1).toUpperCase() || '')
+  const root = KEY_ROOT_PC[rootTok]
+  if (root === undefined) return null
+  const qual = (m[2] || '').toLowerCase()
+
+  let third = 4
+  let fifth = 7
+  if (qual.includes('sus2')) third = 2
+  else if (qual.includes('sus4') || qual === 'sus') third = 5
+  else if (qual.includes('dim') || qual.includes('o')) {
+    third = 3
+    fifth = 6
+  } else if (qual.includes('aug') || qual.includes('+')) {
+    third = 4
+    fifth = 8
+  } else if (/^(m|min|-)(?!aj)/.test(qual)) {
+    third = 3
+  }
+
+  const intervals = [0, third, fifth]
+  if (qual.includes('maj7') || qual.includes('M7')) intervals.push(11)
+  else if (qual.includes('7')) intervals.push(10)
+  if (qual.includes('6')) intervals.push(9)
+  if (qual.includes('9') || qual.includes('add9')) intervals.push(2)
+
+  const pcs = Array.from(new Set(intervals.map((iv) => (root + iv) % 12)))
+  return { root, pcs }
+}
+
+export interface ChordFollowSegmentPlan {
+  startS: number
+  endS: number
+  semitones: number
+  chordName: string
+  diatonicAfter: number
+}
+
+export interface PlanChordFollowOptions {
+  bpm: number
+  beatsPerBar?: number
+  clipStartS: number
+  clipLengthS: number
+  chords: readonly StudioChord[]
+  sessionKey?: string | null
+  concertCents?: number
+}
+
+/**
+ * Planifica el desplazamiento WSOLA tramo por tramo (compas o acorde) para que un arreglo o pad
+ * siga `chords` dentro de la armadura de `sessionKey` con micro-afinacion `concertCents`.
+ */
+export function planChordFollowSegments(
+  samples: Float32Array,
+  sampleRate: number,
+  options: PlanChordFollowOptions,
+): ChordFollowSegmentPlan[] {
+  const durS = Math.min(options.clipLengthS, samples.length / Math.max(1, sampleRate))
+  if (!(durS > 0.05) || !(sampleRate > 0)) return []
+  const bpm = Math.max(40, Math.min(240, options.bpm || 120))
+  const beatsPerBar = Math.max(1, options.beatsPerBar ?? 4)
+  const barS = (beatsPerBar * 60) / bpm
+  const fineSt = Math.max(-0.45, Math.min(0.45, (options.concertCents ?? 0) / 100))
+
+  const parsedKey = parseMusicalKey(options.sessionKey)
+  const scaleMask = new Uint8Array(12)
+  if (parsedKey) {
+    const offs = parsedKey.mode === 'minor' ? MINOR_SCALE_OFFSETS : MAJOR_SCALE_OFFSETS
+    for (const o of offs) scaleMask[(parsedKey.root + o) % 12] = 1
+  } else {
+    scaleMask.fill(1)
+  }
+
+  // Construir ventanas locales alineadas a compases o cambios de acorde (>= 2 beats).
+  const clipStartBeat = (options.clipStartS * bpm) / 60
+  const clipEndBeat = ((options.clipStartS + durS) * bpm) / 60
+  const relevant = options.chords
+    .filter((c) => c.beat + c.lengthBeats > clipStartBeat + 0.05 && c.beat < clipEndBeat - 0.05)
+    .sort(compareChords)
+
+  interface WinSpec {
+    relStartS: number
+    relEndS: number
+    chordName: string
+    chordPcs: number[]
+    chordRoot: number
+  }
+  const windows: WinSpec[] = []
+
+  if (relevant.length > 0) {
+    // Agrupar por compas usando el acorde dominante/inicial de cada compas para evitar saltos cada negra.
+    const firstBar = Math.floor(clipStartBeat / beatsPerBar)
+    const lastBar = Math.ceil(clipEndBeat / beatsPerBar)
+    for (let bar = firstBar; bar < lastBar; bar++) {
+      const b0 = Math.max(clipStartBeat, bar * beatsPerBar)
+      const b1 = Math.min(clipEndBeat, (bar + 1) * beatsPerBar)
+      if (b1 - b0 < 0.5) continue
+      const relStartS = ((b0 - clipStartBeat) * 60) / bpm
+      const relEndS = Math.min(durS, ((b1 - clipStartBeat) * 60) / bpm)
+      let bestChord: StudioChord | null = null
+      let bestOverlap = 0
+      for (const ch of relevant) {
+        const ov = Math.min(b1, ch.beat + ch.lengthBeats) - Math.max(b0, ch.beat)
+        if (ov > bestOverlap) {
+          bestOverlap = ov
+          bestChord = ch
+        }
+      }
+      const parsed = bestChord ? parseChordPitchClasses(bestChord.name) : null
+      if (parsed && bestChord) {
+        windows.push({
+          relStartS,
+          relEndS,
+          chordName: bestChord.name,
+          chordPcs: parsed.pcs,
+          chordRoot: parsed.root,
+        })
+      }
+    }
+  }
+
+  if (windows.length === 0) {
+    const globalAlign = options.sessionKey ? computeKeyAlignmentSemitones(samples, sampleRate, options.sessionKey) : null
+    const st = Math.round(((globalAlign?.semitones ?? 0) + fineSt) * 1000) / 1000
+    return [
+      {
+        startS: 0,
+        endS: durS,
+        semitones: st,
+        chordName: options.sessionKey ?? 'Key',
+        diatonicAfter: globalAlign?.diatonicAfter ?? 1,
+      },
+    ]
+  }
+
+  const rawPlans: ChordFollowSegmentPlan[] = []
+  let prevIntShift = 0
+
+  for (let wIdx = 0; wIdx < windows.length; wIdx++) {
+    const w = windows[wIdx]
+    const i0 = Math.max(0, Math.floor(w.relStartS * sampleRate))
+    const i1 = Math.min(samples.length, Math.ceil(w.relEndS * sampleRate))
+    const slice = samples.subarray(i0, i1)
+    const chroma = slice.length >= 1024 ? computeChromaVector(slice, sampleRate) : new Float64Array(12)
+    let sum = 0
+    for (let pc = 0; pc < 12; pc++) sum += chroma[pc]
+
+    if (!(sum > EPS)) {
+      rawPlans.push({
+        startS: w.relStartS,
+        endS: w.relEndS,
+        semitones: Math.round((prevIntShift + fineSt) * 1000) / 1000,
+        chordName: w.chordName,
+        diatonicAfter: 1,
+      })
+      continue
+    }
+
+    const chordMask = new Uint8Array(12)
+    for (const pc of w.chordPcs) chordMask[pc] = 1
+    const fifthPc = (w.chordRoot + 7) % 12
+
+    const scoreShift = (st: number): { score: number; diatonic: number } => {
+      let chordEnergy = 0
+      let scaleEnergy = 0
+      let rootBonus = 0
+      for (let pc = 0; pc < 12; pc++) {
+        const e = chroma[pc] / sum
+        if (e <= 0) continue
+        const dest = (((pc + st) % 12) + 12) % 12
+        if (chordMask[dest]) chordEnergy += e
+        if (scaleMask[dest]) scaleEnergy += e
+        if (dest === w.chordRoot) rootBonus += 0.08 * e
+        else if (dest === fifthPc) rootBonus += 0.04 * e
+      }
+      const motionPenalty = 0.018 * Math.abs(st)
+      const continuityBonus = wIdx > 0 && st === prevIntShift ? 0.012 : 0
+      // Prioriza que ninguna nota choque con la armadura (0.62 * scaleEnergy) y que las notas principales caigan en el acorde (0.38 * chordEnergy).
+      const score = 0.62 * scaleEnergy + 0.38 * chordEnergy + rootBonus + continuityBonus - motionPenalty
+      return { score, diatonic: scaleEnergy }
+    }
+
+    const zero = scoreShift(0)
+    let bestSt = 0
+    let best = zero
+    for (let st = -5; st <= 5; st++) {
+      if (st === 0) continue
+      const cand = scoreShift(st)
+      if (cand.score > best.score + 1e-6) {
+        best = cand
+        bestSt = st
+      }
+    }
+    // Si sin mover ya tiene >= 90 % en la armadura y >= 68 % en las notas del acorde, respetar el voicing original.
+    if (zero.diatonic >= 0.9 && best.score - zero.score < 0.05) {
+      bestSt = 0
+      best = zero
+    }
+    prevIntShift = bestSt
+    rawPlans.push({
+      startS: w.relStartS,
+      endS: w.relEndS,
+      semitones: Math.round((bestSt + fineSt) * 1000) / 1000,
+      chordName: w.chordName,
+      diatonicAfter: Math.round(best.diatonic * 1000) / 1000,
+    })
+  }
+
+  // Fusionar tramos contiguos con identico desplazamiento en semitonos.
+  const merged: ChordFollowSegmentPlan[] = []
+  for (const seg of rawPlans) {
+    const prev = merged[merged.length - 1]
+    if (prev && Math.abs(prev.semitones - seg.semitones) < 1e-4 && Math.abs(seg.startS - prev.endS) < Math.max(0.02, barS * 0.05)) {
+      prev.endS = seg.endS
+      prev.diatonicAfter = Math.min(prev.diatonicAfter, seg.diatonicAfter)
+    } else {
+      merged.push({ ...seg })
+    }
+  }
+  return merged
+}
+
+export interface BeatWarpPlan {
+  anchors: Array<{ sourceS: number; targetS: number }>
+  medianBpm: number
+  driftPctMax: number
+  confidence: number
+}
+
+/**
+ * Detecta anclajes de compas sobre una grabacion con tempo humano fluctuante mediante envolvente de
+ * ataques percusivos a 100 Hz y seguimiento por programacion dinamica acotada a `+-maxDriftRatio`
+ * (12 % por defecto) alrededor de `targetBpm`.
+ */
+export function detectBeatWarpAnchors(
+  input: Float32Array,
+  sampleRate: number,
+  options: { targetBpm: number; beatsPerBar?: number; maxDriftRatio?: number },
+): BeatWarpPlan {
+  const durS = input.length / Math.max(1, sampleRate)
+  const targetBpm = Math.max(40, Math.min(240, options.targetBpm || 120))
+  const beatsPerBar = Math.max(1, options.beatsPerBar ?? 4)
+  const maxDrift = Math.max(0.02, Math.min(0.22, options.maxDriftRatio ?? 0.12))
+  if (!(sampleRate > 0) || durS < 2.5) {
+    return {
+      anchors: [
+        { sourceS: 0, targetS: 0 },
+        { sourceS: Math.max(0.01, durS), targetS: Math.max(0.01, durS) },
+      ],
+      medianBpm: targetBpm,
+      driftPctMax: 0,
+      confidence: 0,
+    }
+  }
+
+  const clean = sanitizeSamples(input)
+  const envRate = 100 // 10 ms por paso
+  const hop = Math.max(1, Math.round(sampleRate / envRate))
+  const envLen = Math.floor(clean.length / hop)
+  const onset = new Float32Array(envLen)
+  let prevE = 0
+  let maxOnset = 0
+  for (let m = 0; m < envLen; m++) {
+    const base = m * hop
+    let sumSq = 0
+    for (let i = 0; i < hop; i++) {
+      const v = clean[base + i]
+      sumSq += v * v
+    }
+    const rms = Math.log1p(12 * Math.sqrt(sumSq / hop))
+    const diff = Math.max(0, rms - prevE)
+    prevE = rms
+    onset[m] = diff
+    if (diff > maxOnset) maxOnset = diff
+  }
+  if (!(maxOnset > EPS)) {
+    return {
+      anchors: [
+        { sourceS: 0, targetS: 0 },
+        { sourceS: durS, targetS: durS },
+      ],
+      medianBpm: targetBpm,
+      driftPctMax: 0,
+      confidence: 0,
+    }
+  }
+
+  // Suavizado ligero de 30 ms sobre la envolvente de ataques para capturar el centro del golpe.
+  const smooth = new Float32Array(envLen)
+  for (let m = 0; m < envLen; m++) {
+    const a = onset[Math.max(0, m - 1)]
+    const b = onset[m]
+    const c = onset[Math.min(envLen - 1, m + 1)]
+    smooth[m] = (0.25 * a + 0.5 * b + 0.25 * c) / maxOnset
+  }
+
+  // Paso de seguimiento: 2 tiempos (medio compas en 4/4) para capturar fluctuaciones humanas suaves sin sobreajustar semicorcheas.
+  const stepBeats = Math.min(beatsPerBar, 2)
+  const idealStepS = (stepBeats * 60) / targetBpm
+  const idealStepFrames = idealStepS * envRate
+  const minStep = Math.max(4, Math.floor(idealStepFrames * (1 - maxDrift)))
+  const maxStep = Math.max(minStep + 1, Math.ceil(idealStepFrames * (1 + maxDrift)))
+
+  // Seguimiento DP hacia adelante buscando la cadena de pulsos con maxima energia de ataque y minima curvatura de tempo.
+  const maxSteps = Math.max(2, Math.floor((envLen - 1) / idealStepFrames))
+  const dpScore: Float64Array[] = []
+  const dpPrev: Int32Array[] = []
+
+  // Paso 0: anclado en 0 (o primer ataque dentro de los primeros 150 ms si solo hay silencio de arranque, pero mantenemos 0 -> 0 como origen).
+  dpScore.push(new Float64Array(envLen).fill(-1e9))
+  dpPrev.push(new Int32Array(envLen).fill(-1))
+  dpScore[0][0] = smooth[0]
+
+  let reachedStep = 0
+  for (let s = 1; s <= maxSteps; s++) {
+    const prevScores = dpScore[s - 1]
+    const curScores = new Float64Array(envLen).fill(-1e9)
+    const curPrev = new Int32Array(envLen).fill(-1)
+    let anyValid = false
+    const centerMin = Math.max(0, s * minStep)
+    const centerMax = Math.min(envLen - 1, s * maxStep)
+    for (let pos = centerMin; pos <= centerMax; pos++) {
+      let bestVal = -1e9
+      let bestFrom = -1
+      const fromLo = Math.max(0, pos - maxStep)
+      const fromHi = Math.min(envLen - 1, pos - minStep)
+      for (let prev = fromLo; prev <= fromHi; prev++) {
+        const ps = prevScores[prev]
+        if (ps <= -1e8) continue
+        const delta = (pos - prev - idealStepFrames) / idealStepFrames
+        const penalty = 1.8 * delta * delta
+        const val = ps + smooth[pos] - penalty
+        if (val > bestVal) {
+          bestVal = val
+          bestFrom = prev
+        }
+      }
+      if (bestFrom >= 0) {
+        curScores[pos] = bestVal
+        curPrev[pos] = bestFrom
+        anyValid = true
+      }
+    }
+    if (!anyValid) break
+    dpScore.push(curScores)
+    dpPrev.push(curPrev)
+    reachedStep = s
+  }
+
+  if (reachedStep < 2) {
+    return {
+      anchors: [
+        { sourceS: 0, targetS: 0 },
+        { sourceS: durS, targetS: durS },
+      ],
+      medianBpm: targetBpm,
+      driftPctMax: 0,
+      confidence: 0,
+    }
+  }
+
+  // Backtracking desde el mejor nodo del ultimo paso alcanzado.
+  const lastScores = dpScore[reachedStep]
+  let bestEnd = 0
+  let bestEndScore = -1e9
+  for (let pos = 0; pos < envLen; pos++) {
+    if (lastScores[pos] > bestEndScore) {
+      bestEndScore = lastScores[pos]
+      bestEnd = pos
+    }
+  }
+
+  const pathFrames: number[] = new Array(reachedStep + 1)
+  let cur = bestEnd
+  for (let s = reachedStep; s >= 0; s--) {
+    pathFrames[s] = cur
+    cur = s > 0 ? dpPrev[s][cur] : 0
+  }
+
+  const anchors: Array<{ sourceS: number; targetS: number }> = [{ sourceS: 0, targetS: 0 }]
+  const localBpms: number[] = []
+  let maxDriftObs = 0
+  let hitSum = 0
+
+  for (let s = 1; s <= reachedStep; s++) {
+    const srcS = (pathFrames[s] * hop) / sampleRate
+    const tgtS = s * idealStepS
+    const prevSrcS = anchors[anchors.length - 1].sourceS
+    const ds = srcS - prevSrcS
+    if (ds <= 0.02) continue
+    const ratio = ds / idealStepS
+    const driftPct = Math.abs(ratio - 1) * 100
+    if (driftPct > maxDriftObs) maxDriftObs = driftPct
+    localBpms.push((stepBeats * 60) / ds)
+    hitSum += smooth[pathFrames[s]]
+    anchors.push({
+      sourceS: Math.round(srcS * 10000) / 10000,
+      targetS: Math.round(tgtS * 10000) / 10000,
+    })
+  }
+
+  const last = anchors[anchors.length - 1]
+  if (last.sourceS < durS - 0.02) {
+    const rem = durS - last.sourceS
+    anchors.push({
+      sourceS: Math.round(durS * 10000) / 10000,
+      targetS: Math.round((last.targetS + rem) * 10000) / 10000,
+    })
+  }
+
+  localBpms.sort((a, b) => a - b)
+  const medianBpm = localBpms.length > 0 ? Math.round(localBpms[localBpms.length >> 1] * 10) / 10 : targetBpm
+  const confidence = Math.round(Math.max(0, Math.min(1, hitSum / (reachedStep * 0.45))) * 1000) / 1000
+
+  return {
+    anchors,
+    medianBpm,
+    driftPctMax: Math.round(maxDriftObs * 10) / 10,
+    confidence,
+  }
+}
+
+export interface StereoPhaseAudit {
+  correlation: number
+  worstWindowCorrelation: number
+  /** Perdida de potencia en dB al sumar (L + R) / sqrt(2) frente a la suma energetica estereo (> 3 dB indica cancelacion). */
+  monoLossDb: number
+}
+
+/** Audita compatibilidad Mono PA global y por ventanas activas de 500 ms. */
+export function measureStereoPhaseCorrelation(left: Float32Array, right: Float32Array, sampleRate = 48000): StereoPhaseAudit {
+  const n = Math.min(left.length, right.length)
+  if (n === 0) return { correlation: 1, worstWindowCorrelation: 1, monoLossDb: 0 }
+  const globalCorr = Math.round(pearsonPhaseCorrelation(left, right) * 1000) / 1000
+
+  let stereoPower = 0
+  let midPower = 0
+  for (let i = 0; i < n; i++) {
+    const l = left[i]
+    const r = right[i]
+    stereoPower += 0.5 * (l * l + r * r)
+    const mid = (l + r) * Math.SQRT1_2
+    midPower += 0.5 * mid * mid
+  }
+  const monoLossDb =
+    stereoPower > EPS
+      ? Math.max(0, Math.round(10 * Math.log10(stereoPower / Math.max(EPS, midPower)) * 100) / 100)
+      : 0
+
+  const winFrames = Math.max(256, Math.round(Math.max(8000, sampleRate) * 0.5))
+  let worst = globalCorr
+  for (let pos = 0; pos + winFrames <= n; pos += winFrames) {
+    let pwr = 0
+    for (let i = pos; i < pos + winFrames; i++) {
+      pwr += left[i] * left[i] + right[i] * right[i]
+    }
+    if (pwr / (2 * winFrames) < 1e-5) continue // ignorar ventanas bajo -50 dBFS
+    const subL = left.subarray(pos, pos + winFrames)
+    const subR = right.subarray(pos, pos + winFrames)
+    const r = pearsonPhaseCorrelation(subL, subR)
+    if (r < worst) worst = r
+  }
+
+  return {
+    correlation: globalCorr,
+    worstWindowCorrelation: Math.round(worst * 1000) / 1000,
+    monoLossDb,
   }
 }

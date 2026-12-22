@@ -332,8 +332,22 @@ function applyOne(doc: SessionDocument, call: StudioOpCall, idx: number, deps: S
       }
       const existing = doc.assets.find((a) => a.id === assetId);
       if (existing) {
-        if (existing.file === file) return { index: idx, op, summary: `Asset existente ${file}`, created_id: assetId };
-        throw new StudioOpError(idx, op, 'conflict', `Ya existe otro asset con id "${assetId}"`);
+        if (existing.file !== file) {
+          throw new StudioOpError(idx, op, 'conflict', `Ya existe otro asset con id "${assetId}"`);
+        }
+        const updLabel = optStr(args, 'label', idx, op);
+        if (updLabel) existing.label = updLabel.slice(0, 120);
+        if (isObj(args.source)) {
+          const prov = reqStr(args.source, 'provider', idx, op);
+          if (!(PROVIDERS as readonly string[]).includes(prov)) {
+            throw new StudioOpError(idx, op, 'invalid_arguments', `source.provider invalido: ${prov}`);
+          }
+          const jobId = reqStr(args.source, 'job_id', idx, op);
+          if (!ID_RE.test(jobId)) throw new StudioOpError(idx, op, 'invalid_arguments', 'source.job_id invalido');
+          const prompt = optStr(args.source, 'prompt', idx, op);
+          existing.source = prompt ? { provider: prov, job_id: jobId, prompt: prompt.slice(0, MAX_PROMPT) } : { provider: prov, job_id: jobId };
+        }
+        return { index: idx, op, summary: `Asset actualizado ${file}`, created_id: assetId };
       }
       if (doc.assets.length >= MAX_ASSETS) throw new StudioOpError(idx, op, 'limit_reached', `Maximo ${MAX_ASSETS} assets`);
       const kind = optStr(args, 'kind', idx, op) ?? 'import';
@@ -532,6 +546,12 @@ function applyOne(doc: SessionDocument, call: StudioOpCall, idx: number, deps: S
         if (!name) throw new StudioOpError(idx, op, 'invalid_arguments', 'name no puede quedar vacio');
         track.name = name.slice(0, MAX_TRACK_NAME);
         changes.push(`name="${track.name}"`);
+      }
+      const role = optStr(args, 'role', idx, op);
+      if (role !== undefined) {
+        if (!ROLES.includes(role)) throw new StudioOpError(idx, op, 'invalid_arguments', `role invalido: ${role}`);
+        track.role = role;
+        changes.push(`role=${track.role}`);
       }
       const vol = optNum(args, 'volume_db', idx, op);
       if (vol !== undefined) {

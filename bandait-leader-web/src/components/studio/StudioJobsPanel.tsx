@@ -34,9 +34,12 @@ import {
   accompanimentContext,
   generateRequestForSession,
   promptWithAccompaniment,
+  sectionsFromSessionMarkers,
   JOB_DEFAULT_TARGET_LUFS,
   JOB_GENERATE_SECONDS_MAX,
   JOB_GENERATE_SECONDS_MIN,
+  JOB_SFX_SECONDS_MAX,
+  JOB_SFX_SECONDS_MIN,
   JOB_TARGET_LUFS_MAX,
   JOB_TARGET_LUFS_MIN,
   jobErrorMessage,
@@ -52,6 +55,7 @@ import {
 import { gainToTargetLufs, integratedLufs, truePeakDb } from '../../services/studio/loudness'
 import {
   assetFileName,
+  beatsToSeconds,
   defaultInstrument,
   defaultInstrumentTrack,
   defaultMidiClip,
@@ -67,10 +71,11 @@ import {
   STUDIO_MAX_TRACK_NAME,
   STUDIO_MAX_TRACKS,
   STUDIO_MIDI_MIN_CLIP_BEATS,
+  type StudioClip,
   type StudioMidiNote,
   type StudioSession,
 } from '../../services/studio/session'
-import { addInstrumentTrack, addMidiClip, applyMixSuggestion, moveClip, setChords, setMarkers, trimClip, updateSessionMeta, updateTrack } from '../../services/studio/sessionOps'
+import { addAsset, addClip, addInstrumentTrack, addMidiClip, applyMixSuggestion, moveClip, setChords, setMarkers, trimClip, updateSessionMeta, updateTrack } from '../../services/studio/sessionOps'
 import * as studioCloud from '../../services/studio/studioCloud'
 import type {
   ComposeRole,
@@ -1097,10 +1102,13 @@ function listText(items: readonly string[]): string {
 }
 
 const GenerateSection: React.FC<{ controller: StudioController; session: StudioSession; canRun: boolean }> = ({ controller, session, canRun }) => {
+  const [provider, setProvider] = useState<'lyria' | 'elevenlabs'>('lyria')
   const [prompt, setPrompt] = useState('')
   const [bars, setBars] = useState(8)
   const [startBar, setStartBar] = useState(1)
   const [instrumental, setInstrumental] = useState(true)
+  const [useSectionPlan, setUseSectionPlan] = useState(true)
+  const [autoPolish, setAutoPolish] = useState(true)
   const [withTracks, setWithTracks] = useState(true)
   /** Pistas desmarcadas a mano; las nuevas entran marcadas. */
   const [excluded, setExcluded] = useState<ReadonlySet<string>>(() => new Set())
@@ -1120,8 +1128,13 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
   const idle = genIdle && briefIdle
   const safeBars = Number.isFinite(bars) && bars >= 1 ? Math.round(bars) : 1
   const safeStart = Number.isFinite(startBar) && startBar >= 1 ? Math.round(startBar) : 1
+  const plannedSections = useMemo(
+    () => (provider === 'elevenlabs' && useSectionPlan && session.markers.length > 0 ? sectionsFromSessionMarkers(session, safeStart, safeBars) : []),
+    [provider, useSectionPlan, session, safeStart, safeBars],
+  )
   const wantedS = barsToSeconds(session, safeBars)
-  const outOfRange = wantedS < JOB_GENERATE_SECONDS_MIN || wantedS > JOB_GENERATE_SECONDS_MAX
+  const minGenS = provider === 'elevenlabs' ? 3 : JOB_GENERATE_SECONDS_MIN
+  const outOfRange = wantedS < minGenS || wantedS > JOB_GENERATE_SECONDS_MAX
   const baseTracks = accompanimentTracks(session)
   const chosenIds = baseTracks.filter((t) => !excluded.has(t.id)).map((t) => t.id)
   const context = withTracks ? accompanimentContext(session, { trackIds: chosenIds, startBar: safeStart, bars: safeBars }) : ''
@@ -1162,12 +1175,22 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
     if (!text) return
     const geminiPrompt = useGemini ? geminiText : null
     const fallbackKey = useGemini ? gemini?.brief.key ?? null : null
+    const chosenProvider = provider
+    const withSectionPlan = chosenProvider === 'elevenlabs' && useSectionPlan
     void quote(async () => {
       const current = controller.snapshot().session
       // Con prompt de Gemini va tal cual: ya incorpora lo que suena, no se le pega el contexto.
       const extra = withTracks && geminiPrompt === null ? accompanimentContext(current, { trackIds: chosenIds, startBar: safeStart, bars: safeBars }) : ''
       const sent = geminiPrompt ?? promptWithAccompaniment(text, extra)
-      const request = generateRequestForSession(current, { provider: 'lyria', prompt: sent, bars: safeBars, instrumental, fallbackKey })
+      const request = generateRequestForSession(current, {
+        provider: chosenProvider,
+        prompt: sent,
+        bars: safeBars,
+        startBar: safeStart,
+        useSectionMarkers: withSectionPlan && current.markers.length > 0,
+        instrumental,
+        fallbackKey,
+      })
       return { request, context: { prompt: text, lengthS: barsToSeconds(current, safeBars), startS: barsToSeconds(current, safeStart - 1) } }
     })
   }
@@ -1202,12 +1225,16 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
       const asset = await controller.adoptCloudAsset(job)
       // El nombre de la pista lleva "IA": queda marcada en la cabecera, la mezcla y el inspector.
       let next = controller.addAssetAsTrack(controller.snapshot().session, asset, { name: `IA: ${context.prompt}`.slice(0, 40) })
-      const clip = next.tracks[next.tracks.length - 1]?.clips[0]
+      const addedTrack = next.tracks[next.tracks.length - 1]
+      const clip = addedTrack?.clips[0]
       // El proveedor puede devolver mas de lo pedido: el clip se recorta a los compases pedidos.
       if (clip && clip.lengthS > context.lengthS + 0.01) next = trimClip(next, { clipId: clip.id, edge: 'end', toS: clip.startS + context.lengthS })
       // Generado sobre un tramo: el clip entra en el compas que se eligio.
       if (clip && context.startS > 0) next = moveClip(next, { clipId: clip.id, startS: context.startS })
       controller.apply(next, 'Agregar audio generado por IA')
+      if (autoPolish && addedTrack && clip) {
+        await controller.applyAutoAiPolish(addedTrack.id, clip.id)
+      }
       reset()
     } catch (err) {
       controller.notify('error', errorText(err, 'No se pudo agregar el audio generado.'))
@@ -1226,7 +1253,7 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
     >
       <summary>
         <span>GENERAR AUDIO</span>
-        <span className="stu-label">Lyria</span>
+        <span className="stu-label">{provider === 'elevenlabs' ? 'ElevenLabs' : 'Lyria'}</span>
       </summary>
       <div className="stu-job-body">
         <div className="stu-form-row">
@@ -1234,8 +1261,28 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
             Proveedor
           </span>
           <div className="stu-seg" role="group" aria-labelledby="studio-generate-provider">
-            <button type="button" className="stu-btn" data-on="true" aria-pressed="true">
+            <button
+              type="button"
+              className="stu-btn"
+              data-on={provider === 'lyria' ? 'true' : undefined}
+              aria-pressed={provider === 'lyria'}
+              disabled={!idle}
+              onClick={() => setProvider('lyria')}
+              data-testid="studio-generate-lyria"
+            >
               LYRIA
+            </button>
+            <button
+              type="button"
+              className="stu-btn"
+              data-on={provider === 'elevenlabs' ? 'true' : undefined}
+              aria-pressed={provider === 'elevenlabs'}
+              disabled={!idle}
+              onClick={() => setProvider('elevenlabs')}
+              title="ElevenLabs Music v1 con duración exacta en compases"
+              data-testid="studio-generate-elevenlabs"
+            >
+              ELEVENLABS
             </button>
             <button type="button" className="stu-btn" disabled aria-pressed="false" title="Suno no tiene todavía una API con acceso oficial" data-testid="studio-generate-suno">
               SUNO · SIN ACCESO OFICIAL
@@ -1262,7 +1309,7 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
           />
         </label>
         <p className="stu-help" id="studio-generate-prompt-help">
-          El tempo, la tonalidad y la duración se agregan solos al texto. Puedes marcar secciones ([Verse], [Chorus]) o tiempos ([0:00 - 0:10]). Lyria rechaza voces de artistas reales y letras con derechos.
+          El tempo, la tonalidad y la duración se agregan solos al texto. Puedes marcar secciones ([Verse], [Chorus]) o tiempos ([0:00 - 0:10]). No pidas voces de artistas reales ni letras con derechos.
         </p>
         <label className="stu-form-row">
           <span className="stu-label">Duración en compases</span>
@@ -1369,7 +1416,7 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
                     </dl>
                     <label className="stu-form-row">
                       <span className="stu-param-head">
-                        <span className="stu-label">Prompt para Lyria (editable)</span>
+                        <span className="stu-label">Prompt para {provider === 'elevenlabs' ? 'ElevenLabs' : 'Lyria'} (editable)</span>
                         <span className="stu-label">
                           {gemini.text.length}/{STUDIO_MAX_PROMPT}
                         </span>
@@ -1411,37 +1458,79 @@ const GenerateSection: React.FC<{ controller: StudioController; session: StudioS
           <dt>Duración pedida</dt>
           <dd>{wantedS.toFixed(1)} s</dd>
           <dt>Modelo</dt>
-          <dd data-testid="studio-generate-model">{wantedS <= LYRIA_CLIP_SECONDS ? 'Clip corto (30 s)' : 'Canción'}</dd>
+          <dd data-testid="studio-generate-model">
+            {provider === 'elevenlabs' ? 'ElevenLabs Music v1 (duración exacta)' : wantedS <= LYRIA_CLIP_SECONDS ? 'Clip corto (30 s)' : 'Canción'}
+          </dd>
         </dl>
         <p className="stu-help" data-testid="studio-generate-length-note">
-          {wantedS <= LYRIA_CLIP_SECONDS
-            ? 'El clip corto de Lyria dura siempre 30 s: si pides menos, llega de 30 s y el clip se recorta a los compases al agregarlo.'
-            : 'La duración va como indicación en el texto: Lyria no la garantiza. Si llega más largo, el clip se recorta a los compases; si llega más corto, queda como llegó.'}{' '}
-          Se cobra por canción, no por segundo: el costo estimado aparece antes de confirmar.
+          {provider === 'elevenlabs'
+            ? 'ElevenLabs Music v1 genera exactamente la duración en milisegundos de los compases pedidos (entre 3 y 240 s). El costo estimado aparece antes de confirmar.'
+            : `${
+                wantedS <= LYRIA_CLIP_SECONDS
+                  ? 'El clip corto de Lyria dura siempre 30 s: si pides menos, llega de 30 s y el clip se recorta a los compases al agregarlo.'
+                  : 'La duración va como indicación en el texto: Lyria no la garantiza. Si llega más largo, el clip se recorta a los compases; si llega más corto, queda como llegó.'
+              } Se cobra por canción, no por segundo: el costo estimado aparece antes de confirmar.`}
         </p>
         {outOfRange && (
           <p className="stu-help" data-tone="warn">
-            Se puede pedir entre {JOB_GENERATE_SECONDS_MIN} y {JOB_GENERATE_SECONDS_MAX} segundos: se pedirá {Math.min(JOB_GENERATE_SECONDS_MAX, Math.max(JOB_GENERATE_SECONDS_MIN, wantedS)).toFixed(0)} s y el clip se recorta a los compases.
+            Se puede pedir entre {minGenS} y {JOB_GENERATE_SECONDS_MAX} segundos: se pedirá {Math.min(JOB_GENERATE_SECONDS_MAX, Math.max(minGenS, wantedS)).toFixed(0)} s y el clip se recorta a los compases.
           </p>
         )}
         <label className="stu-check">
           <input type="checkbox" checked={instrumental} disabled={!idle} onChange={(event) => setInstrumental(event.target.checked)} />
           <span>Instrumental (sin voz)</span>
         </label>
+        <label className="stu-check">
+          <input
+            type="checkbox"
+            checked={autoPolish}
+            onChange={(event) => setAutoPolish(event.target.checked)}
+            data-testid="studio-job-auto-polish"
+          />
+          <span>Afinar a acordes (WSOLA + cents) y abrir bolsillo vocal (Pocket EQ) al montar</span>
+        </label>
+        {provider === 'elevenlabs' && session.markers.length > 0 && (
+          <div className="stu-form-row" data-testid="studio-generate-sections-box">
+            <label className="stu-check">
+              <input
+                type="checkbox"
+                checked={useSectionPlan}
+                disabled={!idle}
+                onChange={(event) => setUseSectionPlan(event.target.checked)}
+                data-testid="studio-generate-use-sections"
+              />
+              <span>Plan multi-sección exacto desde marcadores</span>
+            </label>
+            {useSectionPlan && plannedSections.length > 0 && (
+              <p className="stu-help" style={{ fontFamily: 'var(--font-mono)' }} data-testid="studio-generate-sections-preview">
+                {plannedSections.map((s) => `${s.name} (${(s.durationMs / 1000).toFixed(1).replace('.', ',')} s)`).join(' -> ')}
+              </p>
+            )}
+          </div>
+        )}
         {genIdle && (
           <button type="button" className="stu-btn" data-tone="primary" disabled={!canRun || !briefIdle || prompt.trim().length === 0} onClick={start} data-testid="studio-generate-start">
             <Sparkles size={13} />
             {useGemini ? 'GENERAR CON EL PROMPT DE GEMINI...' : 'GENERAR...'}
           </button>
         )}
-        <JobFlowView flow={flow} provider="Google (Lyria) vía URiT IA" onConfirm={() => void confirm()} onCancel={reset} onRetry={start} onResume={() => void resume()} onForget={forget} testId="studio-generate" />
+        <JobFlowView
+          flow={flow}
+          provider={provider === 'elevenlabs' ? 'ElevenLabs (Music v1)' : 'Google (Lyria) vía URiT IA'}
+          onConfirm={() => void confirm()}
+          onCancel={reset}
+          onRetry={start}
+          onResume={() => void resume()}
+          onForget={forget}
+          testId="studio-generate"
+        />
         {flow.kind === 'done' && (
           <div className="stu-result" data-testid="studio-generate-result">
             <strong>{generated ? `AUDIO GENERADO: ${generated.label}` : 'El trabajo terminó sin devolver audio.'}</strong>
             <p className="stu-ai-note">
               <Sparkles size={13} aria-hidden="true" />
               <span>
-                Entra como pista nueva en el compás {flow.prepared.context.startS > 0 ? Math.round((flow.prepared.context.startS * session.bpm) / 60 / session.beatsPerBar) + 1 : 1}, marcada como generada por IA en la sesión. Revisa los términos de Lyria antes de publicar música con este audio.
+                Entra como pista nueva en el compás {flow.prepared.context.startS > 0 ? Math.round((flow.prepared.context.startS * session.bpm) / 60 / session.beatsPerBar) + 1 : 1}, marcada como generada por IA en la sesión. Revisa los términos del proveedor antes de publicar música con este audio.
               </span>
             </p>
             <div className="stu-actions" data-align="end">
@@ -2156,6 +2245,383 @@ const AnalysisRow: React.FC<{ title: string; detail: string; state: 'pending' | 
 )
 
 // ---------------------------------------------------------------------------
+// v2 · TRANSICIONES Y EFECTOS (SFX · ElevenLabs)
+// ---------------------------------------------------------------------------
+
+interface SfxContext {
+  prompt: string
+  startS: number
+  durationS: number
+}
+
+const SFX_CODEC: ContextCodec<SfxContext> = {
+  save: (context) => context,
+  restore: (saved) => {
+    const s = saved as Partial<SfxContext> | null
+    if (!s || typeof s.prompt !== 'string' || typeof s.startS !== 'number' || typeof s.durationS !== 'number') return null
+    return { context: { prompt: s.prompt, startS: Math.max(0, s.startS), durationS: Math.max(JOB_SFX_SECONDS_MIN, s.durationS) } }
+  },
+}
+
+const SFX_PRESETS: ReadonlyArray<{ label: string; prompt: string; oneBar?: boolean; loop?: boolean }> = [
+  {
+    label: 'PLATILLO INVERTIDO (1 COMPÁS)',
+    prompt: 'Reverse cymbal swell with warm analog synth riser into rock chorus downbeat',
+    oneBar: true,
+  },
+  {
+    label: 'SUBIDA ANALÓGICA',
+    prompt: 'Warm analog filter sweep riser building tension into section downbeat',
+    oneBar: true,
+  },
+  {
+    label: 'IMPACTO DE ENTRADA',
+    prompt: 'Deep cinematic sub impact with warm tape reverb tail on downbeat',
+  },
+  {
+    label: 'AMBIENTE EN BUCLE',
+    prompt: 'Subtle warm vinyl and analog studio room texture loop',
+    loop: true,
+  },
+]
+
+const SfxSection: React.FC<{ controller: StudioController; session: StudioSession; canRun: boolean }> = ({ controller, session, canRun }) => {
+  const oneBarS = useMemo(
+    () => Math.min(JOB_SFX_SECONDS_MAX, Math.max(JOB_SFX_SECONDS_MIN, Math.round(barsToSeconds(session, 1) * 100) / 100)),
+    [session],
+  )
+  const [prompt, setPrompt] = useState(SFX_PRESETS[0].prompt)
+  const [durationS, setDurationS] = useState(() => oneBarS)
+  const [loop, setLoop] = useState(false)
+  const [targetMarkerId, setTargetMarkerId] = useState('playhead')
+  const [accepting, setAccepting] = useState(false)
+  const { flow, quote, confirm, reset, resume, forget } = useJobFlow<SfxContext>(controller, 'sfx', SFX_CODEC)
+  const idle = flow.kind === 'idle' || flow.kind === 'failed'
+  const safeDurationS = Number.isFinite(durationS)
+    ? Math.min(JOB_SFX_SECONDS_MAX, Math.max(JOB_SFX_SECONDS_MIN, Math.round(durationS * 100) / 100))
+    : oneBarS
+  const eligibleMarkers = useMemo(
+    () => [...session.markers].filter((m) => m.beat >= session.beatsPerBar).sort((a, b) => a.beat - b.beat),
+    [session.markers, session.beatsPerBar],
+  )
+
+  const start = () => {
+    const text = prompt.trim()
+    if (!text) return
+    void quote(async () => {
+      const current = controller.snapshot().session
+      const chosenMarker = targetMarkerId !== 'playhead' ? current.markers.find((m) => m.id === targetMarkerId) : undefined
+      const startS = chosenMarker
+        ? Math.max(0, beatsToSeconds(chosenMarker.beat, current.bpm) - safeDurationS)
+        : beatsToSeconds(playheadBarBeat(controller, current), current.bpm)
+      return {
+        request: { kind: 'sfx', prompt: text, durationS: safeDurationS, loop },
+        context: { prompt: text, startS, durationS: safeDurationS },
+      }
+    })
+  }
+
+  const sfxAsset = flow.kind === 'done' && flow.state.kind === 'sfx' ? flow.state.assets[0] : undefined
+
+  const accept = async (job: StudioJobAsset, context: SfxContext) => {
+    setAccepting(true)
+    try {
+      const asset = await controller.adoptCloudAsset(job)
+      const current = controller.snapshot().session
+      const existing = current.tracks.find((t) => t.kind === 'audio' && t.name === 'Transiciones SFX')
+      let next: StudioSession
+      if (existing) {
+        next = addAsset(current, { asset })
+        const clipLen = Math.max(0.1, Math.min(asset.durationS, context.durationS))
+        const clip: StudioClip = {
+          id: newStudioId('clp'),
+          assetId: asset.id,
+          startS: Math.max(0, context.startS),
+          offsetS: 0,
+          lengthS: clipLen,
+          gainDb: -3,
+          fadeInS: Math.min(0.015, clipLen / 4),
+          fadeOutS: Math.min(0.02, clipLen / 4),
+          takeGroup: null,
+          active: true,
+        }
+        next = addClip(next, { trackId: existing.id, clip })
+      } else {
+        next = controller.addAssetAsTrack(current, asset, {
+          name: 'Transiciones SFX',
+          role: 'other',
+          startS: Math.max(0, context.startS),
+        })
+      }
+      controller.apply(next, 'Agregar transición SFX')
+      reset()
+    } catch (err) {
+      controller.notify('error', errorText(err, 'No se pudo agregar el efecto SFX.'))
+    } finally {
+      setAccepting(false)
+    }
+  }
+
+  return (
+    <details className="stu-job" data-testid="studio-job-sfx">
+      <summary>
+        <span>TRANSICIONES Y EFECTOS (SFX)</span>
+        <span className="stu-label">ElevenLabs</span>
+      </summary>
+      <div className="stu-job-body">
+        <p className="stu-help">
+          Genera platillos invertidos, subidas analógicas, impactos o texturas en bucle sincronizadas a los compases para anunciar entradas de sección.
+        </p>
+        <div className="stu-actions" style={{ flexWrap: 'wrap' }}>
+          {SFX_PRESETS.map((preset) => (
+            <button
+              key={preset.label}
+              type="button"
+              className="stu-btn"
+              data-size="small"
+              disabled={!idle}
+              onClick={() => {
+                setPrompt(preset.prompt)
+                setLoop(Boolean(preset.loop))
+                if (preset.oneBar) setDurationS(oneBarS)
+              }}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+        <label className="stu-form-row">
+          <span className="stu-param-head">
+            <span className="stu-label">Descripción del efecto</span>
+            <span className="stu-label">
+              {prompt.length}/{STUDIO_MAX_PROMPT}
+            </span>
+          </span>
+          <textarea
+            className="stu-field stu-textarea"
+            rows={2}
+            value={prompt}
+            maxLength={STUDIO_MAX_PROMPT}
+            disabled={!idle}
+            onChange={(event) => setPrompt(event.target.value)}
+            data-testid="studio-sfx-prompt"
+          />
+        </label>
+        <div className="stu-form-row">
+          <span className="stu-param-head">
+            <span className="stu-label">Duración en segundos</span>
+            <button type="button" className="stu-btn" data-size="small" data-tone="ghost" disabled={!idle} onClick={() => setDurationS(oneBarS)} data-testid="studio-sfx-one-bar">
+              USAR 1 COMPÁS ({oneBarS.toFixed(2)} s)
+            </button>
+          </span>
+          <input
+            type="number"
+            className="stu-field"
+            min={JOB_SFX_SECONDS_MIN}
+            max={JOB_SFX_SECONDS_MAX}
+            step={0.1}
+            value={durationS}
+            disabled={!idle}
+            onChange={(event) => setDurationS(Number(event.target.value))}
+            onBlur={() => setDurationS(safeDurationS)}
+            data-testid="studio-sfx-duration"
+          />
+        </div>
+        <label className="stu-form-row">
+          <span className="stu-label">Dónde colocar</span>
+          <select className="stu-field" value={targetMarkerId} disabled={!idle} onChange={(event) => setTargetMarkerId(event.target.value)} data-testid="studio-sfx-target">
+            <option value="playhead">En el compás del cabezal actual</option>
+            {eligibleMarkers.map((m) => (
+              <option key={m.id} value={m.id}>
+                Justo antes de {m.label} (compás {Math.floor(m.beat / session.beatsPerBar) + 1})
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="stu-check">
+          <input type="checkbox" checked={loop} disabled={!idle} onChange={(event) => setLoop(event.target.checked)} data-testid="studio-sfx-loop" />
+          <span>Generar como bucle continuo</span>
+        </label>
+        {idle && (
+          <button type="button" className="stu-btn" data-tone="primary" disabled={!canRun || prompt.trim().length === 0} onClick={start} data-testid="studio-sfx-start">
+            <Sparkles size={13} />
+            GENERAR EFECTO...
+          </button>
+        )}
+        <JobFlowView flow={flow} provider="ElevenLabs (Sound Effects v2)" onConfirm={() => void confirm()} onCancel={reset} onRetry={start} onResume={() => void resume()} onForget={forget} testId="studio-sfx" />
+        {flow.kind === 'done' && (
+          <div className="stu-result" data-testid="studio-sfx-result">
+            <strong>{sfxAsset ? `EFECTO LISTO: ${sfxAsset.label}` : 'El trabajo terminó sin devolver audio.'}</strong>
+            <span className="stu-help">Entra en la pista Transiciones SFX en {formatTimecode(flow.prepared.context.startS)}. Ctrl+Z lo deshace.</span>
+            <div className="stu-actions" data-align="end">
+              <button type="button" className="stu-btn" data-tone="ghost" disabled={accepting} onClick={reset}>
+                DESCARTAR
+              </button>
+              {sfxAsset && (
+                <button type="button" className="stu-btn" data-tone="primary" disabled={accepting} onClick={() => void accept(sfxAsset, flow.prepared.context)} data-testid="studio-sfx-accept">
+                  <Check size={13} />
+                  {accepting ? 'AGREGANDO...' : 'AGREGAR TRANSICIÓN'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </details>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// v2 · LIMPIAR VOZ / DE-BLEED (ElevenLabs Audio Isolation)
+// ---------------------------------------------------------------------------
+
+interface IsolateContext {
+  assetId: string
+  startS: number
+  trackName: string
+}
+
+const ISOLATE_CODEC: ContextCodec<IsolateContext> = {
+  save: (context) => context,
+  restore: (saved) => {
+    const s = saved as Partial<IsolateContext> | null
+    if (!s || typeof s.assetId !== 'string' || typeof s.startS !== 'number' || typeof s.trackName !== 'string') return null
+    return { context: { assetId: s.assetId, startS: Math.max(0, s.startS), trackName: s.trackName } }
+  },
+}
+
+const IsolateSection: React.FC<{ controller: StudioController; session: StudioSession; selectedClipId: string | null; canRun: boolean }> = ({
+  controller,
+  session,
+  selectedClipId,
+  canRun,
+}) => {
+  const [picked, setPicked] = useState('')
+  const [windowOnly, setWindowOnly] = useState(true)
+  const [accepting, setAccepting] = useState(false)
+  const { flow, quote, confirm, reset, resume, forget } = useJobFlow<IsolateContext>(controller, 'isolate', ISOLATE_CODEC)
+  const idle = flow.kind === 'idle' || flow.kind === 'failed'
+
+  const clips = useMemo(
+    () => session.tracks.flatMap((track) => track.clips.filter((clip) => clip.active).map((clip) => ({ track, clip }))),
+    [session.tracks],
+  )
+  const preferred = useMemo(() => {
+    if (selectedClipId && clips.some((item) => item.clip.id === selectedClipId)) return selectedClipId
+    return clips.find((item) => item.track.role === 'vocals')?.clip.id ?? clips[0]?.clip.id ?? ''
+  }, [clips, selectedClipId])
+  const clipId = clips.some((item) => item.clip.id === picked) ? picked : preferred
+  const currentLoc = clips.find((item) => item.clip.id === clipId) ?? null
+  const currentAsset = currentLoc ? session.assets.find((a) => a.id === currentLoc.clip.assetId) : undefined
+  const canSliceWav = Boolean(currentAsset?.file.toLowerCase().endsWith('.wav'))
+
+  const start = () => {
+    const current = controller.snapshot().session
+    const loc = findClip(current, clipId)
+    const asset = loc ? current.assets.find((a) => a.id === loc.clip.assetId) : undefined
+    if (!loc || !asset) return
+    const sliceWav = asset.file.toLowerCase().endsWith('.wav') && windowOnly
+    const offsetS = sliceWav ? Math.round(loc.clip.offsetS * 1000) / 1000 : undefined
+    const durationS = sliceWav ? Math.min(120, Math.max(1, Math.round(loc.clip.lengthS * 1000) / 1000)) : Math.max(1, Math.min(STUDIO_MAX_SESSION_SECONDS, asset.durationS))
+    const startS = sliceWav ? loc.clip.startS : Math.max(0, loc.clip.startS - loc.clip.offsetS)
+    const cleanLabel = `Voz Limpia: ${loc.track.name}`.slice(0, 60)
+
+    void quote(async () => ({
+      request: {
+        kind: 'isolate',
+        assetId: asset.id,
+        durationS,
+        ...(offsetS !== undefined ? { offsetS } : {}),
+        label: cleanLabel,
+      },
+      upload: () => controller.ensureAssetInCloud(asset.file),
+      context: { assetId: asset.id, startS, trackName: loc.track.name },
+    }))
+  }
+
+  const isolated = flow.kind === 'done' && flow.state.kind === 'isolate' ? flow.state.assets[0] : undefined
+
+  const accept = async (job: StudioJobAsset, context: IsolateContext) => {
+    setAccepting(true)
+    try {
+      const asset = await controller.adoptCloudAsset(job)
+      const current = controller.snapshot().session
+      const next = controller.addAssetAsTrack(current, asset, {
+        name: `Voz Limpia (${context.trackName})`.slice(0, STUDIO_MAX_TRACK_NAME),
+        role: 'vocals',
+        startS: Math.max(0, context.startS),
+      })
+      controller.apply(next, 'Agregar pista de voz limpia (Isolate)')
+      reset()
+    } catch (err) {
+      controller.notify('error', errorText(err, 'No se pudo agregar la pista de voz limpia.'))
+    } finally {
+      setAccepting(false)
+    }
+  }
+
+  return (
+    <details className="stu-job" data-testid="studio-job-isolate">
+      <summary>
+        <span>LIMPIAR VOZ (DE-BLEED)</span>
+        <span className="stu-label">ElevenLabs</span>
+      </summary>
+      <div className="stu-job-body">
+        <p className="stu-help">
+          Elimina sangrado de platillos, tarola, amplificadores y ruido de sala en una toma vocal de ensayo o tarima, dejando una pista de voz seca alineada con el clip original.
+        </p>
+        {clips.length === 0 ? (
+          <p className="stu-help">Importa o graba primero una toma de audio en la sesión.</p>
+        ) : (
+          <>
+            <label className="stu-form-row">
+              <span className="stu-label">Clip vocal a limpiar</span>
+              <select className="stu-field" value={clipId} disabled={!idle} onChange={(event) => setPicked(event.target.value)} data-testid="studio-isolate-clip">
+                {clips.map(({ track, clip }) => (
+                  <option key={clip.id} value={clip.id}>
+                    {track.name} · {formatTimecode(clip.startS)} ({clip.lengthS.toFixed(1)} s)
+                  </option>
+                ))}
+              </select>
+            </label>
+            {canSliceWav && (
+              <label className="stu-check">
+                <input type="checkbox" checked={windowOnly} disabled={!idle} onChange={(event) => setWindowOnly(event.target.checked)} data-testid="studio-isolate-window" />
+                <span>Procesar solo la ventana visible del clip (más rápido y económico en archivos WAV)</span>
+              </label>
+            )}
+          </>
+        )}
+        {idle && (
+          <button type="button" className="stu-btn" data-tone="primary" disabled={!canRun || !clipId} onClick={start} data-testid="studio-isolate-start">
+            <Sparkles size={13} />
+            LIMPIAR VOZ...
+          </button>
+        )}
+        <JobFlowView flow={flow} provider="ElevenLabs (Audio Isolation)" onConfirm={() => void confirm()} onCancel={reset} onRetry={start} onResume={() => void resume()} onForget={forget} testId="studio-isolate" />
+        {flow.kind === 'done' && (
+          <div className="stu-result" data-testid="studio-isolate-result">
+            <strong>{isolated ? `VOZ LIMPIA: ${isolated.label}` : 'El trabajo terminó sin devolver audio.'}</strong>
+            <span className="stu-help">Entra como pista vocal nueva alineada en {formatTimecode(flow.prepared.context.startS)}. El audio original no cambia.</span>
+            <div className="stu-actions" data-align="end">
+              <button type="button" className="stu-btn" data-tone="ghost" disabled={accepting} onClick={reset}>
+                DESCARTAR
+              </button>
+              {isolated && (
+                <button type="button" className="stu-btn" data-tone="primary" disabled={accepting} onClick={() => void accept(isolated, flow.prepared.context)} data-testid="studio-isolate-accept">
+                  <Check size={13} />
+                  {accepting ? 'AGREGANDO...' : 'AGREGAR VOZ LIMPIA'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </details>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // Panel
 // ---------------------------------------------------------------------------
 
@@ -2168,11 +2634,11 @@ interface JobsPanelProps extends StudioPanelProps {
 
 /**
  * Trabajos de IA del Estudio: componer MIDI y asistente de mezcla (modelo de lenguaje),
- * masterizar, separar y analizar (Music AI), generar (Lyria), y audio a MIDI en este equipo. El
+ * masterizar, separar y analizar (Music AI / Demucs), generar con planes multi-seccion,
+ * efectos SFX y limpieza vocal De-bleed (ElevenLabs / Lyria), y audio a MIDI en este equipo. El
  * chat del asistente tiene su propia ventana (StudioAssistant); aqui queda un acceso. Solo Owner
  * y Director musical lanzan los de pago; antes de cada uno se muestra el costo estimado y se pide
- * confirmacion, y ningun resultado entra a la sesion sin que el usuario lo acepte. La
- * normalizacion y el audio a MIDI corren en este equipo, sin nube ni costo.
+ * confirmacion, y ningun resultado entra a la sesion sin que el usuario lo acepte.
  */
 export const StudioJobsPanel: React.FC<JobsPanelProps> = ({ controller, onOpenAssistant, assistantShortcut = 'Alt+A' }) => {
   const snap = useStudio(controller)
@@ -2219,8 +2685,11 @@ export const StudioJobsPanel: React.FC<JobsPanelProps> = ({ controller, onOpenAs
       <AnalyzeSection controller={controller} session={session} selectedClipId={snap.selectedClipId} canRun={canRun} />
       <MasterSection controller={controller} canRun={canRun} hasAudio={hasAudio} />
       <SeparateSection controller={controller} session={session} canRun={canRun} />
+      <IsolateSection controller={controller} session={session} selectedClipId={snap.selectedClipId} canRun={canRun} />
       <GenerateSection controller={controller} session={session} canRun={canRun} />
+      <SfxSection controller={controller} session={session} canRun={canRun} />
       <AssistSection controller={controller} session={session} canRun={canRun} hasAudio={hasAudio} />
     </div>
   )
 }
+

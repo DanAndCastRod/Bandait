@@ -128,6 +128,20 @@ function setup(vars: Partial<Env> = {}) {
     separatePoll: (): Response => Response.json({ id: 'sep_1', status: 'processing' }),
     accompanyLaunch: (_body: unknown): Response => Response.json({ id: 'acc_1', status: 'queued' }, { status: 202 }),
     accompanyPoll: (): Response => Response.json({ id: 'acc_1', status: 'processing' }),
+    uritConsumer: (): Response => Response.json({ consumer: 'bandait', enabled: true, token: 'must-be-stripped' }),
+    elevenlabsSub: (): Response => Response.json({ tier: 'creator', status: 'active', character_count: 100, character_limit: 131000 }),
+    elevenlabsPlan: (_body: unknown): Response => Response.json({
+      positive_global_styles: ['alt rock', '120 BPM'],
+      negative_global_styles: ['vocals'],
+      sections: [
+        { section_name: 'Verso', positive_local_styles: ['pocket groove'], negative_local_styles: ['vocals'], duration_ms: 8000, lines: [] },
+        { section_name: 'Coro', positive_local_styles: ['wide climax'], negative_local_styles: ['vocals'], duration_ms: 8000, lines: [] },
+      ],
+    }),
+    elevenlabsMusic: (_body: unknown): Response => new Response(new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0]), { status: 200, headers: { 'Content-Type': 'audio/mpeg', 'request-id': 'el_mus_1' } }),
+    elevenlabsSfx: (_body: unknown): Response => new Response(new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0]), { status: 200, headers: { 'Content-Type': 'audio/mpeg', 'request-id': 'el_sfx_1' } }),
+    elevenlabsIsolate: (_init?: RequestInit): Response => new Response(new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0]), { status: 200, headers: { 'Content-Type': 'audio/mpeg', 'request-id': 'el_iso_1' } }),
+    elevenlabsTts: (_body: unknown): Response => new Response(new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0]), { status: 200, headers: { 'Content-Type': 'audio/mpeg', 'request-id': 'el_tts_1', 'x-character-cost': '18' } }),
     outputs: new Map<string, () => Response>(),
     realtimeStatus: 202,
   };
@@ -143,6 +157,8 @@ function setup(vars: Partial<Env> = {}) {
       if (url.endsWith('/auth/v1/user')) return Response.json({ id: USER });
       return Response.json('Owner');
     }
+    if (url === 'https://ai.urit.services/health') return Response.json({ service: 'urit-ai', version: '0.6.1' });
+    if (url === 'https://ai.urit.services/v1/consumer') return world.uritConsumer();
     if (url === 'https://ai.urit.services/v1/music') return world.music();
     if (url === 'https://ai.urit.services/v1/text') return world.text(JSON.parse(String(init?.body || '{}')));
     if (url === 'https://ai.urit.services/v1/audio/separate' && init?.method === 'POST') {
@@ -153,6 +169,12 @@ function setup(vars: Partial<Env> = {}) {
       return world.accompanyLaunch(JSON.parse(String(init?.body || '{}')));
     }
     if (url.startsWith('https://ai.urit.services/v1/audio/accompany/')) return world.accompanyPoll();
+    if (url === 'https://api.elevenlabs.io/v1/user/subscription') return world.elevenlabsSub();
+    if (url === 'https://api.elevenlabs.io/v1/music/plan') return world.elevenlabsPlan(JSON.parse(String(init?.body || '{}')));
+    if (url.startsWith('https://api.elevenlabs.io/v1/music')) return world.elevenlabsMusic(JSON.parse(String(init?.body || '{}')));
+    if (url.startsWith('https://api.elevenlabs.io/v1/sound-generation')) return world.elevenlabsSfx(JSON.parse(String(init?.body || '{}')));
+    if (url.startsWith('https://api.elevenlabs.io/v1/audio-isolation')) return world.elevenlabsIsolate(init);
+    if (url.startsWith('https://api.elevenlabs.io/v1/text-to-speech/')) return world.elevenlabsTts(JSON.parse(String(init?.body || '{}')));
     throw new Error(`llamada inesperada: ${url}`);
   };
   const studio = (method: string, path: string, body?: unknown) => {
@@ -309,7 +331,7 @@ test('cliente oficial: initialize, tools/list con anotaciones de solo lectura', 
   const { connect } = setup();
   const client = await connect();
   assert.equal(client.getServerVersion()?.name, 'bandait');
-  assert.equal(client.getServerVersion()?.version, '1.9.0');
+  assert.equal(client.getServerVersion()?.version, '1.11.0');
   assert.match(client.getInstructions() || '', /solo lectura/);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name), [
@@ -381,7 +403,7 @@ test('herramientas con R2 simulado; ninguna respuesta trae tokens, prompts ni au
   };
 
   const salud = await call('bandait_salud');
-  assert.equal(salud.version, '1.9.0');
+  assert.equal(salud.version, '1.11.0');
   assert.equal(salud.proveedores.urit_ai.configurado, true);
   assert.equal(salud.proveedores.musicai.configurado, false);
   assert.deepEqual(salud.topes_usd, { por_banda_mensual: 20, global_mensual: 30 });
@@ -991,4 +1013,301 @@ test('MCP Etapa 3: control de gasto (spender), Demucs/Accompany con auto_mount y
   await opClient.close();
 });
 
+test('Worker 1.11.0 ElevenLabs: prueba_proveedor, brief_elevenlabs, composition_plan multi-seccion, sfx, isolate y guia_voz', async () => {
+  const { bucket, world, connect, flush } = setup({
+    MCP_WRITE_TOKENS: MCP_WRITE_TOKEN,
+    ELEVENLABS_API_KEY: 'xi-test-key-elevenlabs-secret-001',
+    STUDIO_CHAT_LISTEN: '1',
+  });
+  const wavBytes = makeSynthWavBytes(10, 220, 24000);
+  await bucket.put(`bands/${BAND}/studio/ses_el/assets/ast_ref.wav`, wavBytes);
+  const doc = sampleSessionDoc('ses_el');
+  (doc.assets as any[]).push({
+    id: 'ast_ref',
+    file: 'ast_ref.wav',
+    kind: 'import',
+    label: 'Referencia',
+    channels: 1,
+    sample_rate: 24000,
+    duration_s: 10,
+    size: wavBytes.byteLength,
+    source: null,
+  });
+  doc.markers = [
+    { id: 'mrk_1', beat: 0, label: 'Intro', kind: 'intro' },
+    { id: 'mrk_2', beat: 16, label: 'Verso 1', kind: 'verse' },
+    { id: 'mrk_3', beat: 32, label: 'Coro 1', kind: 'chorus' },
+    { id: 'mrk_4', beat: 48, label: 'Verso 2', kind: 'verse' },
+    { id: 'mrk_5', beat: 64, label: 'Outro', kind: 'outro' },
+  ];
+  bucket.write(`bands/${BAND}/studio/ses_el/session.json`, doc);
+
+  const client = await connect(MCP_WRITE_TOKEN);
+
+  // 1. bandait_prueba_proveedor verifica URiT 0.6.1 y ElevenLabs Creator sin exponer tokens
+  const probe = (await client.callTool({
+    name: 'bandait_prueba_proveedor',
+    arguments: { provider: 'all' },
+  })).structuredContent as Record<string, any>;
+  assert.equal(probe.urit_ai.service_version, '0.6.1');
+  assert.equal(probe.urit_ai.consumer_ok, true);
+  assert.equal('token' in probe.urit_ai.consumer_info, false);
+  assert.equal(probe.elevenlabs.ok, true);
+  assert.equal(probe.elevenlabs.tier, 'creator');
+  assert.equal(probe.elevenlabs.remaining_characters, 130900);
+
+  // 2. bandait_inspirar_pista con mode="brief_elevenlabs": envia music_length_ms exacto (2 compases @ 120 BPM = 4000 ms)
+  let capturedMusicBody: any = null;
+  const fakeMp3 = makeSynthWavBytes(4, 330, 24000);
+  world.elevenlabsMusic = (body: any) => {
+    capturedMusicBody = body;
+    return new Response(fakeMp3, {
+      status: 200,
+      headers: { 'Content-Type': 'audio/wav', 'request-id': 'el_req_music_99' },
+    });
+  };
+  world.text = (body: any) => {
+    const isListen = JSON.stringify(body).includes('audio/wav');
+    const jsonPayload = isListen
+      ? {
+          key: 'Am',
+          tempo_feel: 'firme 120 BPM',
+          intensity: 7,
+          energy_curve: 'estable',
+          style: 'alt rock',
+          instruments: ['guitarra'],
+          register_space: 'medios-agudos libres',
+          harmony: 'Am - F',
+        }
+      : {
+          lyria_prompt: 'airy analog poly synth layer in A minor at 120 BPM, wide stereo, no drums, no bass',
+          summary_es: 'Sintetizador abierto en estereo.',
+          key: 'Am',
+          bpm: 120,
+          intensity: 7,
+          style: 'alt rock',
+          instruments_present: ['guitarra'],
+          instruments_to_add: ['poly synth'],
+          instruments_to_avoid: ['bateria', 'bajo'],
+        };
+    return Response.json({ id: 'ai_brief_el', output: { json: jsonPayload }, usage: { estimated_usd: '0.005000' }, finish_reason: 'stop' });
+  };
+
+  const elInspired = (await client.callTool({
+    name: 'bandait_inspirar_pista',
+    arguments: {
+      band: BAND,
+      session: 'ses_el',
+      source_asset_id: 'ast_ref',
+      prompt: 'Textura analogica abierta',
+      mode: 'brief_elevenlabs',
+      start_bar: 1,
+      bars: 2,
+      confirm: true,
+      auto_mount: true,
+      track_name: 'Synth ElevenLabs',
+      role: 'keys',
+    },
+  })).structuredContent as Record<string, any>;
+  assert.equal(elInspired.mode, 'brief_elevenlabs');
+  assert.equal(elInspired.generate_job.status, 'SUCCEEDED');
+  assert.equal(capturedMusicBody.model_id, 'music_v1');
+  assert.equal(capturedMusicBody.music_length_ms, 4000);
+  assert.equal(capturedMusicBody.force_instrumental, true);
+  assert.equal(elInspired.mounted.ok, true);
+
+  // 3. bandait_trabajo_lanzar con kind="sfx"
+  let capturedSfxBody: any = null;
+  world.elevenlabsSfx = (body: any) => {
+    capturedSfxBody = body;
+    return new Response(makeSynthWavBytes(2, 440, 24000), {
+      status: 200,
+      headers: { 'Content-Type': 'audio/wav', 'request-id': 'el_sfx_99' },
+    });
+  };
+  const sfxRes = (await client.callTool({
+    name: 'bandait_trabajo_lanzar',
+    arguments: {
+      band: BAND,
+      session: 'ses_el',
+      kind: 'sfx',
+      prompt: 'Reverse cymbal swell into chorus impact',
+      duration_s: 3.5,
+      loop: false,
+      confirm: true,
+    },
+  })).structuredContent as Record<string, any>;
+  assert.equal(sfxRes.status, 'SUCCEEDED');
+  assert.equal(capturedSfxBody.duration_seconds, 3.5);
+
+  // 4. bandait_guia_voz: 5 marcadores ("Intro", "Verso 1", "Coro 1", "Verso 2", "Outro") -> solo 4 frases unicas sintetizadas!
+  const ttsCalls: string[] = [];
+  world.elevenlabsTts = (body: any) => {
+    ttsCalls.push(body.text);
+    return new Response(makeSynthWavBytes(1.2, 520, 24000), {
+      status: 200,
+      headers: { 'Content-Type': 'audio/wav', 'request-id': `el_tts_${ttsCalls.length}`, 'x-character-cost': String(body.text.length) },
+    });
+  };
+  const cueQuote = (await client.callTool({
+    name: 'bandait_guia_voz',
+    arguments: { band: BAND, session: 'ses_el', confirm: false },
+  })).structuredContent as Record<string, any>;
+  assert.equal(cueQuote.total_cues, 5);
+  assert.equal(cueQuote.unique_phrases, 4);
+
+  const cueExec = (await client.callTool({
+    name: 'bandait_guia_voz',
+    arguments: { band: BAND, session: 'ses_el', confirm: true, auto_mount: true },
+  })).structuredContent as Record<string, any>;
+  assert.equal(cueExec.quote_only, false);
+  assert.equal(ttsCalls.length, 4);
+  assert.deepEqual(ttsCalls, [
+    'Intro',
+    'Verso, dos, tres, va',
+    'Coro, dos, tres, va',
+    'Final, dos, tres, va',
+  ]);
+  assert.equal(cueExec.mounted.ok, true);
+  await flush();
+
+  const savedDoc = bucket.json(`bands/${BAND}/studio/ses_el/session.json`) as Record<string, any>;
+  const guideTrack = savedDoc.tracks.find((t: any) => t.role === 'guide');
+  assert.ok(guideTrack);
+  assert.equal(guideTrack.name, 'Guia Voz In-Ear');
+  assert.equal(guideTrack.clips.length, 5);
+
+  // 5. Composition Plan multi-seccion alineado a marcadores (start_bar=5 => beat 16 "Verso 1", bars=8 => hasta beat 48 pasando por beat 32 "Coro 1")
+  let capturedPlanBody: any = null;
+  world.elevenlabsPlan = (body: any) => {
+    capturedPlanBody = body;
+    return Response.json({
+      positive_global_styles: ['alt rock', '95 BPM', 'Key Ab major'],
+      negative_global_styles: ['vocals'],
+      sections: [
+        { section_name: 'Draft A', positive_local_styles: ['tight groove', 'Key Bb minor'], negative_local_styles: ['vocals'], duration_ms: 9999, lines: [] },
+        { section_name: 'Draft B', positive_local_styles: ['huge chorus'], negative_local_styles: ['vocals'], duration_ms: 9999, lines: [] },
+      ],
+    });
+  };
+  const planGen = (await client.callTool({
+    name: 'bandait_trabajo_lanzar',
+    arguments: {
+      band: BAND,
+      session: 'ses_el',
+      kind: 'generate',
+      provider: 'elevenlabs',
+      prompt: 'Arreglo dinamico que crece hacia el coro',
+      key: 'D',
+      use_section_markers: true,
+      start_bar: 5,
+      bars: 8,
+      confirm: true,
+    },
+  })).structuredContent as Record<string, any>;
+  assert.equal(planGen.status, 'SUCCEEDED');
+  assert.ok(capturedPlanBody);
+  assert.equal(capturedPlanBody.music_length_ms, 16000);
+  assert.equal(capturedMusicBody.respect_sections_durations, true);
+  assert.equal('force_instrumental' in capturedMusicBody, false);
+  assert.ok(capturedMusicBody.composition_plan.positive_global_styles.includes('120 BPM'));
+  assert.ok(capturedMusicBody.composition_plan.positive_global_styles.includes('Key D major'));
+  assert.equal(capturedMusicBody.composition_plan.positive_global_styles.includes('Key Ab major'), false);
+  assert.ok(capturedMusicBody.composition_plan.sections[0].positive_local_styles.includes('Key D major'));
+  assert.equal(capturedMusicBody.composition_plan.sections[0].positive_local_styles.includes('Key Bb minor'), false);
+  assert.deepEqual(
+    capturedMusicBody.composition_plan.sections.map((s: any) => ({ name: s.section_name, ms: s.duration_ms })),
+    [
+      { name: 'Verso 1', ms: 8000 },
+      { name: 'Coro 1', ms: 8000 },
+    ],
+  );
+
+  // 6. Limpieza vocal / De-bleed (kind="isolate" -> POST /v1/audio-isolation con FormData)
+  let isolateCalled = false;
+  world.elevenlabsIsolate = (init?: RequestInit) => {
+    isolateCalled = init?.body instanceof FormData;
+    return new Response(makeSynthWavBytes(3, 440, 24000), {
+      status: 200,
+      headers: { 'Content-Type': 'audio/wav', 'request-id': 'el_iso_99' },
+    });
+  };
+  const isoRes = (await client.callTool({
+    name: 'bandait_trabajo_lanzar',
+    arguments: {
+      band: BAND,
+      session: 'ses_el',
+      kind: 'isolate',
+      asset_id: 'ast_ref',
+      offset_s: 1,
+      duration_s: 4,
+      label: 'Voz Limpia Test',
+      confirm: true,
+    },
+  })).structuredContent as Record<string, any>;
+  assert.equal(isoRes.status, 'SUCCEEDED');
+  assert.equal(isolateCalled, true);
+  assert.equal(isoRes.assets[0].role, 'vocals');
+  assert.equal(isoRes.assets[0].label, 'Voz Limpia Test');
+
+  // 7. Auto-Pocket EQ al montar pistas generadas + Stage Flight Check con auto_fix=true
+  const mountGen = (await client.callTool({
+    name: 'bandait_trabajo_estado',
+    arguments: {
+      band: BAND,
+      session: 'ses_el',
+      job: planGen.job_id,
+      auto_mount: true,
+      track_name: 'Capas Pad Coro',
+    },
+  })).structuredContent as Record<string, any>;
+  assert.equal(mountGen.mounted.ok, true);
+  await flush();
+
+  // Simular una pista de conteo/guia mal etiquetada en "other" (riesgo de fuga a Salidas 1-2 PA)
+  const preFlightRead = (await client.callTool({
+    name: 'bandait_sesion_leer',
+    arguments: { band: BAND, session: 'ses_el' },
+  })).structuredContent as Record<string, any>;
+  const padTrack = preFlightRead.document.tracks.find((t: any) => t.name === 'Capas Pad Coro');
+  assert.ok(padTrack);
+  const padEq = padTrack.fx.find((f: any) => f.type === 'eq');
+  assert.ok(padEq, 'auto_pocket_eq inserta EQ de bolsillo al montar pista IA');
+  assert.equal(padEq.params.hpf_hz, 130);
+
+  await client.callTool({
+    name: 'bandait_sesion_aplicar',
+    arguments: {
+      band: BAND,
+      session: 'ses_el',
+      etag: preFlightRead.etag,
+      ops: [
+        { op: 'set_chords', args: { chords: [{ beat: 0, length_beats: 4, name: 'Am' }] } },
+        { op: 'add_audio_track', args: { id: 'trk_bleed_cue', name: 'Conteo Clic Baterista', role: 'other' } },
+        { op: 'add_audio_clip', args: { track_id: 'trk_bleed_cue', asset_id: 'ast_ref', start_beat: 0 } },
+      ],
+    },
+  });
+  await flush();
+
+  const flightAudit = (await client.callTool({
+    name: 'bandait_flight_check',
+    arguments: { band: BAND, session: 'ses_el', auto_fix: false },
+  })).structuredContent as Record<string, any>;
+  assert.equal(flightAudit.overall, 'blocker');
+  assert.equal(flightAudit.bleed_findings.length, 1);
+  assert.equal(flightAudit.bleed_findings[0].track_id, 'trk_bleed_cue');
+  assert.equal(flightAudit.bleed_findings[0].suggested_role, 'click');
+
+  const flightFixed = (await client.callTool({
+    name: 'bandait_flight_check',
+    arguments: { band: BAND, session: 'ses_el', auto_fix: true },
+  })).structuredContent as Record<string, any>;
+  assert.equal(flightFixed.overall, 'ok');
+  assert.equal(flightFixed.bleed_findings.length, 0);
+  assert.ok(flightFixed.fixed?.ok);
+  assert.ok(flightFixed.stage_buses.some((b: any) => b.role === 'click' && b.routing === 'inear_out3'));
+
+  await client.close();
+});
 

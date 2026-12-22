@@ -21,7 +21,7 @@ import {
   type StudioSession,
   type StudioTrack,
 } from '../../services/studio/session'
-import { expandMidiClipNotes, moveClip, moveClipsBy, moveMidiClip, resizeMidiClip, setClipFades, snapTime, trimClip } from '../../services/studio/sessionOps'
+import { expandMidiClipNotes, moveClip, moveClipsBy, moveMidiClip, resizeMidiClip, setClipFades, snapTime, swipeCompTakeRange, trimClip } from '../../services/studio/sessionOps'
 import { evaluateFadeCurve } from '../../services/studio/waveOps'
 import { clipsInMarquee, dragLoopRegion, edgeScrollSpeed, marqueeFromPoints, marqueeSelection, type LoopDragPart, type MarqueeClipBox, type MarqueeRect } from '../../services/studio/timelineMath'
 import type { AssetPeaks, LoopRegionS, PeakColumns, SnapMode } from '../../services/studio/types'
@@ -805,6 +805,7 @@ type Drag =
   | { kind: 'loop'; part: LoopDragPart; base: LoopRegionS; startPx: number; startS: number; moved: boolean }
   /** Rectangulo de seleccion desde una zona vacia; sin moverse es un clic (cabezal y pista). */
   | { kind: 'marquee'; startPx: number; startPy: number; startS: number; trackId: string | null; additive: boolean; before: readonly string[]; moved: boolean }
+  | { kind: 'swipe_comp'; clipId: string; base: StudioSession; anchorS: number; startPx: number; startPy: number; moved: boolean }
   | { kind: 'clip'; part: ClipPart; clipId: string; base: StudioSession; grabS: number; startPx: number; startPy: number; moved: boolean; group: readonly string[] | null }
   | { kind: 'midi'; part: MidiPart; clipId: string; base: StudioSession; grabBeat: number; startPx: number; startPy: number; moved: boolean; group: readonly string[] | null }
 
@@ -1268,7 +1269,11 @@ export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, wav
       if (hit.kind === 'clip') {
         const loc = findClip(scene.session, hit.clipId)
         if (!loc || recording) return
-        dragRef.current = { kind: 'clip', part: hit.part, clipId: hit.clipId, base: scene.session, grabS: timeS - loc.clip.startS, startPx: at.px, startPy: at.py, moved: false, group }
+        if (!loc.clip.active && loc.clip.takeGroup !== null && !event.altKey) {
+          dragRef.current = { kind: 'swipe_comp', clipId: hit.clipId, base: scene.session, anchorS: timeS, startPx: at.px, startPy: at.py, moved: false }
+        } else {
+          dragRef.current = { kind: 'clip', part: hit.part, clipId: hit.clipId, base: scene.session, grabS: timeS - loc.clip.startS, startPx: at.px, startPy: at.py, moved: false, group }
+        }
       } else {
         const loc = findMidiClip(scene.session, hit.clipId)
         if (!loc || recording) return
@@ -1298,17 +1303,21 @@ export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, wav
     const drag = dragRef.current
     const timeS = Math.max(0, Math.min(STUDIO_MAX_SESSION_SECONDS, (at.view.scrollX + at.px) / at.view.zoom))
     if (!drag) {
-      const hit = hitTest(sceneOf(), at.view, at.px, at.py, edgePxRef.current)
+      const curScene = sceneOf()
+      const hit = hitTest(curScene, at.view, at.px, at.py, edgePxRef.current)
       const hoverId = hit.kind === 'clip' ? hit.clipId : null
       if (hoverId !== hoverRef.current) {
         hoverRef.current = hoverId
         dirtyRef.current = true
       }
+      const hoveredClip = hit.kind === 'clip' ? findClip(curScene.session, hit.clipId)?.clip : null
       event.currentTarget.style.cursor =
         hit.kind === 'clip'
           ? recording
             ? 'default'
-            : PART_CURSOR[hit.part]
+            : hoveredClip && !hoveredClip.active && hoveredClip.takeGroup !== null && !event.altKey
+              ? 'crosshair'
+              : PART_CURSOR[hit.part]
           : hit.kind === 'midi'
             ? recording
               ? 'default'
@@ -1350,6 +1359,25 @@ export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, wav
       if (!drag.moved && Math.hypot(at.px - drag.startPx, at.py - drag.startPy) < DRAG_THRESHOLD_PX) return
       drag.moved = true
       marqueeRef.current = marqueeFromPoints({ timeS: drag.startS, y: drag.startPy }, { timeS, y: Math.max(RULER_H, at.py) })
+      event.currentTarget.style.cursor = 'crosshair'
+      dirtyRef.current = true
+      return
+    }
+    if (drag.kind === 'swipe_comp') {
+      if (!drag.moved && Math.abs(at.px - drag.startPx) < (event.pointerType === 'touch' ? 8 : DRAG_THRESHOLD_PX)) return
+      drag.moved = true
+      clearLongPress()
+      const a = snapTime(drag.base, { timeS: drag.anchorS, mode })
+      const b = snapTime(drag.base, { timeS, mode })
+      const s0 = Math.min(a, b)
+      const s1 = Math.max(a, b)
+      if (s1 - s0 >= 0.025) {
+        try {
+          draftRef.current = swipeCompTakeRange(drag.base, { clipId: drag.clipId, startS: s0, endS: s1 })
+        } catch {
+          // Tope de clips alcanzado: conservar ultimo borrador valido.
+        }
+      }
       event.currentTarget.style.cursor = 'crosshair'
       dirtyRef.current = true
       return
@@ -1449,6 +1477,14 @@ export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, wav
       const ids = marqueeSelection(drag.before, picked, drag.additive)
       // El principal es el ultimo que entro: el inspector y el piano roll muestran ese.
       controller.selectClips(ids, picked[picked.length - 1])
+      return
+    }
+    if (drag.kind === 'swipe_comp') {
+      const draft = draftRef.current
+      draftRef.current = null
+      if (commit && drag.moved && draft && draft !== drag.base) {
+        if (controller.snapshot().session === drag.base) controller.apply(draft, 'Comping de toma')
+      }
       return
     }
     const draft = draftRef.current
@@ -1834,9 +1870,43 @@ export const StudioTimeline: React.FC<Props> = ({ controller, recordAllowed, wav
         </div>
       </div>
         {session.tracks.length === 0 && !snap.loading && (
-          <div className="stu-empty" style={{ left: 'var(--stu-head-w)' }}>
-            <strong style={{ color: 'var(--stu-text)', fontSize: '15px' }}>Sesión vacía</strong>
-            <span>Arrastra archivos de audio o MIDI aquí, agrega una pista para grabar, importa audio con el botón AUDIO o crea una pista de instrumento para tocar y dibujar notas.</span>
+          <div className="stu-empty" style={{ left: 'var(--stu-head-w)' }} data-testid="studio-empty-launcher">
+            <strong style={{ color: 'var(--stu-text)', fontSize: '15px' }}>Sesión lista para empezar</strong>
+            <span>Suelta aquí un archivo MP3/WAV/MIDI o arranca con una acción directa:</span>
+            <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', justifyContent: 'center', marginTop: '4px' }}>
+              <button
+                type="button"
+                className="stu-btn"
+                data-tone="primary"
+                onClick={() => fileRef.current?.click()}
+                data-testid="studio-empty-import"
+              >
+                <Upload size={13} />
+                IMPORTAR AUDIO / MAQUETA
+              </button>
+              <button
+                type="button"
+                className="stu-btn"
+                onClick={() => {
+                  controller.addEmptyTrack()
+                  const created = controller.snapshot().session.tracks[0]
+                  if (created) controller.setArm(created.id, 0)
+                }}
+                data-testid="studio-empty-record"
+              >
+                <Plus size={13} />
+                ARMAR PISTA DE MICRÓFONO
+              </button>
+              <button
+                type="button"
+                className="stu-btn"
+                onClick={() => controller.addInstrumentTrack('synth')}
+                data-testid="studio-empty-synth"
+              >
+                <Piano size={13} />
+                CREAR SINTETIZADOR MIDI
+              </button>
+            </div>
           </div>
         )}
         {!pianoOpen && <StudioClipActionBar controller={controller} />}

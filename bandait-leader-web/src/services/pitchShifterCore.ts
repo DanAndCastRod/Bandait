@@ -361,3 +361,221 @@ export function renderSpeedPitchOffline(channels: Float32Array[], sampleRate: nu
   }
   return { output: out.map((c) => c.slice(shifter.latencyFrames, shifter.latencyFrames + len)), shifter }
 }
+
+export interface PiecewisePitchSegment {
+  startS: number
+  endS: number
+  semitones: number
+}
+
+export interface TimeWarpAnchor {
+  /** Posicion medida en el audio original (segundos). */
+  sourceS: number
+  /** Posicion objetivo en la rejilla constante de la sesion (segundos). */
+  targetS: number
+}
+
+/**
+ * Cambio de tono variable por tramos (Chord-Follow WSOLA) en una sola pasada continua sin clics de
+ * frontera: interpola con rampa cosenoidal de `transitionMs` (36 ms por defecto) en cada cambio de
+ * acorde y conserva la imagen estereo al compartir la posicion de grano entre todos los canales.
+ */
+export function renderPiecewisePitchOffline(
+  channels: Float32Array[],
+  sampleRate: number,
+  segments: readonly PiecewisePitchSegment[],
+  options: ShifterOptions & { transitionMs?: number } = {},
+): { output: Float32Array[]; shifter: GranularPitchShifter } {
+  const len = channels[0]?.length ?? 0
+  if (len === 0 || channels.length === 0) {
+    const shifter = new GranularPitchShifter(Math.max(8000, sampleRate), { ...options, channels: Math.max(1, channels.length) })
+    return { output: channels.map(() => new Float32Array(0)), shifter }
+  }
+  const sorted = [...segments]
+    .filter((s) => Number.isFinite(s.startS) && Number.isFinite(s.endS) && s.endS > s.startS && Number.isFinite(s.semitones))
+    .sort((a, b) => a.startS - b.startS)
+
+  const shifter = new GranularPitchShifter(sampleRate, {
+    grainMs: 42,
+    searchMs: 9,
+    ...options,
+    channels: Math.max(1, channels.length),
+  })
+  const total = len + shifter.latencyFrames
+  const out = channels.map(() => new Float32Array(total))
+  const halfRampS = Math.max(0.004, ((options.transitionMs ?? 36) * 0.5) / 1000)
+
+  const semitoneAtTime = (t: number): number => {
+    if (sorted.length === 0) return 0
+    let idx = sorted.length - 1
+    for (let i = 0; i < sorted.length; i++) {
+      if (t < sorted[i].endS || i === sorted.length - 1) {
+        idx = i
+        break
+      }
+    }
+    const cur = sorted[idx]
+    if (idx > 0) {
+      const prev = sorted[idx - 1]
+      const dt = t - cur.startS
+      if (dt >= 0 && dt < halfRampS && Math.abs(cur.semitones - prev.semitones) > 1e-4) {
+        const u = 0.5 + dt / (2 * halfRampS)
+        const w = 0.5 - 0.5 * Math.cos(Math.PI * u)
+        return prev.semitones + (cur.semitones - prev.semitones) * w
+      }
+    }
+    if (idx + 1 < sorted.length) {
+      const next = sorted[idx + 1]
+      const dt = cur.endS - t
+      if (dt >= 0 && dt < halfRampS && Math.abs(next.semitones - cur.semitones) > 1e-4) {
+        const u = 0.5 - dt / (2 * halfRampS)
+        const w = 0.5 - 0.5 * Math.cos(Math.PI * u)
+        return cur.semitones + (next.semitones - cur.semitones) * w
+      }
+    }
+    return cur.semitones
+  }
+
+  const BLOCK = 64
+  const inBlock = channels.map(() => new Float32Array(BLOCK))
+  const outBlock = channels.map(() => new Float32Array(BLOCK))
+  for (let start = 0; start < total; start += BLOCK) {
+    const frames = Math.min(BLOCK, total - start)
+    for (let c = 0; c < channels.length; c++) {
+      inBlock[c].fill(0)
+      const src = channels[c]
+      for (let i = 0; i < frames; i++) {
+        const pos = start + i
+        inBlock[c][i] = pos < src.length ? src[pos] : 0
+      }
+    }
+    const midFrame = Math.min(len - 1, start + (frames >> 1))
+    const st = semitoneAtTime(midFrame / sampleRate)
+    shifter.process(inBlock, outBlock, frames, shiftRatio(1, st))
+    for (let c = 0; c < channels.length; c++) out[c].set(outBlock[c].subarray(0, frames), start)
+  }
+  return { output: out.map((c) => c.slice(shifter.latencyFrames, shifter.latencyFrames + len)), shifter }
+}
+
+/**
+ * Estiramiento temporal WSOLA por anclajes (Time-Warp) con tono compensado: remuestrea todos los
+ * canales con la misma curva monotona `sourceS(targetS)` (preservando fase absoluta entre stems
+ * multipista) y alimenta `GranularPitchShifter` con `1 / localSpeed` para mantener la afinacion intacta.
+ */
+export function renderPiecewiseTimeWarpOffline(
+  channels: Float32Array[],
+  sampleRate: number,
+  anchors: readonly TimeWarpAnchor[],
+  options: ShifterOptions & { maxSpeedRatio?: number } = {},
+): { output: Float32Array[]; shifter: GranularPitchShifter } {
+  const srcLen = channels[0]?.length ?? 0
+  if (srcLen === 0 || channels.length === 0) {
+    const shifter = new GranularPitchShifter(Math.max(8000, sampleRate), { ...options, channels: Math.max(1, channels.length) })
+    return { output: channels.map(() => new Float32Array(0)), shifter }
+  }
+  const maxRatio = Math.max(1.02, Math.min(1.5, options.maxSpeedRatio ?? 1.2))
+  const minRatio = 1 / maxRatio
+  const srcDurS = srcLen / sampleRate
+
+  const clean: TimeWarpAnchor[] = []
+  for (const a of [...anchors].sort((x, y) => x.targetS - y.targetS)) {
+    if (!Number.isFinite(a.sourceS) || !Number.isFinite(a.targetS) || a.sourceS < 0 || a.targetS < 0) continue
+    if (clean.length === 0) {
+      if (a.targetS > 1e-4 || a.sourceS > 1e-4) clean.push({ sourceS: 0, targetS: 0 })
+      clean.push({ sourceS: Math.min(srcDurS, a.sourceS), targetS: a.targetS })
+    } else {
+      const prev = clean[clean.length - 1]
+      const dt = a.targetS - prev.targetS
+      const ds = Math.min(srcDurS, a.sourceS) - prev.sourceS
+      if (dt <= 1e-4 || ds <= 1e-4) continue
+      clean.push({ sourceS: Math.min(srcDurS, a.sourceS), targetS: a.targetS })
+    }
+  }
+  if (clean.length < 2) {
+    clean.length = 0
+    clean.push({ sourceS: 0, targetS: 0 }, { sourceS: srcDurS, targetS: srcDurS })
+  } else {
+    const last = clean[clean.length - 1]
+    if (last.sourceS < srcDurS - 1e-3) {
+      const remS = srcDurS - last.sourceS
+      clean.push({ sourceS: srcDurS, targetS: last.targetS + remS })
+    }
+  }
+
+  const outLen = Math.max(1, Math.round(clean[clean.length - 1].targetS * sampleRate))
+  const warped = channels.map(() => new Float32Array(outLen))
+  const localSpeed = new Float32Array(outLen)
+  let segIdx = 0
+
+  for (let k = 0; k < outLen; k++) {
+    const t = k / sampleRate
+    while (segIdx + 2 < clean.length && t >= clean[segIdx + 1].targetS) segIdx++
+    const a0 = clean[segIdx]
+    const a1 = clean[segIdx + 1]
+    const dt = Math.max(1e-6, a1.targetS - a0.targetS)
+    const ds = Math.max(1e-6, a1.sourceS - a0.sourceS)
+    const u = Math.max(0, Math.min(1, (t - a0.targetS) / dt))
+    const srcS = a0.sourceS + u * ds
+    const rawSpeed = ds / dt
+    localSpeed[k] = Math.max(minRatio, Math.min(maxRatio, rawSpeed))
+    const p = Math.max(0, Math.min(srcLen - 1, srcS * sampleRate))
+    const i = Math.floor(p)
+    const f = p - i
+    for (let c = 0; c < channels.length; c++) {
+      const ch = channels[c]
+      const s0 = ch[i] ?? 0
+      const s1 = ch[i + 1] ?? s0
+      warped[c][k] = s0 + (s1 - s0) * f
+    }
+  }
+
+  // Suavizado de 24 ms sobre localSpeed para evitar saltos de ratio en fronteras de compas.
+  const smoothRadius = Math.max(1, Math.round(0.012 * sampleRate))
+  const smoothedSpeed = new Float32Array(outLen)
+  let acc = 0
+  let count = 0
+  for (let k = 0; k < Math.min(outLen, smoothRadius); k++) {
+    acc += localSpeed[k]
+    count++
+  }
+  for (let k = 0; k < outLen; k++) {
+    const addIdx = k + smoothRadius
+    if (addIdx < outLen) {
+      acc += localSpeed[addIdx]
+      count++
+    }
+    const dropIdx = k - smoothRadius - 1
+    if (dropIdx >= 0) {
+      acc -= localSpeed[dropIdx]
+      count--
+    }
+    smoothedSpeed[k] = count > 0 ? acc / count : 1
+  }
+
+  const shifter = new GranularPitchShifter(sampleRate, {
+    grainMs: 40,
+    searchMs: 8,
+    maxRatio: Math.max(SHIFTER_MAX_RATIO, 1 / minRatio + 0.1),
+    minRatio: Math.min(SHIFTER_MIN_RATIO, 1 / maxRatio - 0.05),
+    ...options,
+    channels: Math.max(1, channels.length),
+  })
+  const total = outLen + shifter.latencyFrames
+  const out = warped.map(() => new Float32Array(total))
+  const BLOCK = 64
+  const inBlock = warped.map(() => new Float32Array(BLOCK))
+  const outBlock = warped.map(() => new Float32Array(BLOCK))
+  for (let start = 0; start < total; start += BLOCK) {
+    const frames = Math.min(BLOCK, total - start)
+    for (let c = 0; c < warped.length; c++) {
+      inBlock[c].fill(0)
+      for (let i = 0; i < frames; i++) inBlock[c][i] = warped[c][start + i] ?? 0
+    }
+    const mid = Math.min(outLen - 1, start + (frames >> 1))
+    const compRatio = 1 / Math.max(minRatio, Math.min(maxRatio, smoothedSpeed[mid]))
+    shifter.process(inBlock, outBlock, frames, compRatio)
+    for (let c = 0; c < warped.length; c++) out[c].set(outBlock[c].subarray(0, frames), start)
+  }
+  return { output: out.map((c) => c.slice(shifter.latencyFrames, shifter.latencyFrames + outLen)), shifter }
+}
+

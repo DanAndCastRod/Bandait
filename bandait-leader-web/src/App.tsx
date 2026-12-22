@@ -15,6 +15,7 @@ import { SongsStemsHubView } from './views/SongsStemsHubView'
 import { RehearsalHubView } from './views/RehearsalHubView'
 import { SettingsHubView } from './views/SettingsHubView'
 import { syncMediaSession } from './services/mediaSessionSync'
+import { readLastHubContext, writeLastHubContext } from './services/lastContext'
 import { studioEnabled } from './services/studio/flag'
 import { colors, ghostButton, mono, primaryButton, radius } from './components/hubStyles'
 import './styles/global.css'
@@ -23,23 +24,27 @@ const STUDIO_ENABLED = studioEnabled()
 /** El Estudio se carga aparte: sin el interruptor, su codigo no entra en el arranque del Hub. */
 const StudioHubView = lazy(() => import('./views/StudioHubView').then((module) => ({ default: module.StudioHubView })))
 
-function readInitialUrlLaunch(): { view: HubView; widget: MobileWidgetId | null } {
+function readInitialUrlLaunch(): { view: HubView; segment: SongsSegment; widget: MobileWidgetId | null } {
   try {
     const p = new URLSearchParams(window.location.search)
     const rawView = p.get('view')
     const validViews: readonly HubView[] = ['studio', 'rehearsal', 'songs', 'setlists', 'band', 'settings']
-    const view: HubView =
-      rawView && (validViews as readonly string[]).includes(rawView) && (rawView !== 'studio' || STUDIO_ENABLED)
-        ? (rawView as HubView)
-        : 'setlists'
+    const remembered = readLastHubContext()
+    let view: HubView = 'setlists'
+    if (rawView && (validViews as readonly string[]).includes(rawView) && (rawView !== 'studio' || STUDIO_ENABLED)) {
+      view = rawView as HubView
+    } else if (remembered && (remembered.view !== 'studio' || STUDIO_ENABLED)) {
+      view = remembered.view
+    }
+    const segment: SongsSegment = remembered?.songsSegment ?? 'library'
     const rawWidget = p.get('widget')
     const validWidgets: readonly MobileWidgetId[] = ['tuner', 'metronome', 'xypad', 'recorder', 'ab']
     let widget: MobileWidgetId | null =
       rawWidget && (validWidgets as readonly string[]).includes(rawWidget) ? (rawWidget as MobileWidgetId) : null
     if (!widget && p.get('quick') === 'record') widget = 'recorder'
-    return { view, widget }
+    return { view, segment, widget }
   } catch {
-    return { view: 'setlists', widget: null }
+    return { view: 'setlists', segment: 'library', widget: null }
   }
 }
 
@@ -114,8 +119,8 @@ const HubMainContent: React.FC = () => {
     clearLaunchParams()
   }, [])
   const [view, setView] = useState<HubView>(initialLaunch.view)
-  /** Segmento de Canciones y Stems; se recuerda mientras dure la sesion. */
-  const [songsSegment, setSongsSegment] = useState<SongsSegment>('library')
+  /** Segmento de Canciones y Stems; se recuerda mientras dure la sesion y entre recargas. */
+  const [songsSegment, setSongsSegment] = useState<SongsSegment>(initialLaunch.segment)
   /** Cancion a abrir en el editor de la LIBRERIA (pedido desde ENSAYO); se olvida al cambiar de vista. */
   const [editSongRequest, setEditSongRequest] = useState<string | null>(null)
   /**
@@ -127,6 +132,7 @@ const HubMainContent: React.FC = () => {
     setEditSongRequest(null)
     setSongFocus(null)
     setView(next)
+    writeLastHubContext({ view: next })
   }
   const navigateUniverse = (nextView: HubView, nextSeg?: SongsSegment) => {
     setEditSongRequest(null)
@@ -134,10 +140,12 @@ const HubMainContent: React.FC = () => {
     setSongFocus(wantsSong && activeSongId ? { songId: activeSongId, nonce: Date.now() } : null)
     if (nextSeg) setSongsSegment(nextSeg)
     setView(nextView)
+    writeLastHubContext({ view: nextView, ...(nextSeg ? { songsSegment: nextSeg } : {}) })
   }
   const changeSongsSegment = (next: SongsSegment) => {
     setSongFocus(null)
     setSongsSegment(next)
+    writeLastHubContext({ songsSegment: next })
   }
   /** "Abrir pistas" de Ensayo y la CTA "+ Subir o separar audio": Canciones y Stems > STEMS Y PISTAS. */
   const openStems = () => {
@@ -145,6 +153,7 @@ const HubMainContent: React.FC = () => {
     setSongFocus(null)
     setSongsSegment('stems')
     setView('songs')
+    writeLastHubContext({ view: 'songs', songsSegment: 'stems' })
   }
 
   useEffect(() => {

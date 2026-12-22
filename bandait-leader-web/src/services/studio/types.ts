@@ -989,16 +989,27 @@ export interface SeparateJobRequest {
   provider?: SeparateProvider
 }
 
+export type GenerateProvider = 'lyria' | 'elevenlabs' | 'suno'
+
+export interface GenerateSectionSpec {
+  name: string
+  /** 3000..120000 ms */
+  durationMs: number
+  style?: string
+}
+
 export interface GenerateJobRequest {
   kind: 'generate'
-  provider: 'lyria' | 'suno'
+  provider: GenerateProvider
   /** 1..1000 caracteres. */
   prompt: string
-  /** 5..240 segundos; el proveedor puede devolver otra duracion. */
+  /** 3..240 segundos (5..240 en Lyria); el proveedor puede devolver otra duracion. */
   durationS: number
   bpm: number
   key: string | null
   instrumental: boolean
+  /** Solo ElevenLabs Music v1: plan multi-seccion alineado a marcadores (3..120 s por seccion). */
+  sections?: readonly GenerateSectionSpec[]
 }
 
 export interface AssistJobRequest {
@@ -1923,7 +1934,27 @@ export interface AudioToMidiApi {
 // jobs.ts y los paneles. studioCloud puede implementar StudioCloudJobsV2Api ampliando sus
 // funciones o con funciones nuevas.
 
-export type StudioJobKindV2 = StudioJobKind | 'compose' | 'analyze' | 'chat' | 'brief'
+export type StudioJobKindV2 = StudioJobKind | 'compose' | 'analyze' | 'chat' | 'brief' | 'sfx' | 'isolate'
+
+export interface SfxJobRequest {
+  kind: 'sfx'
+  /** 1..1000 caracteres. */
+  prompt: string
+  /** 0.5..22 segundos. */
+  durationS: number
+  loop: boolean
+}
+
+export interface IsolateJobRequest {
+  kind: 'isolate'
+  /** Id sin extension de un audio en assets/. */
+  assetId: string
+  /** >= 1 s. */
+  durationS: number
+  /** Recorte inicial en segundos cuando el audio fuente es WAV. */
+  offsetS?: number
+  label?: string
+}
 
 export type ComposeRole = 'drums' | 'bass' | 'chords' | 'melody'
 
@@ -2152,7 +2183,14 @@ export interface StudioBrief {
   instrumentsToAvoid: string[]
 }
 
-export type StudioJobRequestV2 = StudioJobRequest | ComposeJobRequest | AnalyzeJobRequest | ChatJobRequest | BriefJobRequest
+export type StudioJobRequestV2 =
+  | StudioJobRequest
+  | ComposeJobRequest
+  | AnalyzeJobRequest
+  | ChatJobRequest
+  | BriefJobRequest
+  | SfxJobRequest
+  | IsolateJobRequest
 
 export interface StudioAnalysisMarker {
   /** Segundos dentro del AUDIO analizado (no de la sesion). */
@@ -2183,6 +2221,7 @@ export type StudioJobStateV2 =
   | { status: 'STARTED'; jobId: string; kind: StudioJobKindV2 }
   | { status: 'IMPORTING'; jobId: string; kind: StudioJobKindV2; done: number; total: number }
   | Extract<StudioJobState, { status: 'SUCCEEDED' }>
+  | { status: 'SUCCEEDED'; jobId: string; kind: 'sfx' | 'isolate'; assets: StudioJobAsset[]; costUsd: number | null }
   | {
       status: 'SUCCEEDED'
       jobId: string
