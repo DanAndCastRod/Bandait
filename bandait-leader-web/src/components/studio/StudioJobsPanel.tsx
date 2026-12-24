@@ -121,7 +121,7 @@ interface ContextCodec<C> {
   restore: (saved: unknown) => { context: C } | null
 }
 
-const PENDING_FOUND = 'Hay un trabajo que ya se lanzó en esta sesión y cuyo resultado no se recibió. Consúltalo antes de lanzar otro: volver a lanzar se cobra de nuevo.'
+const PENDING_FOUND = 'Hay un trabajo que ya se lanzó en esta sesión y cuyo resultado no se recibió. Se consulta solo al abrir el Estudio; si no responde, consúltalo de nuevo antes de lanzar otro: volver a lanzar se cobra de nuevo.'
 
 function pendingStorage(): Storage | null {
   try {
@@ -356,6 +356,33 @@ function useJobFlow<C>(
     setFlow({ kind: 'idle' })
   }
 
+  // Reanudar solo: un trabajo pendiente se consulta sin esperar a CONSULTAR DE NUEVO. Consultar
+  // no lanza ni cobra (es un GET), y cada GET es lo que trae los stems a la nube de la banda y
+  // liquida la reserva, asi que sin consultas el trabajo se queda abierto aunque el proveedor ya
+  // haya terminado. El boton sigue para cuando la consulta falla con el panel abierto.
+  const resumeRef = useRef(resume)
+  useEffect(() => {
+    resumeRef.current = resume
+  })
+  useEffect(() => {
+    if (!controller.cloud) return
+    // 1. Al abrir el Estudio con un pendiente de una visita anterior. El panel de IA se monta con la
+    //    sesion aunque su pestana este oculta, asi que basta con abrir el Estudio.
+    void resumeRef.current()
+    // 2. Al volver a la pestana (tablet desbloqueada) o al recuperar la red: si la consulta en curso
+    //    se corto y quedo pendiente, se retoma. resume() no hace nada si no hay pendiente.
+    const again = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void resumeRef.current()
+    }
+    window.addEventListener('online', again)
+    document.addEventListener('visibilitychange', again)
+    return () => {
+      window.removeEventListener('online', again)
+      document.removeEventListener('visibilitychange', again)
+    }
+  }, [controller])
+
   return { flow, quote, confirm, reset, resume, forget }
 }
 
@@ -424,7 +451,7 @@ function JobFlowView<C>({ flow, provider, onConfirm, onCancel, onRetry, onResume
         <div className="stu-progress" data-indeterminate={importing === null} aria-hidden="true">
           <div style={importing === null ? undefined : { transform: `scaleX(${importing})` }} />
         </div>
-        <p className="stu-help">Puede tardar unos minutos. Puedes seguir editando; no cierres la sesión hasta que termine.</p>
+        <p className="stu-help">Puede tardar unos minutos. Puedes seguir editando. Si cierras el Estudio o se bloquea la pantalla, al volver se consulta solo y no se cobra de nuevo.</p>
       </div>
     )
   }
