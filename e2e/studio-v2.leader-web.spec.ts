@@ -134,6 +134,8 @@ class FakeStudioV2Worker {
   results = new Map<string, unknown>();
   /** true: anuncia `listen` en las estimaciones de chat y brief (STUDIO_CHAT_LISTEN = "1"). */
   listen = false;
+  /** true: cada consulta GET de un trabajo responde 500 (la consulta falla y el Hub queda con el trabajo pendiente). */
+  failGets = false;
   /** Audios subidos con PUT .../assets/<archivo>: canales y frecuencia leidos de la cabecera WAV. */
   uploads = new Map<string, { size: number; channels: number; sampleRate: number }>();
   briefReply: (jobId: string) => unknown = (jobId) => ({
@@ -211,6 +213,7 @@ class FakeStudioV2Worker {
       return json(202, { job_id: id, status: 'STARTED', kind: body.kind });
     }
     if (method === 'GET' && m[3] !== undefined) {
+      if (this.failGets) return json(500, { error: 'internal', detail: 'e2e: consulta caida' });
       const result = this.results.get(decodeURIComponent(m[3]));
       return result ? json(200, result) : json(404, { error: 'no_job' });
     }
@@ -560,6 +563,45 @@ test.describe('Web Admin Hub - Estudio Bandait v2', () => {
     await page.getByTestId('studio-separate-start').click();
     await expect(page.getByTestId('studio-separate-confirm')).toContainText('Music AI');
     expect(worker.posts.filter((p) => p.kind === 'separate').at(-1)?.body.provider).toBe('musicai');
+  });
+
+  test('SEPARAR: un trabajo pendiente se consulta solo al volver a abrir el Estudio y al recuperar la red, sin relanzar', async ({ page }) => {
+    const worker = new FakeStudioV2Worker();
+    const launches = () => worker.posts.filter((p) => p.kind === 'separate' && !p.estimate).length;
+    await enterCloudStudio(page, worker, 'Reanudar e2e');
+    await page.getByTestId('studio-import-input').setInputFiles([{ name: 'Cancion.wav', mimeType: 'audio/wav', buffer: monoWav(2, 220) }]);
+    await expect(page.locator('[data-testid^="studio-led-"]')).toHaveCount(1, { timeout: 15000 });
+    await page.getByTestId('studio-tab-jobs').click();
+    await page.getByTestId('studio-job-separate').locator('summary').click();
+
+    // 1. Se lanza y la consulta se cae: queda pendiente. Al recargar y volver a abrir la sesion,
+    //    se consulta sola (sin CONSULTAR DE NUEVO) y no se lanza otra vez.
+    worker.failGets = true;
+    await page.getByTestId('studio-separate-start').click();
+    await page.getByTestId('studio-separate-launch').click();
+    await expect(page.getByTestId('studio-separate-pending')).toBeVisible({ timeout: 15_000 });
+    expect(launches()).toBe(1);
+    worker.failGets = false;
+    await page.reload();
+    // El Hub vuelve a la sesion que estaba abierta.
+    await openView(page, 'studio');
+    await expect(page.getByTestId('studio-workspace')).toBeVisible();
+    await page.getByTestId('studio-tab-jobs').click();
+    await page.getByTestId('studio-job-separate').locator('summary').click();
+    await expect(page.getByTestId('studio-separate-result')).toBeVisible({ timeout: 15_000 });
+    await expect(page.getByTestId('studio-separate-pending')).toHaveCount(0);
+    expect(launches()).toBe(1);
+
+    // 2. Con el Estudio abierto: la consulta se cae y, al volver la red, se retoma sola.
+    await page.getByTestId('studio-job-separate').getByRole('button', { name: 'DESCARTAR' }).click();
+    worker.failGets = true;
+    await page.getByTestId('studio-separate-start').click();
+    await page.getByTestId('studio-separate-launch').click();
+    await expect(page.getByTestId('studio-separate-pending')).toBeVisible({ timeout: 15_000 });
+    worker.failGets = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(page.getByTestId('studio-separate-result')).toBeVisible({ timeout: 15_000 });
+    expect(launches()).toBe(2);
   });
 
   test('GENERAR sobre las pistas de la sesión: el texto a Lyria describe lo que ya suena y sale desde el compás elegido', async ({ page }) => {

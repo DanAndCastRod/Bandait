@@ -2280,3 +2280,27 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
 * **Pendientes:**
   1. Prueba de punta a punta desde el Hub con un audio real de [SIC], revisando `bandait_eventos` y `bandait_gasto`. Necesita la sesión de Daniel Castaneda en el Hub, porque el Worker exige su JWT.
   2. Si un trabajo se olvida, llamar a `POST {id}/cancel` de URiT. Hoy no se llama.
+
+### [2026-12-23] - Estudio: los trabajos de IA pendientes se consultan solos al abrir el Estudio, al volver a la pestaña y al recuperar la red
+
+* **Agente:** Claude Code (Opus 5.5). Pedido de Daniel Castaneda, que además pidió tener en cuenta el trabajo de otros agentes.
+* **Estado encontrado:**
+  - `useJobFlow` (`bandait-leader-web/src/components/studio/StudioJobsPanel.tsx`) guarda en `localStorage` el `job_id` de cada trabajo lanzado (`bandait_studio_job:<sesion>:<kind>`). Al montar mostraba el aviso TRABAJO PENDIENTE, pero solo lo consultaba al pulsar CONSULTAR DE NUEVO.
+  - Cada GET del Hub es lo que copia un stem a R2 y, al final, liquida la reserva. El cron del Worker es diario y no consulta trabajos. Sin el botón, el trabajo quedaba abierto en Bandait aunque el proveedor hubiera terminado.
+  - Desde urit-ai 0.6.1 (2026-12-18), URiT termina la separación por su cuenta con un Durable Object y guarda los stems 7 días. El riesgo ya no es perder la corrida, sino dejarla sin traer.
+* **Cambio:**
+  - `useJobFlow` llama a `resume()` en tres momentos: al montar, en `visibilitychange` cuando la pestaña vuelve a estar visible, y en `online`. `resume()` no hace nada si no hay pendiente, y no lanza ni cobra (es un GET). Vale para todas las secciones de pago: separar, masterizar, generar, analizar, componer, asistente, SFX y De-bleed.
+  - El panel de IA se monta con la sesión aunque su pestaña esté oculta (`stu-dock-keep` en `StudioHubView.tsx`), así que basta con abrir el Estudio.
+  - Se ajustaron los textos: el de "en curso" ya no pide no cerrar la sesión, y el aviso de pendiente dice que se consulta solo.
+  - Se mantiene CONSULTAR DE NUEVO, para cuando la consulta falla con el panel abierto.
+  - No se tocó el chat del asistente (`StudioChatPanel.tsx`, que tiene su propio `resume`): fuera de alcance.
+* **Trabajo de otros agentes:** la rama sale de `main` en `5737c5c`, que ya trae los PR #85 a #90. No había ramas remotas sin fusionar que tocaran `components/studio`. El cambio se limita al hook y a dos textos.
+* **Verificaciones:**
+  - `npx tsc --noEmit` y `npm run lint`: sin errores. `npm run verify:logic`: exit 0.
+  - E2E nueva, "SEPARAR: un trabajo pendiente se consulta solo...". Lanza con las consultas caídas (500) y queda pendiente; tras recargar, el resultado llega sin pulsar nada y sin otro POST. Después lanza de nuevo con las consultas caídas, dispara `online` y el resultado llega solo. Pasa.
+  - La misma prueba, sin el cambio del panel, falla al esperar `studio-separate-result`: confirma que prueba el cambio.
+  - `e2e/studio-v2.leader-web.spec.ts` en serie (`--workers=1`): 14 pasan, 1 falla. La que falla es "chat: ESCUCHAR aplica... vuelve tras recargar", y también falla en `main` sin este cambio: tras recargar, el Hub vuelve a la sesión abierta y la prueba espera `studio-home`. En paralelo fallaron además 3 por tiempos bajo carga, incluida la nueva, que sola y en serie pasa. El CI no corre Playwright.
+  - No verificado: la tablet real bloqueándose y desbloqueándose (se simuló con el evento `online` y la recarga).
+* **Pendientes:**
+  1. Arreglar la prueba E2E del chat que falla en `main` desde que el Hub vuelve solo a la sesión abierta. No es de este cambio.
+  2. Prueba de punta a punta de SEPARAR con Demucs desde el Hub con audio real de [SIC] (sigue pendiente de la entrada del 2026-12-14).
