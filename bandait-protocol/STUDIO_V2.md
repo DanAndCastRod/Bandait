@@ -1238,6 +1238,30 @@ Nombres de stems: `vocals`, `drums`, `bass`, `other`, `guitar`, `piano`, con los
   para escribir). Guarda el binario de forma inmutable en `assets/` con las mismas validaciones de
   tamaño (`<= 200 MB`) y cabecera que `PUT .../assets/{asset}`.
 
+### 4.10 ElevenLabs (`generate` multi-sección, `sfx`, `isolate`, `voice_guide` TTS) y `bandait_flight_check` MCP (Worker 1.11.0)
+
+- **`source.provider` del documento (amplía 4.9):** admite `"elevenlabs"` además de
+  `"musicai" | "lyria" | "suno" | "demucs" | "urit"`.
+- **`generate` con `provider: "elevenlabs"`:** llama a `POST /v1/music` (`music_v1`) con duración
+  exacta al milisegundo (`3..240 s`) y fijación de `BPM`, `Key` y `concert pitch A4=440Hz`.
+  Acepta `sections[]` opcionales (`{ name, duration_ms, style? }`, construidas desde los marcadores
+  del Estudio) para armar un `composition_plan` exacto en `POST /v1/music/plan` + `POST /v1/music`.
+- **Trabajo `sfx` (`POST .../jobs`):** genera transiciones o efectos de sonido en ElevenLabs
+  Sound Effects v2 (`{ kind: "sfx", prompt, duration_s (0.5..22), loop? }`).
+- **Trabajo `isolate` (`POST .../jobs`):** limpieza vocal / De-bleed vía ElevenLabs Audio Isolation
+  (`{ kind: "isolate", asset_id, offset_s?, duration_s? }`), devolviendo un stem `role: "vocals"`.
+- **Guías habladas In-Ear (`bandait_guia_voz` MCP):** sintetiza cues de escenario en ElevenLabs TTS
+  (ej. `"Coro, dos, tres, va"`) y ensambla en memoria una pista `WAV` alineada a los marcadores de
+  la sesión con `role: "guide"` (aislada a Salida 3 ASIO / In-Ear).
+- **Auditoría y pulido MCP (`bandait_flight_check` y `auto_pocket_eq`):**
+  - `bandait_flight_check` (`access: "write"`, `auto_fix?: boolean`): audita fugas de pistas de
+    guía/clic mal etiquetadas hacia buses FOH (Salidas 1-2 PA), presencia de Pocket EQ en pistas IA
+    y preparación armónica (`key`, `chords`, `markers`), reparando en un commit atómico si
+    `auto_fix: true`.
+  - `auto_pocket_eq` (activo por defecto al montar pistas generadas con `bandait_trabajo_estado` y
+    `bandait_inspirar_pista`): inserta un `EQ` no destructivo (`hpf_hz: 130`, `mid_hz: 2200`,
+    `mid_db: -2.4`, `mid_q: 1.4`).
+
 ## 5. Variables del Worker (se suman a v1 8)
 
 | Nombre | Tipo | Uso |
@@ -1255,6 +1279,9 @@ Nombres de stems: `vocals`, `drums`, `bass`, `other`, `guitar`, `piano`, con los
 | `STUDIO_DEMUCS_MODEL` | variable | modelo de Demucs: `htdemucs_ft` (por defecto) o `htdemucs_6s` |
 | `STUDIO_RATE_ACCOMPANY_USD_PER_MIN` | variable | tarifa de `accompany` (4.9), por minuto de audio generado (por defecto `0.06`) |
 | `STUDIO_ACCOMPANY_MODEL` | variable | modelo de `accompany`: `musicgen_melody` (por defecto) o `stable_audio` |
+| `ELEVENLABS_API_KEY` | secreto | clave de API de ElevenLabs para `generate` (`music_v1`), `sfx`, `isolate` y `voice_guide` TTS (4.10) |
+| `ELEVENLABS_MUSIC_MODEL`, `ELEVENLABS_VOICE_ID` | variables | modelo musical (`music_v1`) y voz TTS por defecto de ElevenLabs |
+| `STUDIO_RATE_ELEVENLABS_MUSIC_USD_PER_MIN`, `STUDIO_RATE_ELEVENLABS_SFX_USD`, `STUDIO_RATE_ELEVENLABS_ISOLATE_USD_PER_MIN`, `STUDIO_RATE_ELEVENLABS_TTS_USD_PER_1K_CHARS` | variables | tarifas de reserva/gasto de los trabajos ElevenLabs (4.10) |
 | `STUDIO_INPUT_URL_KEY` | secreto | firma de las URL de entrada (3.4) y de subida MCP (4.9). No es una clave de proveedor |
 | `MCP_SPENDER_TOKENS` | secreto | tokens MCP Etapa 3 con autorización explícita de gasto IA (`confirm: true`) |
 

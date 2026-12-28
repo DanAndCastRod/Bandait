@@ -2304,3 +2304,26 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
 * **Pendientes:**
   1. Arreglar la prueba E2E del chat que falla en `main` desde que el Hub vuelve solo a la sesión abierta. No es de este cambio.
   2. Prueba de punta a punta de SEPARAR con Demucs desde el Hub con audio real de [SIC] (sigue pendiente de la entrada del 2026-12-14).
+
+### [2026-12-28] - Cierre de ciclo: Estudio Profesional (6 capas), Buses de Escenario + Flight Check, ElevenLabs v1.11, MCP Etapa 3 y corrección de Arranque Express
+
+* **Sprint / Módulo:** `bandait-leader-web`, `bandait-stems-worker`, `bandait-protocol/STUDIO_V2.md`, `landing/hub`
+* **Acción técnica realizada:**
+  - **PR #85 / #86 / #90 (consolidado en `main`):**
+    - **Motores DSP y WSOLA continuos (`pitchShifterCore.ts`, `dspMath.ts`, `mixOptimizer.ts`):** `renderPiecewisePitchOffline`, `renderPiecewiseTimeWarpOffline`, calibración de concierto en cents (`estimateConcertTuningCents`), seguimiento armónico por compás (`planChordFollowSegments`), estabilizador de tempo multipista en fase (`detectBeatWarpAnchors`, acotado a `+-12 %`), correlación de fase Mono PA (`measureStereoPhaseCorrelation`) y `Pocket EQ` Bark (`computeAiTrackPocketEq`, `HPF 130 Hz` + bolsillo vocal `1.1..3.7 kHz`).
+    - **Swipe Comping híbrido (`sessionOps.ts`, `StudioTimeline.tsx`, `StudioClipActionBar.tsx`):** `swipeCompTakeRange` con fundidos `scurve` de `15 ms`, arrastre sobre carriles inactivos (con `Alt` para desplazamiento clásico) y acciones `ACTIVAR EN LOOP`, `SEGUIR ACORDES` y `CUADRAR TEMPO`.
+    - **Buses de Escenario (`AL SHOW`) y `Stage Flight Check` (`stageFlightCheck.ts`, `bounce.ts`, `StudioExportDialog.tsx`):** aislamiento FOH (`Salidas 1-2 PA`) vs `Salida 3 ASIO / In-Ear` (`click`/`guide`), ganancia uniforme de grupo hacia `-16.0 LUFS` / `-1.0 dBTP`, auditoría de fuga FOH y cancelación Mono PA con reparación en 1 clic (`applyFlightCheckFixesToSession`) y promoción en línea de maquetas libres (`sessionToNewSong`).
+    - **Worker v1.11.0 (`bandait-stems-worker`):** proveedor `elevenlabs` (`music_v1` con fijación de `BPM` + `Key` + `sections`, `sfx`, `isolate`, `voice_guide` TTS), `auto_pocket_eq` automático y herramienta MCP `bandait_flight_check` (`auto_fix: true`), desplegado en `https://bandait-stems.oooglue.workers.dev` (`Version ID: 84aa9403-b51e-4116-ba39-e8d3c53f972d`).
+    - **UX Express 1-Clic y memoria de contexto (`AuthScreen.tsx`, `lastContext.ts`, `App.tsx`, `StudioHubView.tsx`):** barra `ARRANQUE RÁPIDO`, auto-reanudación de última vista/sesión abierta y lanzador musical de 3 tarjetas (`Soltar Audio y Analizar`, `Grabar Idea con Micrófono`, `Practicar Repertorio`).
+  - **Corrección detectada en verificación en vivo en navegador (`App.tsx`, `AuthScreen.tsx`, `StudioHubView.tsx`):**
+    - `ABRIR ESTUDIO DAW AHORA` (`auth-quick-studio`) escribía `lastContext` pero no actualizaba el estado `view` de `HubMainContent` ya montado, cayendo en `Setlists` en lugar de `Estudio DAW`. Corregido pasando `onLaunchView={selectView}` a `<AuthScreen />`, corrigiendo además el contraste WCAG del botón primario con `color: var(--b-on-accent)` y agregando aviso informativo cuando se entra a `Practicar Repertorio` sin rol de instrumento asignado.
+  - **Contrato (`bandait-protocol/STUDIO_V2.md`):** añadida sección `4.10` y tabla de variables para Worker `1.11.0` (`elevenlabs`, `sfx`, `isolate`, `voice_guide`, `bandait_flight_check`, `auto_pocket_eq`).
+* **Impacto en Audio / Red / UI:**
+  - Arreglos IA sobre sesiones reales (`ses_68785f86` — "Al revés - maqueta") afinados a `439.67 Hz` (`-1.3 cents`, La Mixolidio) y con `Pocket EQ` + aislamiento In-Ear auditado (`cmt_d6101c68a301`).
+  - Entrada en 1 clic desde `/hub` directo al Estudio DAW verificada en navegador real sin fricción de formularios y con `0` emojis.
+* **Verificación y Pruebas:**
+  - `bandait-stems-worker`: `npm run typecheck && npm test && npm run build` (`126/126` PASS).
+  - `bandait-leader-web`: `npm run lint && npm run verify:logic && npm run build` (`0` errores/warnings, `24/24` suites incluyendo `29/29` en `verify-studio-dsp.ts`).
+  - `landing/hub`: regenerado con `npm run build:landing -- hub` y verificado en producción (`https://bandait.releven.cc/hub`).
+  - Nota: no se modificó la prueba E2E antigua del chat en `e2e/studio-v2.leader-web.spec.ts` por indicación explícita de Daniel Castañeda.
+
