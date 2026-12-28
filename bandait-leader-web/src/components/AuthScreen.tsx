@@ -523,7 +523,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onLaunchView }) => {
               </button>
               <div style={disabledExplainStyle}>
                 <span style={{ color: 'var(--b-cobalt)', fontWeight: 700 }}>No disponible: </span>
-                Inicio con Google no disponible en este despliegue. Usa correo y contraseña arriba o un perfil local abajo.{' '}
+                Inicio con Google (GIS local) no configurado en este navegador. Usa tu cuenta de nube arriba o un perfil local abajo.{' '}
                 <button
                   type="button"
                   onClick={() => {
