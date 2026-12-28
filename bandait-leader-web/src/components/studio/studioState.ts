@@ -4328,7 +4328,7 @@ export class StudioController {
   // -------------------------------------------------------------------------
 
   private getClipSegmentChannels(clip: StudioClip): { channels: Float32Array[]; sampleRate: number } | null {
-    const buffer = this.engine.getBuffer(clip.assetId)
+    const buffer = this.engine.getBuffer(clip.assetId) ?? this.decoded.get(clip.assetId)
     if (!buffer || buffer.length === 0) return null
     const sr = buffer.sampleRate
     const from = Math.max(0, Math.min(buffer.length - 1, Math.floor(clip.offsetS * sr)))
