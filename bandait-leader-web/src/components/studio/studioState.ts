@@ -1317,7 +1317,11 @@ export class StudioController {
   private resolveAudio: ResolveAudio = async (asset) => {
     const ready = this.decoded.get(asset.id)
     if (ready) {
-      this.decoded.delete(asset.id)
+      // Liberar la referencia temporal solo despues de que el motor la guarde en buffers
+      // (evita una ventana de microtask donde ni engine ni decoded tienen el AudioBuffer).
+      setTimeout(() => {
+        if (this.engine.getBuffer(asset.id)) this.decoded.delete(asset.id)
+      }, 0)
       return ready
     }
     const preloaded = this.abPreloaded.get(asset.id)
