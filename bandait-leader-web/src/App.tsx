@@ -174,7 +174,7 @@ const HubMainContent: React.FC = () => {
   }
 
   if (!user) {
-    return <AuthScreen />
+    return <AuthScreen onLaunchView={selectView} />
   }
 
   // Cuenta de nube sin copia local en este navegador: no se muestra (ni se edita) nada hasta

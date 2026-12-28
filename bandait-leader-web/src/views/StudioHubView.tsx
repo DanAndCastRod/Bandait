@@ -1372,7 +1372,11 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
       try {
         const opened = await openSessionEntry(existingEntry, band, cloud)
         launch(opened, null, (ctrl) => {
-          if (homeMyPart) ctrl.setListenWithout(homeMyPart)
+          if (homeMyPart) {
+            ctrl.setListenWithout(homeMyPart)
+          } else {
+            ctrl.notify('info', 'Sesión lista para practicar. Elige tu instrumento en «Sin mi parte» o en Banda para silenciarlo automáticamente.')
+          }
         })
       } catch (err) {
         setError(errorText(err, 'No se pudo abrir la sesión de práctica.'))
@@ -1382,7 +1386,7 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
       return
     }
     if (!targetSong) {
-      setError('Agrega primero una canción en la Librería o suelta un audio en la tarjeta "Soltar Audio y Producir".')
+      setError('Agrega primero una canción en la Librería o suelta un audio en la tarjeta "Soltar Audio y Analizar".')
       return
     }
     setCreating(true)
@@ -1398,7 +1402,11 @@ const StudioHome: React.FC<HomeProps> = ({ band, bandName, cloud, canCollaborate
         canEditCloud: canCollaborateCloud,
       })
       launch(opened, stemSongIds.has(targetSong.id) ? targetSong.id : null, (ctrl) => {
-        if (homeMyPart) ctrl.setListenWithout(homeMyPart)
+        if (homeMyPart) {
+          ctrl.setListenWithout(homeMyPart)
+        } else {
+          ctrl.notify('info', 'Sesión lista para practicar. Elige tu instrumento en «Sin mi parte» o en Banda para silenciarlo automáticamente.')
+        }
       })
     } catch (err) {
       setError(errorText(err, 'No se pudo abrir el modo práctica.'))

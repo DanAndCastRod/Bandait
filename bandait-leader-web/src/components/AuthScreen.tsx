@@ -18,6 +18,7 @@ import {
 import { UserManualModal } from './UserManualModal'
 import { SupabaseConfigModal } from './SupabaseConfigModal'
 import { writeLastHubContext } from '../services/lastContext'
+import type { HubView } from './shell/hubViews'
 
 const mono = 'var(--font-mono)'
 
@@ -75,7 +76,11 @@ const inputStyle: React.CSSProperties = {
   boxSizing: 'border-box',
 }
 
-export const AuthScreen: React.FC = () => {
+interface AuthScreenProps {
+  onLaunchView?: (view: HubView) => void
+}
+
+export const AuthScreen: React.FC<AuthScreenProps> = ({ onLaunchView }) => {
   const {
     cloud,
     authNotice,
@@ -340,6 +345,7 @@ export const AuthScreen: React.FC = () => {
               data-testid="auth-quick-studio"
               onClick={() => {
                 writeLastHubContext({ view: 'studio' })
+                onLaunchView?.('studio')
                 loginWithLocalProfile('Estudio Local', 'estudio.local@bandait.app')
               }}
               style={{
@@ -349,7 +355,7 @@ export const AuthScreen: React.FC = () => {
                 justifyContent: 'center',
                 gap: '8px',
                 background: 'var(--b-accent)',
-                color: '#fff',
+                color: 'var(--b-on-accent)',
                 border: 'none',
                 borderRadius: 'var(--b-radius-field)',
                 padding: '11px 16px',
