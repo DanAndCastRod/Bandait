@@ -281,6 +281,27 @@
   border-radius: 999px;
   background: var(--b-accent);
 }
+.ga-split .split-link {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.ga-split .split-link-input {
+  flex: 1 1 220px;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--b-line);
+  border-radius: var(--b-radius-field);
+  background: var(--b-bg, #000);
+  color: var(--b-text);
+  font: inherit;
+  font-size: 12px;
+}
+.ga-split .split-link-input:focus-visible {
+  outline: 2px solid var(--b-accent);
+  outline-offset: 1px;
+}
 .ga-split .split-confirm {
   border: 0;
   border-radius: var(--b-radius-card);

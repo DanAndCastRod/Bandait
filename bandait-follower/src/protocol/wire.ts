@@ -32,6 +32,7 @@ import {
   SetlistEntry,
   SetlistJump,
   SongContent,
+  YoutubeRef,
   SongSection,
   SyncAck,
   TRANSITION_MODES,
@@ -390,9 +391,27 @@ export function decodeSongContent(raw: unknown): WireResult<SongContent> {
       showKey: str(o, 'show_key', path),
       totalBars: nullableInt(o, 'total_bars', path, 1),
       sections: sectionsRaw.map((s, i) => readSongSection(s, `${path}.sections[${i}]`)),
+      youtubeRef: readYoutubeRef(o.youtube_ref),
       contentEtag: str(o, 'content_etag', path, { nonEmpty: true }),
     }
   })
+}
+
+/**
+ * `youtube_ref` opcional (CONTRACT_V3 9.1). Tolerante: una referencia mal formada se ignora (null)
+ * en lugar de tumbar la letra y los acordes de la cancion, que si importan en tarima.
+ */
+function readYoutubeRef(raw: unknown): YoutubeRef | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  if (typeof o.video_id !== 'string' || !/^[A-Za-z0-9_-]{11}$/.test(o.video_id)) return null
+  const start = o.start_s
+  return {
+    videoId: o.video_id,
+    title: typeof o.title === 'string' ? o.title : '',
+    channel: typeof o.channel === 'string' ? o.channel : '',
+    startS: typeof start === 'number' && Number.isFinite(start) && start > 0 ? Math.floor(start) : 0,
+  }
 }
 
 export function decodeJoinAck(raw: unknown): WireResult<JoinAck> {

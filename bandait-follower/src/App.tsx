@@ -3,6 +3,7 @@ import StageView from './views/StageView'
 import ConnectView, { ConnectRequest } from './views/ConnectView'
 import LibraryView from './views/LibraryView'
 import SettingsView from './views/SettingsView'
+import StudyView from './views/StudyView'
 import { applyTheme, browserStorage, resolveTheme, saveTheme, ThemeStyle } from './services/theme'
 import { FollowerManualModal } from './components/FollowerManualModal'
 import { session } from './services/sessionController'
@@ -10,7 +11,7 @@ import { flywheelClock } from './services/flywheelClock'
 import { protocolRoleFor } from './services/identity'
 import { currentPageContext, decideConnection } from './services/connectionGuard'
 
-export type AppView = 'connect' | 'stage' | 'library' | 'settings'
+export type AppView = 'connect' | 'stage' | 'library' | 'settings' | 'study'
 
 const SELECTED_SETLIST_KEY = 'bandait_selected_setlist'
 
@@ -116,6 +117,10 @@ function App() {
         <StageView
           setlistId={selectedSetlistId}
           onLibrary={handleToLibrary}
+          onStudy={() => {
+            setPreviousView(view)
+            setView('study')
+          }}
           onSettings={handleToSettings}
           onExit={handleExit}
           theme={theme}
@@ -129,6 +134,7 @@ function App() {
           onBack={handleBack}
         />
       )}
+      {view === 'study' && <StudyView onBack={handleBack} />}
       {view === 'settings' && <SettingsView onBack={handleBack} theme={theme} onThemeChange={handleThemeChange} />}
 
       {showManualModal && <FollowerManualModal onClose={() => setShowManualModal(false)} />}

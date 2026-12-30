@@ -30,12 +30,15 @@ import {
   DisconnectIcon,
   RemoteIcon,
   FlywheelIcon,
+  BookOpenIcon,
 } from '../components/Icons'
 
 interface Props {
   /** Local (IndexedDB) setlist picked in the Library; shown only without a leader. */
   setlistId: string | null
   onLibrary: () => void
+  /** Abre la vista de estudio (referencia de YouTube). El reproductor nunca se monta en la tarima. */
+  onStudy?: () => void
   onSettings: () => void
   /** Explicit SALIR: the parent leaves the session. */
   onExit: () => void
@@ -68,7 +71,7 @@ function saveNumber(key: string, value: number): void {
   }
 }
 
-export default function StageView({ setlistId, onLibrary, onSettings, onExit, theme: controlledTheme, onThemeChange }: Props) {
+export default function StageView({ setlistId, onLibrary, onStudy, onSettings, onExit, theme: controlledTheme, onThemeChange }: Props) {
   const snap = useSession()
   const { state, connected, role, linkState, clock } = snap
   const isDirector = role === 'director'
@@ -317,6 +320,19 @@ export default function StageView({ setlistId, onLibrary, onSettings, onExit, th
           <button type="button" className="btn-stage-icon" onClick={onLibrary} title="Biblioteca de setlists" aria-label="Biblioteca">
             <LibraryIcon size={16} />
           </button>
+
+          {onStudy && (
+            <button
+              type="button"
+              className="btn-stage-icon"
+              onClick={onStudy}
+              title="Estudiar la grabación de referencia"
+              aria-label="Estudiar"
+              data-testid="stage-study"
+            >
+              <BookOpenIcon size={16} />
+            </button>
+          )}
 
           <button
             type="button"

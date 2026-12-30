@@ -108,6 +108,15 @@ export interface SongSection {
   cueText?: string | null
 }
 
+/** WORKSPACE_V2 2 `youtubeRef`: solo el id del video, nunca la URL ni el audio. */
+export interface YoutubeRef {
+  videoId: string
+  title: string
+  channel: string
+  /** Segundo donde arranca el estudio (entero >= 0). */
+  startS?: number
+}
+
 export type SongOrigin = 'original' | 'cover'
 export type SongStage = 'idea' | 'maqueta' | 'ensayo' | 'grabada' | 'publicada'
 
@@ -130,6 +139,8 @@ export interface Song {
   tuning?: string
   demoAudioUrl?: string
   spotifyUrl?: string
+  /** Grabacion de referencia de YouTube para estudiar un cover (WORKSPACE_V2 2). Una por cancion. */
+  youtubeRef?: YoutubeRef | null
   hasStems?: boolean
   updatedAt: string
 }
