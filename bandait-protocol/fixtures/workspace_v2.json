@@ -92,6 +92,7 @@
           { "id": "s-04", "kind": "outro", "label": "Final", "bars": 4, "chordpro": "", "cueText": null }
         ],
         "notes": "",
+        "youtubeRef": { "videoId": "dQw4w9WgXcQ", "title": "Intro (version de referencia)", "channel": "Canal de Prueba", "startS": 12 },
         "updatedAt": "2026-10-01T00:00:00.000Z"
       },
       {

@@ -46,8 +46,19 @@ camelot       string opcional (p. ej. "8A")
 durationSec   number opcional (informativo)
 sections      Section[] en orden de interpretación (puede estar vacío)
 notes         string opcional
+youtubeRef    objeto opcional (2026-12-30): grabación de referencia para estudiar un cover
+              { videoId: string, title: string, channel: string, startS?: number }
 updatedAt     string ISO 8601
 ```
+
+`youtubeRef` (opcional, 2026-12-30, diseño `docs/PLAN_REFERENCIA_COVERS_YOUTUBE.md`):
+- Una sola referencia por canción: la versión que la banda acordó tocar.
+- Se guarda el `videoId` (11 caracteres `[A-Za-z0-9_-]`), nunca la URL. `startS` es el
+  segundo donde arranca el estudio (entero >= 0, ausente = 0).
+- Ausente o `null` = sin referencia. Un `videoId` inválido se trata como ausente.
+- Solo sirve para estudiar con el reproductor embebido de YouTube. Nunca se descarga
+  audio de YouTube y el video no se sincroniza con el click ni con el transporte.
+- El líder lo pasa al follower en `youtube_ref` de `GET /songs/<id>.json` (CONTRACT_V3 9.1).
 
 ### Section
 

@@ -239,6 +239,44 @@ class SetlistSection:
     cue_text: Optional[str] = None  # resolved spoken cue; None = no cue
 
 
+_YOUTUBE_ID_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+
+
+@dataclass(frozen=True)
+class YoutubeRef:
+    """Reference recording to study a cover (WORKSPACE_V2 2 ``youtubeRef``, CONTRACT_V3 9.1
+    ``youtube_ref``). Only the video id is kept, never audio and never the URL."""
+
+    video_id: str
+    title: str = ""
+    channel: str = ""
+    start_s: int = 0
+
+    @classmethod
+    def parse(cls, raw: object) -> Optional["YoutubeRef"]:
+        """Hub camelCase (videoId/startS), wire snake_case or an instance; invalid -> None."""
+        if isinstance(raw, YoutubeRef):
+            return raw
+        if not isinstance(raw, dict):
+            return None
+        vid = raw.get("videoId", raw.get("video_id"))
+        if not isinstance(vid, str) or len(vid) != 11 or not set(vid) <= _YOUTUBE_ID_CHARS:
+            return None
+        start = raw.get("startS", raw.get("start_s"))
+        if isinstance(start, bool) or not isinstance(start, (int, float)) or start != start or start < 0:
+            start = 0
+        start = int(min(start, 86_400))
+
+        def text(key: str) -> str:
+            value = raw.get(key)
+            return value.strip()[:200] if isinstance(value, str) else ""
+
+        return cls(video_id=vid, title=text("title"), channel=text("channel"), start_s=start)
+
+    def to_wire(self) -> dict:
+        return {"video_id": self.video_id, "title": self.title, "channel": self.channel, "start_s": self.start_s}
+
+
 @dataclass(frozen=True)
 class SetlistEntry:
     song_id: str
@@ -258,10 +296,12 @@ class SetlistEntry:
     artist: str = ""
     key: str = ""
     show_key: str = ""
+    youtube_ref: Optional[YoutubeRef] = None
 
     def content(self) -> dict:
-        """Song content for the prompter (CONTRACT_V3 9.1), without content_etag."""
-        return {
+        """Song content for the prompter (CONTRACT_V3 9.1), without content_etag.
+        ``youtube_ref`` only when set, so songs without it keep their etag."""
+        out = {
             "song_id": self.song_id,
             "title": self.title,
             "artist": self.artist,
@@ -283,6 +323,9 @@ class SetlistEntry:
                 for s in self.sections
             ],
         }
+        if self.youtube_ref is not None:
+            out["youtube_ref"] = self.youtube_ref.to_wire()
+        return out
 
     @cached_property
     def content_etag(self) -> str:
