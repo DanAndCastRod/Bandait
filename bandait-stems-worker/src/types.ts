@@ -171,6 +171,9 @@ export interface Env {
   STUDIO_RATE_ASSIST_USD?: string;
   /** Tarifas de los trabajos de STUDIO_V2.md 4.4 (compose y chat por consulta, analyze por minuto). */
   STUDIO_RATE_COMPOSE_USD?: string;
+  /** `write`, la coescritora (STUDIO_V2.md 8): por consulta (0.02 por defecto) y tope mensual propio por banda (5). */
+  STUDIO_RATE_WRITE_USD?: string;
+  STUDIO_WRITE_MONTHLY_BUDGET_USD?: string;
   STUDIO_RATE_ANALYZE_USD_PER_MIN?: string;
   STUDIO_RATE_CHAT_USD?: string;
   /** Recargo del chat por cada 32 KB completos de cuerpo. */

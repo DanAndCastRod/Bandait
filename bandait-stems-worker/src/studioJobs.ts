@@ -85,6 +85,8 @@ import type { ListenAudio } from './studioV2.ts';
 import type { ChatToolCall, StudioAnalysis, V2JobRequest } from './studioV2.ts';
 import { runBrief, validateBrief } from './studioBrief.ts';
 import type { BriefRequest, StudioBrief } from './studioBrief.ts';
+import { WRITE_EMPTY, WRITING_SEGMENT, finishWrite, validateWrite, writeCall } from './writing.ts';
+import type { WriteRequest, WriteResult } from './writing.ts';
 import type { Env } from './types.ts';
 
 const JOB_BODY_LIMIT = 64 * 1024;
@@ -110,6 +112,7 @@ export const DEFAULT_RATES = {
   lyriaClip: 0.04, lyriaSong: 0.08,
   elevenlabsMusicPerMin: 0.08, elevenlabsSfx: 0.02, elevenlabsCue: 0.005, elevenlabsIsolatePerMin: 0.05,
   assist: 0.05, compose: 0.05, analyzePerMin: 0.8,
+  write: 0.02,
   chat: 0.03, chatPer32Kb: 0.015, chatListen: 0.002, briefListen: 0.01, brief: 0.03,
 };
 
@@ -123,7 +126,7 @@ export function briefRates(env: Env): { listen: number; synth: number } {
   return { listen: rate(env.STUDIO_RATE_BRIEF_LISTEN_USD, DEFAULT_RATES.briefListen), synth: rate(env.STUDIO_RATE_BRIEF_USD, DEFAULT_RATES.brief) };
 }
 
-export type JobKind = 'master' | 'separate' | 'generate' | 'sfx' | 'isolate' | 'voice_cue' | 'assist' | 'compose' | 'analyze' | 'chat' | 'brief' | 'accompany';
+export type JobKind = 'master' | 'separate' | 'generate' | 'sfx' | 'isolate' | 'voice_cue' | 'assist' | 'compose' | 'analyze' | 'chat' | 'brief' | 'accompany' | 'write';
 
 export interface JobAsset {
   id: string; file: string; kind: 'master' | 'stem' | 'generated'; label: string; role: string | null; size: number;
@@ -167,6 +170,8 @@ interface JobRecord {
   reply?: string | null; tool_calls?: ChatToolCall[];
   /** brief (STUDIO_V2.md 4.7). */
   brief?: StudioBrief;
+  /** write (STUDIO_V2.md 8): versos propuestos. Nunca la letra recibida. */
+  writing?: WriteResult;
   /**
    * Id de la llamada en URiT IA (`ai_...`, campo `id` de su respuesta o cabecera X-Request-Id):
    * correlaciona este trabajo con el registro de URiT (docs/PLAN_MCP_BANDAIT_URIT.md, 1.4).
@@ -228,7 +233,8 @@ export type JobRequest =
   | { kind: 'assist'; metrics: Metrics }
   | AccompanyJobRequest
   | V2JobRequest
-  | BriefRequest;
+  | BriefRequest
+  | WriteRequest;
 
 /** Quien separa (STUDIO_V2.md 4.8): Music AI directo, o Demucs por URiT IA. */
 export type SeparateProvider = 'musicai' | 'demucs';
@@ -436,6 +442,8 @@ export function validateJobRequest(raw: unknown): JobRequest {
   }
   // brief (STUDIO_V2.md 4.7).
   if (kind === 'brief') return validateBrief(raw as Raw);
+  // write (STUDIO_V2.md 8).
+  if (kind === 'write') return validateWrite(raw as Raw);
   // compose, analyze y chat (STUDIO_V2.md 4).
   return validateV2JobRequest(raw as Raw) ?? bad();
 }
@@ -534,6 +542,7 @@ export function estimateCost(env: Env, request: JobRequest): { cost: number; sec
   if (request.kind === 'analyze') {
     return { cost: round4((request.duration_s / 60) * rate(env.STUDIO_RATE_ANALYZE_USD_PER_MIN, DEFAULT_RATES.analyzePerMin)), seconds: request.duration_s };
   }
+  if (request.kind === 'write') return { cost: round4(rate(env.STUDIO_RATE_WRITE_USD, DEFAULT_RATES.write)), seconds: 0 };
   if (request.kind === 'compose') return { cost: round4(rate(env.STUDIO_RATE_COMPOSE_USD, DEFAULT_RATES.compose)), seconds: 0 };
   if (request.kind === 'brief') {
     // Un tramo = una llamada de escucha; mas la sintesis. `seconds`: lo que se escucha.
@@ -573,13 +582,28 @@ export function globalBudget(env: Env): number | null {
   return Number.isFinite(n) && n >= 0 ? n : 0;
 }
 
-/** Un contador de gasto: su objeto en R2 y su tope. */
-interface UsageSlot { key: string; month: string; budget: number | null }
+/**
+ * Tope mensual propio de `write` por banda (5 USD por defecto): la coescritora lee sola mientras
+ * se escribe, y sin este limite podria gastar el presupuesto de todo el Estudio.
+ */
+export function writeBudget(env: Env): number {
+  const text = (env.STUDIO_WRITE_MONTHLY_BUDGET_USD ?? '').trim();
+  if (!text) return 5;
+  const n = Number(text);
+  return Number.isFinite(n) && n >= 0 ? n : 0;
+}
+
+function writeSpent(file: UsageFile): number {
+  return file.entries.reduce((sum, e) => (e.kind === 'write' ? sum + e.cost_usd : sum), 0);
+}
+
+/** Un contador de gasto: su objeto en R2 y su tope. `writeBudget`: tope propio de `write` (solo por banda). */
+interface UsageSlot { key: string; month: string; budget: number | null; writeBudget?: number }
 
 function usageSlots(ctx: StudioContext): { band: UsageSlot; global: UsageSlot } {
   const month = ctx.deps.now().toISOString().slice(0, 7);
   return {
-    band: { key: `${ctx.studioPrefix}_usage/${month}.json`, month, budget: monthlyBudget(ctx.env) },
+    band: { key: `${ctx.studioPrefix}_usage/${month}.json`, month, budget: monthlyBudget(ctx.env), writeBudget: writeBudget(ctx.env) },
     global: { key: `${GLOBAL_USAGE_PREFIX}${month}.json`, month, budget: globalBudget(ctx.env) },
   };
 }
@@ -628,6 +652,7 @@ async function updateUsage(ctx: StudioContext, slot: UsageSlot, mutate: (file: U
 function reserveUsage(ctx: StudioContext, slot: UsageSlot, entry: UsageEntry): Promise<boolean> {
   return updateUsage(ctx, slot, (file) => {
     if (!fits(file.total_usd, entry.cost_usd, slot.budget)) return false;
+    if (entry.kind === 'write' && slot.writeBudget !== undefined && !fits(writeSpent(file), entry.cost_usd, slot.writeBudget)) return false;
     file.entries.push(entry);
     if (file.entries.length > MAX_USAGE_ENTRIES) file.entries = file.entries.slice(-MAX_USAGE_ENTRIES);
     file.total_usd = round4(file.total_usd + entry.cost_usd);
@@ -758,6 +783,7 @@ function assertAvailable(env: Env, request: JobRequest): void {
   else if (request.kind === 'sfx' || request.kind === 'isolate') assertElevenLabsAvailable(env);
   else if (isAsyncAudioKind(request.kind)) musicAiWorkflow(env, request.kind);
   else if (request.kind === 'generate') GENERATE_PROVIDERS[request.provider].assertAvailable(env);
+  else if (request.kind === 'write') textProvider(env).assertAvailable(env);
   else if (request.kind === 'compose' || request.kind === 'chat') {
     if (request.kind === 'chat' && chatHasListen(request) && !listenEnabled(env)) {
       const err = new ProviderError(503, 'provider_unavailable', 'chat con audio y STUDIO_CHAT_LISTEN distinto de "1"');
@@ -827,7 +853,7 @@ async function readListenAudio(ctx: StudioContext, input: { file: string; size: 
 function providerName(env: Env, request: JobRequest): string {
   if (request.kind === 'generate') return request.provider;
   if (request.kind === 'sfx' || request.kind === 'isolate') return 'elevenlabs';
-  if (request.kind === 'assist' || request.kind === 'compose' || request.kind === 'chat' || request.kind === 'brief') return textProviderName(env);
+  if (request.kind === 'assist' || request.kind === 'compose' || request.kind === 'chat' || request.kind === 'brief' || request.kind === 'write') return textProviderName(env);
   // Demucs y Accompany corren en URiT IA: el gasto y el registro de eventos lo anotan como `urit`.
   if (isDemucs(request) || request.kind === 'accompany') return 'urit';
   return 'musicai';
@@ -1021,6 +1047,8 @@ export async function startJob(req: Request, ctx: StudioContext, estimate: boole
   }
   if ((raw as { kind?: unknown } | null)?.kind !== 'chat' && new TextEncoder().encode(text).byteLength > JOB_BODY_LIMIT) bad();
   const parsed = validateJobRequest(raw);
+  // `write` solo entra por /writing/jobs, que comprueba el permiso de letras; y por ahi no entra nada mas.
+  if ((parsed.kind === 'write') !== (ctx.session === WRITING_SEGMENT)) bad();
   const { env } = ctx;
   assertSpender(env, ctx.user, ctx.role);
   try {
@@ -1057,7 +1085,8 @@ export async function startJob(req: Request, ctx: StudioContext, estimate: boole
   const slots = usageSlots(ctx);
   if (estimate) {
     const [band, global] = await Promise.all([readUsage(ctx, slots.band), readUsage(ctx, slots.global)]);
-    const allowed = fits(band.file.total_usd, cost, slots.band.budget) && fits(global.file.total_usd, cost, slots.global.budget);
+    const allowed = fits(band.file.total_usd, cost, slots.band.budget) && fits(global.file.total_usd, cost, slots.global.budget)
+      && (request.kind !== 'write' || fits(writeSpent(band.file), cost, writeBudget(env)));
     // `listen` (solo chat, STUDIO_V2.md 4.3): el Hub muestra ESCUCHAR FRAGMENTO solo si es true.
     // En brief es siempre true: sin escucha, assertAvailable ya respondio 503 listen_disabled.
     const extra = request.kind === 'chat' || request.kind === 'brief' ? { listen: listenEnabled(env) } : {};
@@ -1187,6 +1216,18 @@ async function runProvider(
           record.length_beats = lengthBeats;
           record.description = composeDescription(out.description);
         }
+      }
+    } else if (request.kind === 'write') {
+      const result = await textProvider(env).json(env, ctx.fetchFn, writeCall(request));
+      keep(result.meta);
+      await settle(result.costUsd);
+      const writing = result.failure === null ? finishWrite(result.value, request) : null;
+      if (writing) {
+        record.status = 'SUCCEEDED';
+        record.writing = writing;
+      } else {
+        record.status = 'FAILED';
+        record.error = result.failure ?? WRITE_EMPTY;
       }
     } else if (request.kind === 'chat') {
       // Fragmento a escuchar (4.3.5): ya se comprobo en startJob que existe y que la variable lo permite.
@@ -1539,6 +1580,7 @@ function finalResponse(record: JobRecord): Response {
   }
   if (record.kind === 'analyze') return json(200, { ...base, analysis: record.analysis, cost_usd: record.cost_usd });
   if (record.kind === 'chat') return json(200, { ...base, reply: record.reply ?? null, tool_calls: record.tool_calls ?? [], cost_usd: record.cost_usd });
+  if (record.kind === 'write') return json(200, { ...base, ...record.writing, cost_usd: record.cost_usd });
   if (record.kind === 'brief') return json(200, { ...base, brief: record.brief, cost_usd: record.cost_usd });
   return json(200, { ...base, assets: record.assets ?? [], cost_usd: record.cost_usd });
 }

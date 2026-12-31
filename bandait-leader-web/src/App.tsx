@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useState } from 'react'
+import React, { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { HubProvider } from './context/HubContext'
 import { GlobalAudioProvider } from './context/GlobalAudioContext'
 import { useHub } from './context/hubContextCore'
@@ -13,22 +13,27 @@ import { PlaylistsHubView } from './views/PlaylistsHubView'
 import { BandMembersHubView } from './views/BandMembersHubView'
 import { SongsStemsHubView } from './views/SongsStemsHubView'
 import { RehearsalHubView } from './views/RehearsalHubView'
+import { WriteHubView } from './views/WriteHubView'
 import { SettingsHubView } from './views/SettingsHubView'
 import { syncMediaSession } from './services/mediaSessionSync'
 import { readLastHubContext, writeLastHubContext } from './services/lastContext'
 import { studioEnabled } from './services/studio/flag'
+import { requestLatestSongSession } from './services/studio/latestSongSession'
+import { fadeTo } from './services/viewTransition'
+import { cloudBandKey } from './services/stemCloud'
 import { colors, ghostButton, mono, primaryButton, radius } from './components/hubStyles'
 import './styles/global.css'
 
 const STUDIO_ENABLED = studioEnabled()
 /** El Estudio se carga aparte: sin el interruptor, su codigo no entra en el arranque del Hub. */
+const RecordHubView = lazy(() => import('./views/RecordHubView').then((module) => ({ default: module.RecordHubView })))
 const StudioHubView = lazy(() => import('./views/StudioHubView').then((module) => ({ default: module.StudioHubView })))
 
 function readInitialUrlLaunch(): { view: HubView; segment: SongsSegment; widget: MobileWidgetId | null } {
   try {
     const p = new URLSearchParams(window.location.search)
     const rawView = p.get('view')
-    const validViews: readonly HubView[] = ['studio', 'rehearsal', 'songs', 'setlists', 'band', 'settings']
+    const validViews: readonly HubView[] = ['write', 'studio', 'rehearsal', 'songs', 'setlists', 'band', 'settings']
     const remembered = readLastHubContext()
     let view: HubView = 'setlists'
     if (rawView && (validViews as readonly string[]).includes(rawView) && (rawView !== 'studio' || STUDIO_ENABLED)) {
@@ -111,7 +116,7 @@ function clearLaunchParams(): void {
 }
 
 const HubMainContent: React.FC = () => {
-  const { user, cloud, initialSyncBlocking, syncStatus, retrySync, continueOffline, logout, activeSongId } = useHub()
+  const { user, cloud, initialSyncBlocking, syncStatus, retrySync, continueOffline, logout, activeSongId, activeBand, songs, sharing } = useHub()
   /** Motor de audio global: lo que suena sigue sonando al cambiar de vista (mini reproductor). */
   const globalAudio = useGlobalAudio()
   const [initialLaunch] = useState(readInitialUrlLaunch)
@@ -128,19 +133,34 @@ const HubMainContent: React.FC = () => {
    * otra forma lo olvida: esas vistas retoman entonces lo que suena en el reproductor global.
    */
   const [songFocus, setSongFocus] = useState<SongFocusRequest | null>(null)
+  /** Hay una toma en curso en el modo GRABAR: salir la descarta, asi que se pregunta. */
+  const recordingRef = useRef(false)
+  const canLeave = () => !recordingRef.current || window.confirm('Hay una idea grabándose. Si sales ahora se descarta. ¿Descartarla?')
   const selectView = (next: HubView) => {
-    setEditSongRequest(null)
-    setSongFocus(null)
-    setView(next)
+    if (!canLeave()) return
     writeLastHubContext({ view: next })
+    fadeTo(() => {
+      setEditSongRequest(null)
+      setSongFocus(null)
+      setView(next)
+    })
   }
   const navigateUniverse = (nextView: HubView, nextSeg?: SongsSegment) => {
-    setEditSongRequest(null)
+    if (!canLeave()) return
     const wantsSong = nextView === 'rehearsal' || (nextView === 'songs' && nextSeg === 'stems')
-    setSongFocus(wantsSong && activeSongId ? { songId: activeSongId, nonce: Date.now() } : null)
-    if (nextSeg) setSongsSegment(nextSeg)
-    setView(nextView)
-    writeLastHubContext({ view: nextView, ...(nextSeg ? { songsSegment: nextSeg } : {}) })
+    const go = () => {
+      writeLastHubContext({ view: nextView, ...(nextSeg ? { songsSegment: nextSeg } : {}) })
+      fadeTo(() => {
+        setEditSongRequest(null)
+        setSongFocus(wantsSong && activeSongId ? { songId: activeSongId, nonce: Date.now() } : null)
+        if (nextSeg) setSongsSegment(nextSeg)
+        setView(nextView)
+      })
+    }
+    // COMPONER abre la ultima sesion de esta cancion en este equipo, si tiene.
+    if (nextView === 'studio' && activeSongId && activeBand) {
+      void requestLatestSongSession(activeSongId, activeBand.id, cloudBandKey(activeBand.id, sharing.activeShared), songs.map((s) => s.id)).finally(go)
+    } else go()
   }
   const changeSongsSegment = (next: SongsSegment) => {
     setSongFocus(null)
@@ -254,7 +274,6 @@ const HubMainContent: React.FC = () => {
     >
       <SongUniverseBar
         currentView={view}
-        currentSegment={songsSegment}
         studioEnabled={STUDIO_ENABLED}
         onNavigate={navigateUniverse}
       />
@@ -295,6 +314,18 @@ const HubMainContent: React.FC = () => {
       {view === 'studio' && STUDIO_ENABLED && (
         <Suspense fallback={<p style={{ padding: '24px', fontFamily: mono, fontSize: '12px', color: colors.muted }}>Cargando el Estudio...</p>}>
           <StudioHubView />
+        </Suspense>
+      )}
+      {view === 'write' && <WriteHubView onCompose={() => navigateUniverse('studio')} onRecord={() => navigateUniverse(STUDIO_ENABLED ? 'record' : 'write')} />}
+      {view === 'record' && STUDIO_ENABLED && (
+        <Suspense fallback={<p style={{ padding: '24px', fontSize: '14px', color: colors.muted }}>Abriendo la grabadora...</p>}>
+          <RecordHubView
+            onWrite={() => navigateUniverse('write')}
+            onStudio={() => selectView('studio')}
+            onBusyChange={(busy) => {
+              recordingRef.current = busy
+            }}
+          />
         </Suspense>
       )}
       {view === 'band' && <BandMembersHubView />}

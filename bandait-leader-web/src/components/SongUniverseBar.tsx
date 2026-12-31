@@ -1,83 +1,102 @@
-import React from 'react'
-import { Disc3, Library, ListMusic, Mic, SlidersVertical, X } from 'lucide-react'
+import React, { useEffect, useRef } from 'react'
+import { AudioWaveform, Disc3, Ellipsis, Library, ListMusic, Mic, MicVocal, Pencil, X } from 'lucide-react'
 import { useHub } from '../context/hubContextCore'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import type { HubView, SongsSegment } from './shell/hubViews'
 import { colors, mono } from './hubStyles'
 import '../styles/setlists.css'
+import '../styles/writing.css'
 
 interface Props {
   currentView: HubView
-  currentSegment: SongsSegment
   studioEnabled: boolean
   onNavigate: (view: HubView, segment?: SongsSegment) => void
 }
 
 /**
- * Barra contextual transversal del Universo de la Canción:
- * Mantiene el tema elegido en foco y permite saltar en 1 clic entre Librería, Stems, Ensayo,
- * Estudio DAW y Setlists sin volver a buscar la canción.
+ * Barra de la cancion activa: sus cuatro modos (Escribir, Componer, Grabar, Ensayar) a un toque y,
+ * en "Mas", la ficha, los stems y los setlists. La cancion no se vuelve a buscar al cambiar.
  *
- * Siempre una sola fila: en el telefono los saltos se deslizan en horizontal (scroll-snap) entre
- * el nombre de la cancion y el boton de cerrar, que quedan fijos. Con dedo cada pildora mide
- * 44 px de alto; con raton queda compacta (28 px). Estilos en styles/setlists.css (.sub-*).
+ * En el telefono el titulo y "Mas" van en una fila y los modos en la siguiente. Con dedo todo lo
+ * pulsable mide 44 px de alto. Estilos en styles/setlists.css (.sub-*) y styles/writing.css.
  */
-export const SongUniverseBar: React.FC<Props> = ({ currentView, currentSegment, studioEnabled, onNavigate }) => {
+export const SongUniverseBar: React.FC<Props> = ({ currentView, studioEnabled, onNavigate }) => {
   const { activeSong, setActiveSongId } = useHub()
   const touch = useMediaQuery('(max-width: 767px), (pointer: coarse)', false)
+  const more = useRef<HTMLDetailsElement | null>(null)
+
+  // "Mas" se cierra al tocar fuera o con Escape.
+  useEffect(() => {
+    const close = (event: Event) => {
+      const el = more.current
+      if (!el?.open) return
+      if (event instanceof KeyboardEvent) {
+        if (event.key !== 'Escape') return
+        el.open = false
+        el.querySelector('summary')?.focus()
+      } else if (!el.contains(event.target as Node)) el.open = false
+    }
+    document.addEventListener('pointerdown', close)
+    document.addEventListener('keydown', close)
+    return () => {
+      document.removeEventListener('pointerdown', close)
+      document.removeEventListener('keydown', close)
+    }
+  }, [])
+
   if (!activeSong) return null
 
-  const jumps: Array<{ id: string; label: string; icon: React.ReactNode; active: boolean; go: () => void }> = [
-    { id: 'library', label: 'LIBRERÍA', icon: <Library size={12} />, active: currentView === 'songs' && currentSegment === 'library', go: () => onNavigate('songs', 'library') },
-    { id: 'stems', label: 'STEMS', icon: <Disc3 size={12} />, active: currentView === 'songs' && currentSegment === 'stems', go: () => onNavigate('songs', 'stems') },
-    { id: 'rehearsal', label: 'ENSAYO', icon: <Mic size={12} />, active: currentView === 'rehearsal', go: () => onNavigate('rehearsal') },
+  const modes: Array<{ view: HubView; label: string; icon: React.ReactNode }> = [
+    { view: 'write', label: 'Escribir', icon: <Pencil size={14} aria-hidden="true" /> },
     ...(studioEnabled
-      ? [{ id: 'studio', label: 'ESTUDIO', icon: <SlidersVertical size={12} />, active: currentView === 'studio', go: () => onNavigate('studio') }]
+      ? ([
+          { view: 'studio', label: 'Componer', icon: <AudioWaveform size={14} aria-hidden="true" /> },
+          { view: 'record', label: 'Grabar', icon: <Mic size={14} aria-hidden="true" /> },
+        ] as const)
       : []),
-    { id: 'setlists', label: 'SETLISTS', icon: <ListMusic size={12} />, active: currentView === 'setlists', go: () => onNavigate('setlists') },
+    { view: 'rehearsal', label: 'Ensayar', icon: <MicVocal size={14} aria-hidden="true" /> },
   ]
+  const pick = (go: () => void) => () => {
+    if (more.current) more.current.open = false
+    go()
+  }
 
   return (
-    <div
-      role="region"
-      aria-label="Canción activa en el universo Bandait"
-      data-testid="song-universe-bar"
-      className={`sub-bar${touch ? ' sub-touch' : ''}`}
-    >
+    <div role="region" aria-label="Canción activa" data-testid="song-universe-bar" className={`sub-bar${touch ? ' sub-touch' : ''}`}>
       <span className="sub-song" style={{ fontFamily: mono }}>
-        <Disc3 size={14} style={{ color: 'var(--b-accent)', flexShrink: 0 }} />
-        <strong className="hub-ellipsis" style={{ color: colors.text }} title={activeSong.title}>
+        <strong className="hub-ellipsis sub-title" style={{ color: colors.text }} title={activeSong.title}>
           {activeSong.title}
         </strong>
         <span style={{ flexShrink: 0 }}>{activeSong.bpm} BPM</span>
-        {activeSong.key && <span style={{ color: colors.cobalt, fontWeight: 700, flexShrink: 0 }}>{activeSong.key}</span>}
+        {activeSong.key && <span style={{ flexShrink: 0 }}>{activeSong.key}</span>}
       </span>
 
-      <nav className="sub-jumps" aria-label="Ir con la canción activa a">
-        {jumps.map((j) => (
+      <nav className="sub-modes" aria-label="Modos de la canción">
+        {modes.map((m) => (
           <button
-            key={j.id}
+            key={m.view}
             type="button"
-            onClick={j.go}
-            className={`sub-pill hub-press${j.active ? ' is-active' : ''}`}
-            aria-current={j.active ? 'page' : undefined}
-            data-testid={`universe-jump-${j.id}`}
-            style={{ fontFamily: mono }}
+            onClick={() => {
+              if (m.view !== currentView) onNavigate(m.view)
+            }}
+            className={`sub-mode${m.view === currentView ? ' is-active' : ''}`}
+            aria-current={m.view === currentView ? 'page' : undefined}
+            data-testid={`song-mode-${m.view}`}
           >
-            {j.icon} {j.label}
+            {m.icon} {m.label}
           </button>
         ))}
       </nav>
 
-      <button
-        type="button"
-        onClick={() => setActiveSongId(null)}
-        aria-label="Desfijar canción activa"
-        title="Ocultar barra de canción activa"
-        className="sub-close hub-press"
-      >
-        <X size={13} />
-      </button>
+      <details ref={more} className="sub-more">
+        <summary aria-label="Más de esta canción" data-testid="universe-more"><Ellipsis size={18} aria-hidden="true" /></summary>
+        <div>
+          <button type="button" onClick={pick(() => onNavigate('songs', 'library'))} data-testid="universe-jump-library"><Library size={16} /> Librería</button>
+          <button type="button" onClick={pick(() => onNavigate('songs', 'stems'))} data-testid="universe-jump-stems"><Disc3 size={16} /> Stems</button>
+          <button type="button" onClick={pick(() => onNavigate('setlists'))} data-testid="universe-jump-setlists"><ListMusic size={16} /> Setlists</button>
+          <button type="button" onClick={pick(() => setActiveSongId(null))} data-testid="universe-close"><X size={16} /> Soltar la canción</button>
+        </div>
+      </details>
     </div>
   )
 }

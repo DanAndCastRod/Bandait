@@ -51,7 +51,19 @@ export interface Band {
   currentUserRole: MemberRole
   membersCount: number
   createdAt: string
+  /** Esencia de escritura de la banda (WORKSPACE_V2 11). Contexto para la coescritora. */
+  writing?: BandWriting
 }
+
+/** Como escribe la banda (WORKSPACE_V2 11). `references`: ids de Song, hasta 3. */
+export interface BandWriting {
+  style: string
+  avoid: string
+  references: string[]
+}
+
+/** Para que es la cancion (WORKSPACE_V2 2 `purpose`). */
+export type SongPurpose = 'tell' | 'hit_live' | 'dance' | 'hypnotize' | 'sing_along'
 
 export type TransitionMode = 'manual_cue' | 'auto_count_in' | 'gapless'
 
@@ -142,6 +154,11 @@ export interface Song {
   /** Grabacion de referencia de YouTube para estudiar un cover (WORKSPACE_V2 2). Una por cancion. */
   youtubeRef?: YoutubeRef | null
   hasStems?: boolean
+  /** Que quiere lograr la cancion, en palabras de la banda (WORKSPACE_V2 2). */
+  intent?: string
+  purpose?: SongPurpose
+  /** Versos que aun no tienen lugar en ninguna seccion. */
+  looseLines?: string[]
   updatedAt: string
 }
 

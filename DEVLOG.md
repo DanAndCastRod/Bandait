@@ -2409,3 +2409,30 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
   2. El Worker se despliega antes que el Hub: un Worker 1.11 rechaza `variants` y no conoce `launch_accompany`.
   3. Prueba de punta a punta en producción con el tramo de AL REVÉS: 2 tomas, stems y marca de tonalidad.
   4. Si URiT devuelve `provider_blocked`, ofrecer generar solo con texto (fuera de este cambio).
+
+
+### [2026-12-31] - La canción con cuatro modos, fase 1: Escribir con coescritora y Grabar ligado a la canción (Worker 1.13.0 + Hub)
+
+* **Sprint / Módulo:** `bandait-protocol` (STUDIO_V2 8, WORKSPACE_V2 11), `bandait-stems-worker`, `bandait-leader-web`, `landing/hub`. Agente Claude Opus 5.6, rama `feat/cancion-cuatro-modos`. Diseño aprobado por Daniel Castañeda: `docs/PLAN_CANCION_CUATRO_MODOS.md`; maqueta aprobada por él el mismo día, con el pedido de agregar un indicador de carga.
+* **Estado encontrado:** la letra se editaba solo en `SongEditorModal` (un cuadro de texto por sección). STUDIO_V2 4.3.2 prohíbe mandarla a la IA y no había ruta para hacerlo. La idea rápida, sin canción activa, dejaba una sesión suelta (`songId: null`). La barra de la canción saltaba entre seis destinos sin decir qué se hace en cada uno.
+* **Acción técnica realizada:**
+  - **Worker:** `src/writing.ts`. `GET/PUT /v1/bands/{band}/writing` (permiso, apagado por defecto, lo cambia el Owner) y `POST .../writing/jobs` (`write`: `read`, `rewrite`, `continue`, `fit`, `cliches`), con respuesta en la misma petición. Tarifa 0,02 y tope propio de 5 USD al mes por banda. La letra recibida no se guarda ni se registra; lo propuesto se purga a las 24 h.
+  - **Hub, Escribir:** hoja continua sobre `sections[].chordpro` (`services/writing/lyrics.ts`): los acordes se mueven con su sílaba, Enter parte, Retroceso une, pegar varias líneas crea versos. Sílabas comparadas con la sección hermana. Panel con Ideas, Sueltos y Esencia. La coescritora lee sola tras 3,5 s de pausa (mínimo 8 s entre lecturas, nunca dos veces el mismo texto); nada entra a la letra sin aceptarlo y todo se puede deshacer.
+  - **Indicador de carga:** dice qué hace, los segundos que lleva, permite cancelar y avisa a los 15 s; en el celular flota si el panel está cerrado.
+  - **Guardado:** automático a los 0,7 s, al salir y al ocultar la página; versión "Antes de escribir" cada 12 h como máximo; aviso de conflicto si otra persona cambia la letra (`services/writing/draft.ts`).
+  - **Hub, modos:** `SongUniverseBar` pasa a Escribir, Componer, Grabar y Ensayar, con el resto en "Más". Componer abre la última sesión de la canción en ese equipo. Grabar crea la canción si no hay una activa. La grabadora salió de `MobileWidgetTray` a `QuickIdeaRecorder.tsx` y sigue en la bandeja.
+* **Decisiones (de Claude, a revisar):** la esencia va dentro de `Band` y no en un mapa nuevo, porque `Band` viaja completa en las bandas compartidas; el nivel de ideas es por persona y navegador; en bandas personales el permiso cubre todas las de la cuenta (el Worker solo ve `me`); en el celular Escribir está en "Más", sin tocar las tres píldoras que fijó Daniel Castañeda el 2026-11-27.
+* **Efectos:** crossfade entre modos y pestañas, título de la canción como elemento compartido, ampliación con resorte en los iconos de los modos, velo del modal existente. No se usan parallax, tipografía cinética, 3D, despiece, scrollytelling, acordeón, galería curva, navegación jugable, partículas ni ondas: es una pantalla de trabajo y no explican nada. Con movimiento reducido todo queda en corte.
+* **Verificación y Pruebas:**
+  - Worker: `npm test` 151 pass, 0 fail; `npx tsc --noEmit` exit 0. Prueban que con el permiso apagado la letra no llega al proveedor y que no aparece en ningún objeto de R2.
+  - Hub: lint sin errores, `verify:logic` exit 0 (`verify-writing-logic.ts` nueva, 12 comprobaciones), build ok.
+  - E2E: `e2e/writing.leader-web.spec.ts` 9 passed. Suite completa del Hub: 112 passed, 1 skipped, 5 failed. Dos eran la lista de vistas (`hub-2-3`) y se actualizaron. Las otras tres (botón de Google sin Client ID, plegar la consola del Estudio, chat ESCUCHAR tras recargar) fallan igual en `origin/main` e18d621: comprobado en la misma máquina.
+  - Líder: `ruff` limpio; `test_cloud_workspace.py` y `test_youtube_ref.py` 41 passed. La suite completa no se corrió localmente: la corre la CI del PR.
+  - **No verificado:** el modelo real (calidad y costo de las propuestas), el Worker en producción, un teléfono o tablet reales y dos personas editando a la vez (el conflicto se probó en la lógica, no con dos navegadores).
+* **Errores propios:** la primera comparación del borrador dependía del orden de las claves, y Postgres (jsonb) lo cambia: habría avisado conflictos falsos. Se corrigió antes del PR, con prueba.
+* **Pendientes:**
+  1. Desplegar el Worker 1.13.0 antes de fusionar (la fusión publica el Hub). Conservar `STUDIO_ACCOMPANY_MODEL` `lyria_4` y la tarifa 0,13.
+  2. Daniel Castañeda enciende el permiso y termina la letra del segundo tema de Humo; ajustar la tarifa de `write` con el costo real.
+  3. En el celular, llegar a escribir una canción nueva toma tres toques la primera vez (Más, Escribir, Canción nueva); el plan pedía dos. Decidir si Escribir entra a la barra inferior.
+  4. Arreglar las tres pruebas E2E rotas en `main`.
+  5. Fases 2 a 4 del plan.

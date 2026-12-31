@@ -124,6 +124,9 @@ IA, `Owner` y `MusicDirector`. El escenario (leader, follower) no usa estas ruta
 | `POST /v1/bands/{band}/studio/{session}/jobs?estimate=1` | Owner, MusicDirector | `{"kind","estimated_cost_usd","spent_usd","budget_usd","allowed"}`, sin lanzar nada |
 | `GET /v1/bands/{band}/studio/{session}/jobs/{job}` | integrante | estado del trabajo; 404 `no_job` |
 | `POST /v1/bands/{band}/studio/{session}/import` | colaborador | `{"from":"me","move":bool}`: trae la sesión del workspace personal de quien llama a la banda (documento, audios, VCS, trabajos; `session.json` de último). 200 `{"session","copied","removed"}`; 409 `session_exists`; 404 `no_session`; 413 `too_many_objects` (más de 450). Worker 1.6.0, STUDIO_V2.md 3.2 |
+| `GET /v1/bands/{band}/writing` | integrante | permiso de letras `{"lyrics_allowed","updated_at","updated_by"}`; apagado por defecto. Worker 1.13.0, STUDIO_V2.md 8 |
+| `PUT /v1/bands/{band}/writing` | Owner | cambia el permiso: `{"lyrics_allowed": bool}`; 403 `not_the_owner` |
+| `POST /v1/bands/{band}/writing/jobs` | Owner, MusicDirector | coescritora (`write`): responde el resultado en la misma petición. 403 `lyrics_not_allowed` sin permiso; 429 `quota_exceeded` con el tope propio (`STUDIO_WRITE_MONTHLY_BUDGET_USD`, 5) o el de la banda. Tarifa `STUDIO_RATE_WRITE_USD` (0.02). La letra recibida no se guarda ni se registra |
 | `GET /v1/bands/{band}/studio/_cleanup` | integrante | audios huérfanos: `{"orphans","bytes","sample","sessions","protected_sessions","complete","blocked","deleted":0,"deleted_bytes":0}`, sin borrar |
 | `POST /v1/bands/{band}/studio/_cleanup` | Owner, MusicDirector | lo mismo, y los borra (`deleted`, `deleted_bytes`) |
 

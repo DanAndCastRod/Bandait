@@ -1297,6 +1297,8 @@ Nombres de stems: `vocals`, `drums`, `bass`, `other`, `guitar`, `piano`, con los
 | Nombre | Tipo | Uso |
 |---|---|---|
 | `STUDIO_RATE_COMPOSE_USD` | variable | tarifa de `compose` |
+| `STUDIO_RATE_WRITE_USD` | variable | tarifa de `write` (8) por consulta (por defecto `0.02`); se ajusta al costo real de URiT |
+| `STUDIO_WRITE_MONTHLY_BUDGET_USD` | variable | tope mensual propio de `write` por banda (por defecto `5`), dentro del tope de la banda |
 | `STUDIO_RATE_ANALYZE_USD_PER_MIN` | variable | tarifa de `analyze` |
 | `STUDIO_RATE_CHAT_USD` | variable | tarifa de `chat` por vuelta |
 | `STUDIO_RATE_CHAT_USD_PER_32KB` | variable | recargo de `chat` por cada 32 KB completos |
@@ -1421,3 +1423,57 @@ Códigos (se suman a la tabla de errores de v1 7):
 - Pista con instrumento `drums`: humanización por pieza General MIDI (bombo y caja más ajustados, hi-hat con más variación de velocidad y acento en corcheas, sin strum). `laid_back_ms` (`0..30`, def `0`) atrasa la caja (notas 38, 39 y 40).
 - El "groove de la banda" (plantilla tomada de un clip de audio y aplicada a notas MIDI) es una herramienta local del editor: no viaja ni se guarda en la sesión; lo que queda en el documento son las notas ya movidas.
 
+## 8. Coescritora de letras: permiso y trabajo `write` (Worker 1.13.0)
+
+Fixture: `fixtures/studio_write_v1.json`. Es la única ruta por la que una letra sale hacia un
+modelo; `chat` sigue sin recibirla (4.3.2). Todas llevan el Bearer de Supabase.
+
+| Ruta | Quién | Qué hace |
+|---|---|---|
+| `GET /v1/bands/{band}/writing` | integrante | devuelve el permiso |
+| `PUT /v1/bands/{band}/writing` | Owner | lo cambia: `{ "lyrics_allowed": boolean }` |
+| `POST /v1/bands/{band}/writing/jobs[?estimate=1][&job_id=]` | Owner, MusicDirector | lanza `write` y responde el resultado en la misma petición |
+
+### 8.1 Permiso de letras
+
+`{ lyrics_allowed, updated_at, updated_by }`. **Apagado por defecto**; ausente o ilegible también
+es apagado. Con el permiso apagado, `POST` (también con `estimate=1`) responde 403
+`lyrics_not_allowed` antes de leer el cuerpo: la letra no llega al proveedor. Otro rol en `PUT`:
+403 `not_the_owner`. Con `{band}` = `me` el permiso cubre todas las bandas personales de la cuenta.
+
+### 8.2 Petición
+
+Todas las claves son obligatorias; una de más o de menos es 400 `bad_job`.
+
+```
+kind       "write"
+mode       "read" | "rewrite" | "continue" | "fit" | "cliches"
+song       { title, key|null, bpm|null, purpose|null, intent, sections, loose }
+           sections: 1..48 de { label, kind, bars, lines }; lines: hasta 64 versos sin acordes
+           ("" es un verso que falta; [] es una sección sin letra)
+target     { section, line } | null. Obligatorio en rewrite, continue y fit
+syllables  1..40 | null: medida que pide `fit`
+essence    { style, avoid, references: hasta 3 de { title, lyrics } }
+accepted   hasta 12 ideas que la banda aceptó
+rejected   hasta 24 que descartó
+```
+
+### 8.3 Resultado
+
+`{ job_id, kind, status, reading, ideas, options, cost_usd }`.
+
+- `read` y `cliches`: `reading` (qué pasa en la canción y qué falta) y hasta 3 `ideas`
+  `{ type, section, line|null, text, why }`. `continue`: verso que va después de `line` (o que la
+  llena si está vacía; `null`, al final de la sección). `change`: reemplaza `line`. `structure` y
+  `question`: no son versos y llevan `line` `null`.
+- `rewrite`, `continue` y `fit`: hasta 3 `options` `{ text, why }`.
+- El Worker quita índices que no existen, repetidos, lo que ya está en `rejected` y lo que es igual
+  al verso actual. Si no queda nada, `FAILED` con un texto para el músico.
+
+### 8.4 Privacidad y gasto
+
+- La letra recibida no se guarda ni se registra: ni en el trabajo, ni en el gasto, ni en los
+  eventos. El trabajo guarda solo las propuestas y se borra a las 24 horas.
+- `write` cuenta en los topes de la banda y global, y además en el suyo
+  (`STUDIO_WRITE_MONTHLY_BUDGET_USD`): 429 `quota_exceeded`.
+- `write` no se acepta en `/studio/{session}/jobs`, ni otro `kind` en `/writing/jobs`.

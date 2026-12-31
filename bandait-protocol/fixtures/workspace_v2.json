@@ -93,6 +93,9 @@
         ],
         "notes": "",
         "youtubeRef": { "videoId": "dQw4w9WgXcQ", "title": "Intro (version de referencia)", "channel": "Canal de Prueba", "startS": 12 },
+        "intent": "Abrir el show sin explicar nada.",
+        "purpose": "hit_live",
+        "looseLines": ["un verso suelto de ejemplo"],
         "updatedAt": "2026-10-01T00:00:00.000Z"
       },
       {
