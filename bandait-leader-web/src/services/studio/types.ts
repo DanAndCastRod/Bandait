@@ -1090,6 +1090,8 @@ export interface StudioJobAsset {
   sampleRate: number | null
   durationS: number | null
   source: StudioAssetSource
+  /** Solo `accompany` (STUDIO_V2.md 4.9). No entra al documento. */
+  variant?: StudioJobAssetVariant
 }
 
 export type StudioJobState =
@@ -1554,6 +1556,7 @@ export type AssistantToolName =
   | 'auto_master_session'
   | 'unmask_mix_tracks'
   | 'generate_click_guide'
+  | 'launch_accompany'
 
 export interface StudioCommand<Ctx> {
   /** Id estable con punto: "transport.play_pause", "midi.quantize". Es el que guarda el keymap. */
@@ -1934,7 +1937,35 @@ export interface AudioToMidiApi {
 // jobs.ts y los paneles. studioCloud puede implementar StudioCloudJobsV2Api ampliando sus
 // funciones o con funciones nuevas.
 
-export type StudioJobKindV2 = StudioJobKind | 'compose' | 'analyze' | 'chat' | 'brief' | 'sfx' | 'isolate'
+export type StudioJobKindV2 = StudioJobKind | 'compose' | 'analyze' | 'chat' | 'brief' | 'sfx' | 'isolate' | 'accompany'
+
+/** STUDIO_V2.md 4.9: acompanamiento (bateria y bajo) con Lyria 4 por URiT, sobre un tramo WAV. */
+export interface AccompanyJobRequest {
+  kind: 'accompany'
+  /** Id sin extension de un WAV en assets/. */
+  assetId: string
+  /** Inicio del tramo dentro del audio, en segundos. */
+  offsetS: number
+  /** 4..30 segundos. */
+  durationS: number
+  /** Estilo, 1..1000 caracteres. */
+  prompt: string
+  /** 40..260. */
+  bpm: number
+  /** Tonalidad con modo ("A mixolydian"), 1..32 caracteres. Obligatoria. */
+  key: string
+  /** 1..3. */
+  variants: number
+}
+
+export type AccompanyStem = 'mix' | 'drums' | 'bass'
+
+/** Variante de URiT de un audio de `accompany` (STUDIO_V2.md 4.9). */
+export interface StudioJobAssetVariant {
+  index: number
+  seed: number | null
+  stem: AccompanyStem
+}
 
 export interface SfxJobRequest {
   kind: 'sfx'
@@ -2191,6 +2222,7 @@ export type StudioJobRequestV2 =
   | BriefJobRequest
   | SfxJobRequest
   | IsolateJobRequest
+  | AccompanyJobRequest
 
 export interface StudioAnalysisMarker {
   /** Segundos dentro del AUDIO analizado (no de la sesion). */
@@ -2221,7 +2253,7 @@ export type StudioJobStateV2 =
   | { status: 'STARTED'; jobId: string; kind: StudioJobKindV2 }
   | { status: 'IMPORTING'; jobId: string; kind: StudioJobKindV2; done: number; total: number }
   | Extract<StudioJobState, { status: 'SUCCEEDED' }>
-  | { status: 'SUCCEEDED'; jobId: string; kind: 'sfx' | 'isolate'; assets: StudioJobAsset[]; costUsd: number | null }
+  | { status: 'SUCCEEDED'; jobId: string; kind: 'sfx' | 'isolate' | 'accompany'; assets: StudioJobAsset[]; costUsd: number | null }
   | {
       status: 'SUCCEEDED'
       jobId: string

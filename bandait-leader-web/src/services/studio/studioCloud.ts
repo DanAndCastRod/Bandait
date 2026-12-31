@@ -72,6 +72,7 @@ import type {
   StudioCloudJobsV2Api,
   StudioCloudVcsApi,
   StudioJobAsset,
+  StudioJobAssetVariant,
   StudioJobEstimate,
   StudioJobEstimateV2,
   StudioJobKind,
@@ -109,7 +110,7 @@ export const STUDIO_MAX_CHORD_NAME = 16
 export const STUDIO_TOOL_CALL_ID_RE = /^call_[A-Za-z0-9_-]{1,40}$/
 
 const JOB_KINDS: readonly StudioJobKind[] = ['master', 'separate', 'generate', 'assist']
-const JOB_KINDS_V2: readonly StudioJobKindV2[] = [...JOB_KINDS, 'compose', 'analyze', 'chat', 'brief', 'sfx', 'isolate']
+const JOB_KINDS_V2: readonly StudioJobKindV2[] = [...JOB_KINDS, 'compose', 'analyze', 'chat', 'brief', 'sfx', 'isolate', 'accompany']
 /** Topes de las listas y textos de `brief` (STUDIO_V2.md 4.7). */
 const BRIEF_MAX_LIST_ITEMS = 12
 const BRIEF_MAX_LIST_ITEM = 40
@@ -613,7 +614,17 @@ function parseJobAsset(raw: unknown): StudioJobAsset | null {
     sampleRate: finite(raw.sample_rate) && raw.sample_rate > 0 ? raw.sample_rate : null,
     durationS: finite(raw.duration_s) && raw.duration_s > 0 ? raw.duration_s : null,
     source,
+    ...(parseJobAssetVariant(raw.variant) ?? {}),
   }
+}
+
+/** `variant` de un audio de `accompany` (STUDIO_V2.md 4.9); ausente o ilegible: sin variante. */
+function parseJobAssetVariant(raw: unknown): { variant: StudioJobAssetVariant } | null {
+  if (!isObject(raw)) return null
+  const { index, seed, stem } = raw
+  if (!finite(index) || !Number.isInteger(index) || index < 0 || index > 2) return null
+  if (stem !== 'mix' && stem !== 'drums' && stem !== 'bass') return null
+  return { variant: { index, seed: finite(seed) && Number.isSafeInteger(seed) ? seed : null, stem } }
 }
 
 function parseSuggestion(raw: unknown): MixSuggestion | null {
@@ -995,6 +1006,17 @@ export function jobRequestV2ToWire(req: StudioJobRequestV2): Record<string, unkn
         ...(req.offsetS !== undefined ? { offset_s: req.offsetS } : {}),
         ...(req.label ? { label: req.label } : {}),
       }
+    case 'accompany':
+      return {
+        kind: 'accompany',
+        asset_id: req.assetId,
+        offset_s: req.offsetS,
+        duration_s: req.durationS,
+        prompt: req.prompt,
+        bpm: req.bpm,
+        key: req.key,
+        variants: req.variants,
+      }
     default:
       return jobRequestToWire(req)
   }
@@ -1107,13 +1129,18 @@ export function parseJobStateV2(raw: unknown, jobId: string, status = 200): Stud
   if (!isObject(raw)) throw studioError('bad_response', status)
   const kind = raw.kind as StudioJobKindV2
   if (!JOB_KINDS_V2.includes(kind)) throw studioError('bad_response', status)
-  if (kind !== 'compose' && kind !== 'analyze' && kind !== 'chat' && kind !== 'brief' && kind !== 'sfx' && kind !== 'isolate') {
+  if (kind !== 'compose' && kind !== 'analyze' && kind !== 'chat' && kind !== 'brief' && kind !== 'sfx' && kind !== 'isolate' && kind !== 'accompany') {
     return parseJobState(raw, jobId, status)
   }
   const id = isStudioId(raw.job_id) ? raw.job_id : jobId
   const costUsd = finite(raw.cost_usd) ? raw.cost_usd : null
+  if (kind === 'accompany' && raw.status === 'IMPORTING') {
+    const count = (v: unknown) => (finite(v) && Number.isInteger(v) && v >= 0 ? v : 0)
+    const total = count(raw.total)
+    return { status: 'IMPORTING', jobId: id, kind, done: Math.min(count(raw.done), total || count(raw.done)), total }
+  }
   if (raw.status === 'SUCCEEDED') {
-    if (kind === 'sfx' || kind === 'isolate') {
+    if (kind === 'sfx' || kind === 'isolate' || kind === 'accompany') {
       if (!Array.isArray(raw.assets)) throw studioError('bad_response', status)
       const assets: StudioJobAsset[] = []
       for (const item of raw.assets) {

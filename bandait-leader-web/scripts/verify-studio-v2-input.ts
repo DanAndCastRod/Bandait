@@ -861,7 +861,7 @@ async function main() {
 
   await check('STUDIO_ASSISTANT_TOOLS es identica a fixtures/studio_chat_tools_v2.json', () => {
     assert.deepEqual(JSON.parse(JSON.stringify(STUDIO_ASSISTANT_TOOLS)), chatToolsFixture.tools)
-    assert.equal(STUDIO_ASSISTANT_TOOLS.length, 23)
+    assert.equal(STUDIO_ASSISTANT_TOOLS.length, 24)
   })
 
   await check('cada herramienta tiene en commands.ts un comando con assistantTool y el mismo command_id', () => {
