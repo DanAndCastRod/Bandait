@@ -59,6 +59,7 @@ import { SegmentedControl } from '../components/SegmentedControl'
 import { SetlistQueuePanel } from '../components/rehearsal/SetlistQueuePanel'
 import { SetlistCueBar, type EntryRequest, type SetlistCue } from '../components/rehearsal/SetlistCueBar'
 import { RehearsalChordPanel } from '../components/rehearsal/RehearsalChordPanel'
+import { RehearsalReference } from '../components/rehearsal/RehearsalReference'
 import { readChordInstrument, readChordPanel, writeChordInstrument, writeChordPanel, type ChordInstrument } from '../components/rehearsal/chordInstrument'
 import { cardStyle, colors, labelStyle, mono, primaryButton, smallInputStyle, viewStyle } from '../components/hubStyles'
 import '../styles/audio.css'
@@ -268,6 +269,8 @@ export const RehearsalHubView: React.FC<Props> = ({ onOpenTracks, onEditSong, fo
 
   const song = setlistMode ? (currentEntry ? songsById.get(currentEntry.songId) ?? null : null) : picked?.song ?? null
   const record = song && records ? records.get(song.id) ?? null : null
+  // Referencia de YouTube: la de la cancion en ensayo o, sin stems, la que se pidio desde la ficha.
+  const referenceSong = song ?? (!setlistMode && pickedId ? songsById.get(pickedId) ?? null : null)
   const manifest = song ? cloud.get(cloudKey(song.id)) ?? null : null
   const checkingCloud = pending.length > 0
   const origin: 'local' | 'cloud' = setlistMode ? 'local' : picked?.where ?? 'local'
@@ -532,6 +535,9 @@ export const RehearsalHubView: React.FC<Props> = ({ onOpenTracks, onEditSong, fo
           onWithoutMe={setWithoutMe}
         />
       )}
+
+      {/* Un cover sin stems se estudia igual con su referencia: la cancion pedida (ENSAYAR en la ficha). */}
+      {referenceSong && <RehearsalReference key={referenceSong.id} song={referenceSong} />}
     </div>
   )
 }

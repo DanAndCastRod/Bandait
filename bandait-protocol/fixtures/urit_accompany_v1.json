@@ -1,0 +1,31 @@
+{
+  "_comment": "Respuesta de GET {URIT_AI_URL}/v1/audio/accompany/{id} (contrato URiT IA 4C, urit-ai 0.7.0) que lee el Worker de Bandait (STUDIO_V2.md 4.9). Variante 0 completa, variante 1 sin stems (Demucs fallo), variante 2 bloqueada.",
+  "succeeded": {
+    "id": "acc_fixture",
+    "status": "succeeded",
+    "model": "lyria_4",
+    "output_format": "wav",
+    "variants_requested": 3,
+    "outputs": {
+      "accompaniment": { "url": "https://ai.urit.services/v1/audio/accompany/acc_fixture/outputs/0/mix", "content_type": "audio/wav", "size_bytes": 1000 },
+      "variants": [
+        {
+          "index": 0,
+          "seed": 412345,
+          "mix": { "url": "https://ai.urit.services/v1/audio/accompany/acc_fixture/outputs/0/mix", "content_type": "audio/wav", "size_bytes": 1000 },
+          "drums": { "url": "https://ai.urit.services/v1/audio/accompany/acc_fixture/outputs/0/drums", "content_type": "audio/wav", "size_bytes": 1000 },
+          "bass": { "url": "https://ai.urit.services/v1/audio/accompany/acc_fixture/outputs/0/bass", "content_type": "audio/wav", "size_bytes": 1000 }
+        },
+        {
+          "index": 1,
+          "seed": 420264,
+          "mix": { "url": "https://ai.urit.services/v1/audio/accompany/acc_fixture/outputs/1/mix", "content_type": "audio/wav", "size_bytes": 1000 },
+          "error": "stems_failed"
+        }
+      ]
+    },
+    "variant_errors": [{ "index": 2, "seed": 431007, "error": "provider_blocked" }],
+    "outputs_expire_at": "2027-01-06T00:00:00.000Z",
+    "usage": { "estimated_usd": "0.215750" }
+  }
+}

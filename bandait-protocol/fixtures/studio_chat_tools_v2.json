@@ -375,6 +375,22 @@
           "subdivision": {"type": "string", "enum": ["quarter", "eighth"]}
         }
       }
+    },
+    {
+      "name": "launch_accompany",
+      "command_id": "studio.accompany",
+      "description": "Prepara un acompañamiento de batería y bajo con Lyria 4 sobre un clip de audio WAV (4 a 30 s). No gasta: el Hub muestra el costo estimado y el usuario lo confirma. Tonalidad con modo (ej. \"A mixolydian\") y BPM salen de la sesión si se omiten.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "clip_id": {"type": "string", "minLength": 1, "maxLength": 80},
+          "prompt": {"type": "string", "minLength": 1, "maxLength": 1000},
+          "key": {"type": "string", "minLength": 1, "maxLength": 32},
+          "bpm": {"type": "number", "minimum": 40, "maximum": 260},
+          "variants": {"type": "integer", "minimum": 1, "maximum": 3}
+        },
+        "required": ["clip_id", "prompt"]
+      }
     }
   ]
 }

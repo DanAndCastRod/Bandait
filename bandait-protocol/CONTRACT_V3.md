@@ -209,8 +209,16 @@ Fuente de los datos: el workspace v2 sincronizado desde el hub (`WORKSPACE_V2.md
 ```
 {song_id, title, artist, bpm, beats_per_bar, key, show_key, total_bars | null,
  sections: [{id, kind, label, bars, start_bar, chordpro, cue_text | null}],
+ youtube_ref?: {video_id, title, channel, start_s},
  content_etag}
 ```
+
+- `youtube_ref` (opcional, 2026-12-30): la grabación de referencia de YouTube para estudiar un
+  cover (`WORKSPACE_V2` §2, `youtubeRef`). **Solo se incluye si la canción la tiene**, así el
+  `content_etag` de las canciones sin referencia no cambia. `start_s` es entero >= 0. El follower
+  la usa solo en la vista de estudio de la canción, con el reproductor embebido de YouTube
+  (necesita internet); nunca en la tarima ni en el camino del metrónomo. Fixture:
+  `song_content_youtube_ref`.
 
 - `start_bar` empieza en 1 y es acumulativo.
 - `setlist[]` del SessionState agrega `content_etag` por ítem (opcional en el esquema: un líder

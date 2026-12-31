@@ -59,7 +59,7 @@ import {
 } from './studioSession.ts';
 import { PROTECTED_BRANCH, commitVcsSnapshot, isBranchName, readVcsIndex } from './studioVcs.ts';
 import { EVENTS_PREFIX, EVENT_RETENTION_DAYS, OpBudget, cleanText, eventDays, recordEvent, sanitizeDetail } from './events.ts';
-import { ACCOMPANY_MODELS, accompanyModel } from './providers/accompany.ts';
+import { ACCOMPANY_MODELS, ACCOMPANY_VARIANTS_MAX, accompanyModel } from './providers/accompany.ts';
 import {
   DEFAULT_ELEVENLABS_SFX_MODEL,
   DEFAULT_ELEVENLABS_TTS_MODEL,
@@ -421,7 +421,7 @@ const TOOLS: Tool[] = [
           master_por_min: effectiveRate(env.STUDIO_RATE_MASTER_USD_PER_MIN, DEFAULT_RATES.masterPerMin),
           separate_por_min: effectiveRate(env.STUDIO_RATE_SEPARATE_USD_PER_MIN, DEFAULT_RATES.separatePerMin),
           demucs_por_min: effectiveRate(env.STUDIO_RATE_DEMUCS_USD_PER_MIN, DEFAULT_RATES.demucsPerMin),
-          accompany_por_min: effectiveRate(env.STUDIO_RATE_ACCOMPANY_USD_PER_MIN, DEFAULT_RATES.accompanyPerMin),
+          accompany_por_variante: effectiveRate(env.STUDIO_RATE_ACCOMPANY_USD_PER_VARIANT, DEFAULT_RATES.accompanyPerVariant),
           lyria_clip: effectiveRate(env.STUDIO_RATE_LYRIA_CLIP_USD, DEFAULT_RATES.lyriaClip),
           lyria_cancion: effectiveRate(env.STUDIO_RATE_LYRIA_SONG_USD, DEFAULT_RATES.lyriaSong),
           elevenlabs_musica_por_min: effectiveRate(env.STUDIO_RATE_ELEVENLABS_MUSIC_USD_PER_MIN, DEFAULT_RATES.elevenlabsMusicPerMin),
@@ -1146,7 +1146,8 @@ const TOOLS: Tool[] = [
       role: { type: 'string', description: 'Rol instrumental para compose MIDI.', enum: ['bass', 'keys', 'drums', 'lead', 'pad'] },
       style: { type: 'string', description: 'Estilo para compose MIDI (hasta 120 caracteres).' },
       length_bars: { type: 'integer', description: 'Compases a componer en compose MIDI (1 a 32; por omision 4).', minimum: 1, maximum: 32 },
-      model: { type: 'string', description: 'Modelo de acompanamiento en Replicate via URiT IA.', enum: [...ACCOMPANY_MODELS] },
+      model: { type: 'string', description: 'Modelo de acompanamiento en Replicate via URiT IA (solo lyria_4).', enum: [...ACCOMPANY_MODELS] },
+      variants: { type: 'integer', description: 'En accompany, variantes de Lyria 4 (1 a 3; por omision 2). Cada una cuesta unos USD 0,13.', minimum: 1, maximum: ACCOMPANY_VARIANTS_MAX },
       actor: { type: 'string', description: 'Etiqueta del agente.' },
     },
     required: ['band', 'session', 'kind'],
@@ -1247,6 +1248,7 @@ const TOOLS: Tool[] = [
         const assetId = reqArgStr(args, 'asset_id');
         const prompt = reqArgStr(args, 'prompt');
         const model = str(args, 'model');
+        if (!key) throw new ToolError('invalid_arguments', 'accompany necesita key con modo (ej. "A mixolydian"): pasala o guardala en la sesion');
         payload = {
           kind: 'accompany',
           asset_id: assetId,
@@ -1255,6 +1257,7 @@ const TOOLS: Tool[] = [
           prompt,
           bpm: Math.min(240, Math.max(40, bpm)),
           key,
+          ...(typeof args.variants === 'number' ? { variants: args.variants } : {}),
           ...(model ? { model } : {}),
         };
       } else {
@@ -1384,6 +1387,13 @@ const TOOLS: Tool[] = [
           message: `Montar ${probedAssets.length} salida(s) de ${jobId}`,
           ops: (baseDoc) => {
             const ops: StudioOpCall[] = [];
+            if (body.kind === 'accompany') return accompanyMountOps(baseDoc, probedAssets, {
+              newId: (p) => ctx.deps.newId(p),
+              startBeat,
+              takeGroup: takeGroup || `tk_${jobId}`.slice(0, 80),
+              trackId: requestedTrackId,
+              trackName: requestedTrackName,
+            });
             for (let i = 0; i < probedAssets.length; i++) {
               const { jobAsset, info } = probedAssets[i];
               ops.push({
@@ -1504,7 +1514,9 @@ const TOOLS: Tool[] = [
       source_asset_id: { type: 'string', description: 'Id del audio fuente en assets/ que servira de inspiracion/referencia.' },
       prompt: { type: 'string', description: 'Que pista quieres agregar (ej. "Pad analogico oscuro en registro medio-alto que deje espacio a la voz").', maxLength: 1000 },
       mode: { type: 'string', description: '"brief_lyria" (Gemini + Lyria), "brief_elevenlabs" (Gemini + ElevenLabs Music v1 con duracion exacta) o "accompany_replicate" (Replicate via URiT).', enum: ['brief_lyria', 'brief_elevenlabs', 'accompany_replicate'] },
-      accompany_model: { type: 'string', description: 'Modelo para accompany_replicate.', enum: [...ACCOMPANY_MODELS] },
+      accompany_model: { type: 'string', description: 'Modelo para accompany_replicate (solo lyria_4).', enum: [...ACCOMPANY_MODELS] },
+      key: { type: 'string', description: 'En accompany_replicate, tonalidad con modo (ej. "A mixolydian"); por omision la de la sesion. Obligatoria.', maxLength: 32 },
+      variants: { type: 'integer', description: 'En accompany_replicate, variantes de Lyria 4 (1 a 3; por omision 2), unos USD 0,13 cada una.', minimum: 1, maximum: ACCOMPANY_VARIANTS_MAX },
       start_bar: { type: 'integer', description: 'Compas inicial de referencia (1-indexed; por omision 1).', minimum: 1, maximum: 999 },
       bars: { type: 'integer', description: 'Cantidad de compases a escuchar/generar (1 a 64; por omision 8).', minimum: 1, maximum: 64 },
       instrumental: { type: 'boolean', description: 'Si la pista generada debe ser instrumental (por omision true).' },
@@ -1550,6 +1562,8 @@ const TOOLS: Tool[] = [
       if (mode === 'accompany_replicate') {
         const durationS = Math.round(Math.max(4, Math.min(30, rawDurationS)) * 100) / 100;
         const model = str(args, 'accompany_model');
+        const key = str(args, 'key')?.trim() || doc.key;
+        if (!key) throw new ToolError('invalid_arguments', 'accompany_replicate necesita key con modo (ej. "A mixolydian"): pasala o guardala en la sesion');
         const payload = {
           kind: 'accompany',
           asset_id: sourceAssetId,
@@ -1557,7 +1571,8 @@ const TOOLS: Tool[] = [
           duration_s: durationS,
           prompt,
           bpm: Math.min(240, Math.max(40, doc.bpm)),
-          key: doc.key,
+          key,
+          ...(typeof args.variants === 'number' ? { variants: args.variants } : {}),
           ...(model ? { model } : {}),
         };
         const req = new Request(`${ctx.origin}/v1/studio-jobs`, {
@@ -2620,6 +2635,63 @@ function reqArgStr(args: Args, key: string): string {
   const v = str(args, key)?.trim();
   if (!v) throw new ToolError('invalid_arguments', `falta el argumento ${key}`);
   return v;
+}
+
+interface AccompanyMountOptions {
+  newId: (prefix: string) => string;
+  startBeat: number;
+  takeGroup: string;
+  trackId?: string;
+  trackName?: string;
+}
+
+/**
+ * Montaje de `accompany` (STUDIO_V2.md 4.9): las mezclas de las variantes como tomas de un mismo
+ * `take_group` en una pista "Acompanamiento" (suena la primera), y la bateria y el bajo de cada
+ * variante en pistas propias con su rol, en silencio para no duplicar lo que suena en la mezcla.
+ * Un asset ya montado en la sesion no se vuelve a montar.
+ */
+export function accompanyMountOps(
+  baseDoc: { tracks: { id: string; kind?: string; clips?: { asset_id: string }[] }[] },
+  probed: { jobAsset: JobAsset; info: { channels: number; sample_rate: number; duration_s: number; size: number } }[],
+  opts: AccompanyMountOptions,
+): StudioOpCall[] {
+  const ops: StudioOpCall[] = [];
+  const mounted = (id: string) => baseDoc.tracks.some((t) => (t.clips ?? []).some((c) => c.asset_id === id));
+  for (const { jobAsset, info } of probed) {
+    ops.push({
+      op: 'add_asset',
+      args: {
+        id: jobAsset.id, file: jobAsset.file, kind: jobAsset.kind, label: jobAsset.label,
+        channels: info.channels, sample_rate: info.sample_rate, duration_s: info.duration_s, size: info.size,
+        source: jobAsset.source,
+      },
+    });
+  }
+  const pending = probed.filter((p) => !mounted(p.jobAsset.id));
+  const mixes = pending.filter((p) => (p.jobAsset.variant?.stem ?? 'mix') === 'mix');
+  if (mixes.length) {
+    let trackId = opts.trackId && baseDoc.tracks.some((t) => t.id === opts.trackId) ? opts.trackId : undefined;
+    if (!trackId) {
+      trackId = opts.newId('trk');
+      ops.push({ op: 'add_audio_track', args: { id: trackId, name: (opts.trackName || 'Acompanamiento').slice(0, 48), role: 'other' } });
+    }
+    mixes.forEach((p, i) => {
+      ops.push({
+        op: 'add_audio_clip',
+        args: { track_id: trackId, asset_id: p.jobAsset.id, start_beat: opts.startBeat, take_group: opts.takeGroup, active: i === 0 },
+      });
+    });
+  }
+  for (const p of pending) {
+    const stem = p.jobAsset.variant?.stem;
+    if (stem !== 'drums' && stem !== 'bass') continue;
+    const trackId = opts.newId('trk');
+    ops.push({ op: 'add_audio_track', args: { id: trackId, name: p.jobAsset.label.slice(0, 48), role: stem } });
+    ops.push({ op: 'set_track_mix', args: { track_id: trackId, mute: true } });
+    ops.push({ op: 'add_audio_clip', args: { track_id: trackId, asset_id: p.jobAsset.id, start_beat: opts.startBeat } });
+  }
+  return ops;
 }
 
 function rethrowApiError(err: unknown): never {

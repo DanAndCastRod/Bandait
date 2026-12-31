@@ -38,6 +38,12 @@ import {
   JOB_DEFAULT_TARGET_LUFS,
   JOB_GENERATE_SECONDS_MAX,
   JOB_GENERATE_SECONDS_MIN,
+  JOB_ACCOMPANY_MAX_KEY,
+  JOB_ACCOMPANY_SECONDS_MAX,
+  JOB_ACCOMPANY_SECONDS_MIN,
+  JOB_ACCOMPANY_USD_PER_VARIANT,
+  JOB_ACCOMPANY_VARIANTS_DEFAULT,
+  JOB_ACCOMPANY_VARIANTS_MAX,
   JOB_SFX_SECONDS_MAX,
   JOB_SFX_SECONDS_MIN,
   JOB_TARGET_LUFS_MAX,
@@ -53,6 +59,10 @@ import {
   suggestionTitle,
 } from '../../services/studio/jobs'
 import { gainToTargetLufs, integratedLufs, truePeakDb } from '../../services/studio/loudness'
+import { downmixMono } from '../../services/studio/dspMath'
+import { assessAccompanyKey } from '../../services/studio/keyCheck'
+import { mountAccompany, type AccompanyMountItem } from '../../services/studio/accompanyMount'
+import { onAccompanyRequest, type AccompanyDraft } from '../../services/studio/accompanyRequest'
 import {
   assetFileName,
   beatsToSeconds,
@@ -64,6 +74,8 @@ import {
   newStudioId,
   roundBeat,
   secondsToBeats,
+  STUDIO_BPM_MAX,
+  STUDIO_BPM_MIN,
   STUDIO_MAX_MARKERS,
   STUDIO_MAX_NOTES_PER_CLIP,
   STUDIO_MAX_PROMPT,
@@ -2649,6 +2661,267 @@ const IsolateSection: React.FC<{ controller: StudioController; session: StudioSe
 }
 
 // ---------------------------------------------------------------------------
+// v2 · ACOMPANAR (Lyria 4 + Demucs por URiT, STUDIO_V2.md 4.9)
+// ---------------------------------------------------------------------------
+
+interface AccompanyContext {
+  /** Donde empieza el tramo en la sesion: ahi caen las tomas y los stems. */
+  startS: number
+  /** Tonalidad pedida: contra ella se comparan las mezclas. */
+  key: string
+}
+
+const ACCOMPANY_CODEC: ContextCodec<AccompanyContext> = {
+  save: (context) => context,
+  restore: (saved) => {
+    const s = saved as Partial<AccompanyContext> | null
+    if (!s || typeof s.startS !== 'number' || typeof s.key !== 'string') return null
+    return { context: { startS: Math.max(0, s.startS), key: s.key } }
+  },
+}
+
+function roundMs(s: number): number {
+  return Math.round(s * 1000) / 1000
+}
+
+const AccompanySection: React.FC<{ controller: StudioController; session: StudioSession; selectedClipId: string | null; canRun: boolean }> = ({
+  controller,
+  session,
+  selectedClipId,
+  canRun,
+}) => {
+  const [picked, setPicked] = useState('')
+  const [fromS, setFromS] = useState(0)
+  const [lengthS, setLengthS] = useState(JOB_ACCOMPANY_SECONDS_MAX)
+  const [prompt, setPrompt] = useState('')
+  const [key, setKey] = useState<string | null>(null)
+  const [bpm, setBpm] = useState<number | null>(null)
+  const [variants, setVariants] = useState(JOB_ACCOMPANY_VARIANTS_DEFAULT)
+  const [accepting, setAccepting] = useState<{ done: number; total: number } | null>(null)
+  const detailsRef = useRef<HTMLDetailsElement | null>(null)
+  const { flow, quote, confirm, reset, resume, forget } = useJobFlow<AccompanyContext>(controller, 'accompany', ACCOMPANY_CODEC)
+  const idle = flow.kind === 'idle' || flow.kind === 'failed'
+
+  // Tonalidad/modo y BPM de la cancion (la sesion), editables. null = seguir a la sesion.
+  const keyValue = key ?? session.key ?? ''
+  const bpmValue = bpm ?? session.bpm
+
+  const clips = useMemo(
+    () => session.tracks.flatMap((track) => track.clips.filter((clip) => clip.active).map((clip) => ({ track, clip }))),
+    [session.tracks],
+  )
+  const preferred = useMemo(() => {
+    if (selectedClipId && clips.some((item) => item.clip.id === selectedClipId)) return selectedClipId
+    return clips.find((item) => session.assets.find((a) => a.id === item.clip.assetId)?.file.toLowerCase().endsWith('.wav'))?.clip.id ?? clips[0]?.clip.id ?? ''
+  }, [clips, selectedClipId, session.assets])
+  const clipId = clips.some((item) => item.clip.id === picked) ? picked : preferred
+  const current = clips.find((item) => item.clip.id === clipId) ?? null
+  const currentAsset = current ? session.assets.find((a) => a.id === current.clip.assetId) : undefined
+  const isWav = Boolean(currentAsset?.file.toLowerCase().endsWith('.wav'))
+  const tooShort = Boolean(current && current.clip.lengthS < JOB_ACCOMPANY_SECONDS_MIN)
+
+  /** Tramo dentro del clip: inicio relativo y duracion acotados a 4..30 s y al largo del clip. */
+  const windowFor = (clip: StudioClip, rel: number, len: number) => {
+    const maxLen = Math.min(JOB_ACCOMPANY_SECONDS_MAX, clip.lengthS)
+    const duration = roundMs(Math.max(JOB_ACCOMPANY_SECONDS_MIN, Math.min(maxLen, len)))
+    const relStart = roundMs(Math.max(0, Math.min(rel, clip.lengthS - duration)))
+    return { relStart, duration, offsetS: roundMs(clip.offsetS + relStart), startS: roundMs(clip.startS + relStart) }
+  }
+
+  const launch = (draft?: AccompanyDraft) => {
+    const snapNow = controller.snapshot().session
+    const id = draft?.clipId ?? clipId
+    const loc = findClip(snapNow, id)
+    const asset = loc ? snapNow.assets.find((a) => a.id === loc.clip.assetId) : undefined
+    if (!loc || !asset) {
+      controller.notify('warn', 'No se encontró el clip para acompañar.')
+      return
+    }
+    if (!asset.file.toLowerCase().endsWith('.wav')) {
+      controller.notify('warn', 'El acompañamiento necesita un clip WAV: URiT recorta el tramo sin decodificar. Graba o importa la guitarra en WAV.')
+      return
+    }
+    const win = windowFor(loc.clip, draft ? 0 : fromS, draft ? JOB_ACCOMPANY_SECONDS_MAX : lengthS)
+    const reqKey = (draft?.key ?? keyValue).trim()
+    const reqBpm = draft?.bpm ?? bpmValue
+    const reqVariants = draft?.variants ?? variants
+    const reqPrompt = (draft?.prompt ?? prompt).trim()
+    if (draft) {
+      setPicked(id)
+      setFromS(0)
+      setLengthS(win.duration)
+      setPrompt(reqPrompt)
+      if (draft.key !== undefined) setKey(draft.key)
+      if (draft.bpm !== undefined) setBpm(draft.bpm)
+      if (draft.variants !== undefined) setVariants(draft.variants)
+    }
+    void quote(async () => ({
+      request: {
+        kind: 'accompany',
+        assetId: asset.id,
+        offsetS: win.offsetS,
+        durationS: win.duration,
+        prompt: reqPrompt,
+        bpm: reqBpm,
+        key: reqKey,
+        variants: reqVariants,
+      },
+      upload: () => controller.ensureAssetInCloud(asset.file),
+      context: { startS: win.startS, key: reqKey },
+    }))
+  }
+
+  // Copiloto (herramienta launch_accompany): deja un borrador que aqui se cotiza; nunca gasta solo.
+  const launchRef = useRef(launch)
+  useEffect(() => {
+    launchRef.current = launch
+  })
+  useEffect(
+    () =>
+      onAccompanyRequest((draft) => {
+        if (detailsRef.current) detailsRef.current.open = true
+        launchRef.current(draft)
+      }),
+    [],
+  )
+
+  const result = flow.kind === 'done' && flow.state.kind === 'accompany' ? flow.state.assets : null
+  const mixCount = result ? result.filter((a) => (a.variant?.stem ?? 'mix') === 'mix').length : 0
+
+  const accept = async (jobAssets: readonly StudioJobAsset[], context: AccompanyContext) => {
+    setAccepting({ done: 0, total: jobAssets.length })
+    try {
+      const items: AccompanyMountItem[] = []
+      let doubtful = 0
+      for (const job of jobAssets) {
+        const asset = await controller.adoptCloudAsset(job)
+        let keyDoubtful: boolean | undefined
+        if ((job.variant?.stem ?? 'mix') === 'mix') {
+          const buffer = controller.decodedAudio(asset.id)
+          if (buffer) {
+            const channels = Array.from({ length: buffer.numberOfChannels }, (_, i) => buffer.getChannelData(i))
+            keyDoubtful = assessAccompanyKey(downmixMono(channels), buffer.sampleRate, context.key).doubtful === true
+            if (keyDoubtful) doubtful++
+          }
+        }
+        items.push({ asset, job, keyDoubtful })
+        setAccepting({ done: items.length, total: jobAssets.length })
+      }
+      const mounted = mountAccompany(controller.snapshot().session, items, { startS: context.startS })
+      controller.apply(mounted.session, 'Agregar acompañamiento (Lyria 4)')
+      if (doubtful > 0) {
+        controller.notify('warn', `${doubtful === 1 ? '1 variante quedó marcada' : `${doubtful} variantes quedaron marcadas`} con TONALIDAD DUDOSA: su escala no encaja con ${context.key}. Escúchala antes de descartarla.`)
+      }
+      reset()
+    } catch (err) {
+      controller.notify('error', errorText(err, 'No se pudo agregar el acompañamiento a la sesión.'))
+    } finally {
+      setAccepting(null)
+    }
+  }
+
+  const estimate = (variants * JOB_ACCOMPANY_USD_PER_VARIANT).toFixed(2)
+
+  return (
+    <details className="stu-job" data-testid="studio-job-accompany" ref={detailsRef}>
+      <summary>
+        <span>ACOMPAÑAR (BATERÍA Y BAJO)</span>
+        <span className="stu-label">Lyria 4 · URiT</span>
+      </summary>
+      <div className="stu-job-body">
+        <p className="stu-help">
+          Toca batería y bajo sobre un tramo de tu guitarra (4 a 30 s) respetando la tonalidad, el modo y el tempo de la canción. Cada variante entra como toma en la pista Acompañamiento, con su batería y su bajo en pistas aparte (en silencio).
+        </p>
+        {clips.length === 0 ? (
+          <p className="stu-help">Graba o importa primero un clip de audio WAV.</p>
+        ) : (
+          <>
+            <label className="stu-form-row">
+              <span className="stu-label">Clip de referencia</span>
+              <select className="stu-field" value={clipId} disabled={!idle} onChange={(event) => setPicked(event.target.value)} data-testid="studio-accompany-clip">
+                {clips.map(({ track, clip }) => (
+                  <option key={clip.id} value={clip.id}>
+                    {track.name} · {formatTimecode(clip.startS)} ({clip.lengthS.toFixed(1)} s)
+                  </option>
+                ))}
+              </select>
+            </label>
+            {!isWav && <p className="stu-help" data-testid="studio-accompany-not-wav">Este clip no es WAV: URiT solo recorta WAV PCM.</p>}
+            {tooShort && <p className="stu-help">El clip dura menos de {JOB_ACCOMPANY_SECONDS_MIN} s.</p>}
+            <div className="stu-form-grid">
+              <label className="stu-form-row">
+                <span className="stu-label">Desde (s, dentro del clip)</span>
+                <input className="stu-field" type="number" min={0} step={0.5} value={fromS} disabled={!idle} onChange={(event) => setFromS(Math.max(0, Number(event.target.value) || 0))} data-testid="studio-accompany-from" />
+              </label>
+              <label className="stu-form-row">
+                <span className="stu-label">Duración (s)</span>
+                <input className="stu-field" type="number" min={JOB_ACCOMPANY_SECONDS_MIN} max={JOB_ACCOMPANY_SECONDS_MAX} step={0.5} value={lengthS} disabled={!idle} onChange={(event) => setLengthS(Number(event.target.value) || JOB_ACCOMPANY_SECONDS_MIN)} data-testid="studio-accompany-length" />
+              </label>
+              <label className="stu-form-row">
+                <span className="stu-label">Tonalidad y modo</span>
+                <input className="stu-field" type="text" maxLength={JOB_ACCOMPANY_MAX_KEY} placeholder="A mixolydian" value={keyValue} disabled={!idle} onChange={(event) => setKey(event.target.value)} data-testid="studio-accompany-key" />
+              </label>
+              <label className="stu-form-row">
+                <span className="stu-label">BPM</span>
+                <input className="stu-field" type="number" min={STUDIO_BPM_MIN} max={STUDIO_BPM_MAX} step={1} value={bpmValue} disabled={!idle} onChange={(event) => setBpm(Number(event.target.value) || session.bpm)} data-testid="studio-accompany-bpm" />
+              </label>
+              <label className="stu-form-row">
+                <span className="stu-label">Variantes</span>
+                <select className="stu-field" value={variants} disabled={!idle} onChange={(event) => setVariants(Number(event.target.value))} data-testid="studio-accompany-variants">
+                  {Array.from({ length: JOB_ACCOMPANY_VARIANTS_MAX }, (_, i) => i + 1).map((n) => (
+                    <option key={n} value={n}>{n}</option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <label className="stu-form-row">
+              <span className="stu-label">Estilo</span>
+              <textarea className="stu-field" rows={2} maxLength={STUDIO_MAX_PROMPT} placeholder="Funk rock, batería ajustada, bajo redondo" value={prompt} disabled={!idle} onChange={(event) => setPrompt(event.target.value)} data-testid="studio-accompany-prompt" />
+            </label>
+            <p className="stu-help" data-testid="studio-accompany-estimate">
+              Costo aproximado: USD {estimate} ({variants} × {JOB_ACCOMPANY_USD_PER_VARIANT.toFixed(2)}). Antes de gastar se pide la cotización y tu confirmación.
+            </p>
+          </>
+        )}
+        {idle && (
+          <button
+            type="button"
+            className="stu-btn"
+            data-tone="primary"
+            disabled={!canRun || !clipId || !isWav || tooShort || !prompt.trim() || !keyValue.trim()}
+            onClick={() => launch()}
+            data-testid="studio-accompany-start"
+          >
+            <Sparkles size={13} />
+            ACOMPAÑAR...
+          </button>
+        )}
+        <JobFlowView flow={flow} provider="Lyria 4 + Demucs (URiT)" onConfirm={() => void confirm()} onCancel={reset} onRetry={() => launch()} onResume={() => void resume()} onForget={forget} testId="studio-accompany" />
+        {flow.kind === 'done' && (
+          <div className="stu-result" data-testid="studio-accompany-result">
+            <strong>{result && mixCount > 0 ? `${mixCount === 1 ? '1 VARIANTE' : `${mixCount} VARIANTES`} DE ACOMPAÑAMIENTO` : 'El trabajo terminó sin devolver audio.'}</strong>
+            <span className="stu-help">
+              Entran alineadas en {formatTimecode(flow.prepared.context.startS)}. Al agregarlas se estima la tonalidad de cada mezcla y se marca TONALIDAD DUDOSA la que no encaje con {flow.prepared.context.key}.
+            </span>
+            <div className="stu-actions" data-align="end">
+              <button type="button" className="stu-btn" data-tone="ghost" disabled={accepting !== null} onClick={reset}>
+                DESCARTAR
+              </button>
+              {result && mixCount > 0 && (
+                <button type="button" className="stu-btn" data-tone="primary" disabled={accepting !== null} onClick={() => void accept(result, flow.prepared.context)} data-testid="studio-accompany-accept">
+                  <Check size={13} />
+                  {accepting ? `AGREGANDO ${accepting.done}/${accepting.total}...` : 'AGREGAR A LA SESIÓN'}
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </details>
+  )
+}
+
+// ---------------------------------------------------------------------------
 // Panel
 // ---------------------------------------------------------------------------
 
@@ -2713,6 +2986,7 @@ export const StudioJobsPanel: React.FC<JobsPanelProps> = ({ controller, onOpenAs
       <MasterSection controller={controller} canRun={canRun} hasAudio={hasAudio} />
       <SeparateSection controller={controller} session={session} canRun={canRun} />
       <IsolateSection controller={controller} session={session} selectedClipId={snap.selectedClipId} canRun={canRun} />
+      <AccompanySection controller={controller} session={session} selectedClipId={snap.selectedClipId} canRun={canRun} />
       <GenerateSection controller={controller} session={session} canRun={canRun} />
       <SfxSection controller={controller} session={session} canRun={canRun} />
       <AssistSection controller={controller} session={session} canRun={canRun} hasAudio={hasAudio} />

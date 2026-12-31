@@ -259,6 +259,10 @@ function applyOne(doc: SessionDocument, call: StudioOpCall, idx: number, deps: S
   const op = call.op;
   const args: Raw = isObj(call.args) ? call.args : {};
 
+  if (op === 'launch_accompany') {
+    throw new StudioOpError(idx, op, 'unsupported_server_op',
+      'launch_accompany es un trabajo de pago del Hub; por MCP usa bandait_trabajo_lanzar con kind="accompany"');
+  }
   if (UNSUPPORTED_DSP_OPS.has(op)) {
     throw new StudioOpError(
       idx,

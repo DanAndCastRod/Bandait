@@ -3493,6 +3493,11 @@ export class StudioController {
     return jobAssetToSessionAsset(jobAsset, { channels: buffer.numberOfChannels, sampleRate: buffer.sampleRate, durationS: buffer.duration })
   }
 
+  /** Audio ya decodificado en este equipo (p. ej. tras adoptCloudAsset), o null. Solo lectura. */
+  decodedAudio(assetId: string): AudioBuffer | null {
+    return this.decoded.get(assetId) ?? null
+  }
+
   /** Sesion con el audio agregado como una pista nueva con un clip. No aplica: devuelve la sesion. */
   addAssetAsTrack(session: StudioSession, asset: StudioAsset, options: AddAssetAsTrackOptions): StudioSession {
     if (session.tracks.length >= STUDIO_MAX_TRACKS) throw new Error(`El Estudio admite hasta ${STUDIO_MAX_TRACKS} pistas por sesión.`)

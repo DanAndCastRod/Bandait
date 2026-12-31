@@ -948,6 +948,7 @@ datos, reproduce, graba, exporta, guarda, borra la sesión ni lanza trabajos con
 | `auto_master_session` | `master.auto` | Aplica cadena de masterización DSP local sobre el bus master por perfil LUFS/dBTP |
 | `unmask_mix_tracks` | `mix.unmask` | Ejecuta el optimizador matemático anti-enmascaramiento espectral en bandas Bark |
 | `generate_click_guide` | `studio.click_guide` | Genera pista de metrónomo acentuado alineada al compás y estructura |
+| `launch_accompany` | `studio.accompany` | Prepara un acompañamiento (batería y bajo) con Lyria 4 sobre un clip de audio: el Hub cotiza y el usuario confirma el costo antes de gastar (4.9) |
 
 Reglas de aplicación en el Hub:
 
@@ -1226,12 +1227,41 @@ Nombres de stems: `vocals`, `drums`, `bass`, `other`, `guitar`, `piano`, con los
   `"demucs"`; las pistas generadas por acompañamiento condicionado llevan `"urit"`.
 - **Trabajo `accompany` (`POST .../jobs`):** genera una pista instrumental condicionada por un
   tramo de audio real de `assets/` a través de URiT IA (`POST {URIT_AI_URL}/v1/audio/accompany` y
-  `GET {URIT_AI_URL}/v1/audio/accompany/{id}`, modelos en Replicate `musicgen_melody` por defecto o
-  `stable_audio`, variable `STUDIO_ACCOMPANY_MODEL`).
-  - Cuerpo: `{ kind: "accompany", asset_id, offset_s, duration_s (4..30), prompt, bpm, key, model? }`.
-  - Exige `URIT_AI_TOKEN` y `STUDIO_INPUT_URL_KEY` (entrega la URL firmada de 3.4 a URiT). Tarifa
-    por minuto de audio generado: `STUDIO_RATE_ACCOMPANY_USD_PER_MIN` (por defecto `0.06`), ajustada
-    al `usage.estimated_usd` informado por URiT al terminar.
+  `GET {URIT_AI_URL}/v1/audio/accompany/{id}`, contrato de URiT IA 4C desde urit-ai 0.7.0). Modelo
+  unico `lyria_4` (Lyria 4 en Replicate + Demucs `htdemucs`), valor por omision de
+  `STUDIO_ACCOMPANY_MODEL`. `musicgen_melody` y `stable_audio` quedan retirados: URiT responde 422
+  `model_not_allowed` y el Worker los rechaza con 400 `bad_job` (Worker 1.12.0).
+  - Cuerpo: `{ kind: "accompany", asset_id, offset_s, duration_s (4..30), prompt, bpm (40..260),
+    key, variants?, model? }`.
+  - `key` (1..32 caracteres) y `bpm` obligatorios: sin ellos Lyria no respeta la armonia. `key`
+    admite modo (`"A mixolydian"`, `"F# minor"`, `"Am"`); `key: null` o vacia es 400 `bad_job`. Bandait manda la
+    tonalidad/modo de la cancion; ni el Worker ni URiT la miden.
+  - `variants` entero 1..3, por omision 2: una prediccion de Lyria por variante con semillas
+    distintas. `model` opcional, solo `"lyria_4"`.
+  - El audio fuente debe ser WAV PCM (URiT recorta por bytes; otro formato da `wav_required` y el
+    trabajo falla al lanzarlo).
+  - Exige `URIT_AI_TOKEN` y `STUDIO_INPUT_URL_KEY` (entrega la URL firmada de 3.4 a URiT).
+  - Tarifa: `STUDIO_RATE_ACCOMPANY_USD_PER_VARIANT` (por defecto `0.13`) por variante pedida; la
+    reserva se ajusta al `usage.estimated_usd` informado por URiT al terminar (unos USD 0,10 de
+    Lyria mas Demucs por variante). Reemplaza a `STUDIO_RATE_ACCOMPANY_USD_PER_MIN`.
+  - Resultado (`GET .../jobs/{job}` en `SUCCEEDED`): `assets[]` como en v1, uno por salida que
+    URiT entrego en `outputs.variants[{index, seed, mix, drums, bass}]`. Cada asset de
+    `accompany` lleva ademas `variant: { index (0..2), seed (entero o null), stem: "mix" | "drums"
+    | "bass" }`. `mix` tiene `kind: "generated"`, `role: null` y etiqueta `"Acompanamiento vN"`;
+    `drums` y `bass` tienen `kind: "stem"`, `role` `"drums"`/`"bass"` y etiquetas `"Bateria vN"` /
+    `"Bajo vN"` (N = index + 1). Todas con `source.provider: "urit"`. Una variante cuyo Demucs fallo
+    trae solo `mix`. Las variantes sin mezcla (`variant_errors` de URiT) no generan assets; el
+    trabajo falla solo si ninguna salio. Un URiT anterior que solo da `outputs.accompaniment` se
+    lee como la variante 0 con `seed: null`.
+  - Montaje (Hub y `bandait_trabajo_estado` con `auto_mount`): las mezclas entran como tomas de un
+    mismo `take_group` en una pista "Acompanamiento" (suena la variante 0); la bateria y el bajo de
+    cada variante entran en pistas propias con `role` `drums`/`bass`, en silencio (`mute`), para no
+    duplicar lo que ya suena en la mezcla. El Hub estima la tonalidad de cada mezcla en el navegador
+    (croma + perfiles de Krumhansl) y, si la escala estimada no coincide con la escala completa del
+    modo pedido, agrega " · TONALIDAD DUDOSA" a la etiqueta del asset. No se borra nada: decide el
+    oido.
+  - Copiloto: la herramienta de chat `launch_accompany` no gasta por si sola; el Hub la convierte en
+    una cotizacion del panel ACOMPANAR que el usuario confirma con el costo a la vista.
 - **Subida firmada para agentes MCP (`PUT /v1/studio-upload/{scope}/{uuid}/{session}/{file}?exp=<unix>&sig=<hex>`):**
   emitida por `bandait_asset_importar` (MCP Etapa 3) con HMAC-SHA256 y separación de dominio
   `"upload\n{path}\n{exp}"` (distinta de `studio-input`, por lo que una URL de lectura nunca sirve
@@ -1277,8 +1307,8 @@ Nombres de stems: `vocals`, `drums`, `bass`, `other`, `guitar`, `piano`, con los
 | `STUDIO_RATE_BRIEF_LISTEN_USD`, `STUDIO_RATE_BRIEF_USD` | variables | tarifas de `brief` (4.7): por tramo escuchado y por la síntesis. `brief` también exige `STUDIO_CHAT_LISTEN` = `"1"` |
 | `STUDIO_RATE_DEMUCS_USD_PER_MIN` | variable | tarifa de `separate` con `demucs` (4.8), por minuto de audio |
 | `STUDIO_DEMUCS_MODEL` | variable | modelo de Demucs: `htdemucs_ft` (por defecto) o `htdemucs_6s` |
-| `STUDIO_RATE_ACCOMPANY_USD_PER_MIN` | variable | tarifa de `accompany` (4.9), por minuto de audio generado (por defecto `0.06`) |
-| `STUDIO_ACCOMPANY_MODEL` | variable | modelo de `accompany`: `musicgen_melody` (por defecto) o `stable_audio` |
+| `STUDIO_RATE_ACCOMPANY_USD_PER_VARIANT` | variable | tarifa de `accompany` (4.9), por variante pedida (por defecto `0.13`); se ajusta al costo real de URiT |
+| `STUDIO_ACCOMPANY_MODEL` | variable | modelo de `accompany`: solo `lyria_4` (por defecto); otro valor se ignora |
 | `ELEVENLABS_API_KEY` | secreto | clave de API de ElevenLabs para `generate` (`music_v1`), `sfx`, `isolate` y `voice_guide` TTS (4.10) |
 | `ELEVENLABS_MUSIC_MODEL`, `ELEVENLABS_VOICE_ID` | variables | modelo musical (`music_v1`) y voz TTS por defecto de ElevenLabs |
 | `STUDIO_RATE_ELEVENLABS_MUSIC_USD_PER_MIN`, `STUDIO_RATE_ELEVENLABS_SFX_USD`, `STUDIO_RATE_ELEVENLABS_ISOLATE_USD_PER_MIN`, `STUDIO_RATE_ELEVENLABS_TTS_USD_PER_1K_CHARS` | variables | tarifas de reserva/gasto de los trabajos ElevenLabs (4.10) |

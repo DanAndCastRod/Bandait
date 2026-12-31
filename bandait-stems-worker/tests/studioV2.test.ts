@@ -135,7 +135,7 @@ test('documento: el fixture v2 valida y vuelve identico; el v1 se guarda como v1
   assert.equal(v1.version, 1);
   assert.ok(!('markers' in v1));
   assert.ok(!('kind' in v1.tracks[0]));
-  assert.equal(VERSION, '1.11.0');
+  assert.equal(VERSION, '1.12.0');
 
   // Tolerancias: markers ausente es [], parametros ausentes toman el valor de la tabla, las notas y
   // las marcas salen ordenadas.
@@ -241,7 +241,7 @@ test('documento v2: PUT guarda un v2 tal cual llega (normalizado) y comprueba co
 // --------------------------------------------------------------------------- herramientas
 
 test('herramientas: la lista que se manda al modelo es la del fixture, sin command_id', () => {
-  assert.equal(CHAT_TOOLS.length, 23);
+  assert.equal(CHAT_TOOLS.length, 24);
   assert.deepEqual(CHAT_TOOLS, TOOLS.tools.map((t: Record<string, unknown>) => ({ name: t.name, description: t.description, parameters: t.parameters })));
   for (const t of CHAT_TOOLS) assert.match(t.name, /^[A-Za-z_][A-Za-z0-9_.-]{0,63}$/);
   assert.equal(classifyToolCall({ name: 'set_track_mix', arguments: { track_id: 'trk_1', volume_db: -3 } }), 'ok');
@@ -462,7 +462,7 @@ test('chat con gemini directo: functionDeclarations, firma de pensamiento ida y 
   const sent = bodies[0] as { contents: { role: string; parts: Record<string, unknown>[] }[]; tools: { functionDeclarations: Record<string, unknown>[] }[]; toolConfig?: unknown };
   assert.deepEqual(sent.contents[1].parts[1], { functionCall: { name: 'set_track_mix', args: { track_id: 'trk_1', volume_db: -3 } }, thoughtSignature: 'firma-opaca' });
   assert.deepEqual(sent.contents[2], { role: 'user', parts: [{ functionResponse: { name: 'set_track_mix', response: { status: 'applied', message: 'Aplicado.' } } }] });
-  assert.equal(sent.tools[0].functionDeclarations.length, 23);
+  assert.equal(sent.tools[0].functionDeclarations.length, 24);
   assert.deepEqual(sent.tools[0].functionDeclarations[0], { name: CHAT_TOOLS[0].name, description: CHAT_TOOLS[0].description, parametersJsonSchema: providerSchema(CHAT_TOOLS[0].parameters) });
   assert.ok(!('toolConfig' in sent), 'auto: sin toolConfig');
   const done = await get('job_t1');

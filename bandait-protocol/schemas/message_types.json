@@ -555,6 +555,33 @@
             "additionalProperties": false
           }
         },
+        "youtube_ref": {
+          "type": "object",
+          "description": "Optional (2026-12-30): YouTube reference recording to study a cover. Absent = none.",
+          "required": [
+            "video_id",
+            "title",
+            "channel",
+            "start_s"
+          ],
+          "properties": {
+            "video_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]{11}$"
+            },
+            "title": {
+              "type": "string"
+            },
+            "channel": {
+              "type": "string"
+            },
+            "start_s": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "additionalProperties": false
+        },
         "content_etag": {
           "type": "string",
           "minLength": 1

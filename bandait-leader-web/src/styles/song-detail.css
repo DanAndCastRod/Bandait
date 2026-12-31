@@ -613,12 +613,62 @@
   }
 }
 
+/* Referencia para estudiar (SongReferenceSection.tsx) */
+.sd-ref-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.sd-ref-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sd-ref-input {
+  flex: 1 1 200px;
+  min-width: 0;
+  min-height: 40px;
+  padding: 0 12px;
+  border: 1px solid var(--b-line);
+  border-radius: var(--b-radius-field);
+  background: var(--b-bg, #000);
+  color: var(--b-text);
+  font: inherit;
+  font-size: 13px;
+  transition: border-color 160ms ease-out;
+}
+.sd-ref-input:focus-visible {
+  outline: 2px solid var(--b-accent);
+  outline-offset: 1px;
+}
+.sd-ref-hit {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.sd-ref-hit img,
+.sd-ref-thumb {
+  flex: 0 0 96px;
+  width: 96px;
+  height: 54px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: var(--b-card);
+}
+.sd-ref-hit-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sd {
     animation: none;
   }
   .sd-toggle button,
-  .sd-list-button {
+  .sd-list-button,
+  .sd-ref-input {
     transition: none;
   }
 }

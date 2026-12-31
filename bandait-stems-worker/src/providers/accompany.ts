@@ -1,18 +1,18 @@
-// `accompany` condicionado por audio en GPU (Replicate administrado por URiT IA, `/v1/audio/accompany`).
-// Patron gemelo de `providers/demucs.ts`: Bandait entrega una URL firmada temporal del audio de
-// referencia (`signedInputUrl`, STUDIO_V2.md 3.4) junto con el prompt, BPM, tonalidad y ventana
-// `[offset_s, duration_s]` para que modelos condicionados por audio (ej. `musicgen_melody` o
-// `stable_audio` en Replicate) generen una pista acompanante bloqueada a la armonia y fase reales.
+// `accompany` con Lyria 4 + Demucs en Replicate, administrado por URiT IA (`/v1/audio/accompany`,
+// contrato URiT 4C, urit-ai 0.7.0). Patron gemelo de `providers/demucs.ts`: Bandait entrega una URL
+// firmada temporal del WAV de referencia (`signedInputUrl`, STUDIO_V2.md 3.4) con el prompt, BPM,
+// tonalidad/modo y ventana `[offset_s, duration_s]`; URiT devuelve N variantes, cada una con su
+// mezcla y, si Demucs salio, su bateria y su bajo (STUDIO_V2.md 4.9).
 //
 // Contrato con URiT IA:
 //   POST {URIT_AI_URL}/v1/audio/accompany      Idempotency-Key: <job_id>.<intento>
 //        {task: "studio_accompany", input: {url, content_type, size_bytes, offset_s, duration_s},
-//         prompt, bpm, key, model, output_format: "wav"}
+//         prompt, bpm, key, model: "lyria_4", output_format: "wav", variants: 1..3}
 //        202 {id: "acc_...", status, model, usage: {estimated_usd}}
 //   GET  {URIT_AI_URL}/v1/audio/accompany/{id}
 //        {id, status: queued|running|succeeded|failed|canceled, model,
-//         outputs?: {accompaniment: {url, content_type, size_bytes}}, error?, detail?,
-//         usage: {estimated_usd}}
+//         outputs?: {accompaniment, variants: [{index, seed, mix, drums?, bass?, error?}]},
+//         variant_errors?, error?, detail?, usage: {estimated_usd}}
 
 import { ProviderError, readModel } from './types.ts';
 import type { AsyncPoll, ProviderMeta } from './types.ts';
@@ -20,7 +20,11 @@ import { readEstimatedUsd, uritAiUrl, uritHeaders, uritMeta } from './urit.ts';
 import { inputUrlKey } from '../studioInput.ts';
 import type { Env, FetchLike } from '../types.ts';
 
-export const ACCOMPANY_MODELS = ['musicgen_melody', 'stable_audio'] as const;
+export const ACCOMPANY_MODELS = ['lyria_4'] as const;
+export const ACCOMPANY_STEMS = ['mix', 'drums', 'bass'] as const;
+export type AccompanyStem = (typeof ACCOMPANY_STEMS)[number];
+export const ACCOMPANY_VARIANTS_MAX = 3;
+export const ACCOMPANY_VARIANTS_DEFAULT = 2;
 export type AccompanyModel = (typeof ACCOMPANY_MODELS)[number];
 
 const TASK = 'studio_accompany';
@@ -29,7 +33,7 @@ const CALL_TIMEOUT_MS = 20000;
 
 export function accompanyModel(env: Env, requested?: string | null): AccompanyModel {
   const pick = (requested || env.STUDIO_ACCOMPANY_MODEL || '').trim();
-  return (ACCOMPANY_MODELS as readonly string[]).includes(pick) ? (pick as AccompanyModel) : 'musicgen_melody';
+  return (ACCOMPANY_MODELS as readonly string[]).includes(pick) ? (pick as AccompanyModel) : 'lyria_4';
 }
 
 function token(env: Env): string {
@@ -56,7 +60,8 @@ export interface AccompanyLaunch {
   durationS: number;
   prompt: string;
   bpm: number;
-  key: string | null;
+  key: string;
+  variants: number;
   model?: AccompanyModel;
 }
 
@@ -97,6 +102,7 @@ export async function launchAccompany(
         key: launch.key,
         model,
         output_format: OUTPUT_FORMAT,
+        variants: launch.variants,
       }),
     });
   } catch {
@@ -151,13 +157,57 @@ export async function pollAccompany(env: Env, fetchFn: FetchLike, externalId: st
   if (job.status === 'canceled') return { kind: 'failed', message: CANCELED_TEXT, detail };
   if (job.status !== 'succeeded') return { kind: 'running' };
 
-  const base = `${uritAiUrl(env)}/`;
+  const result = readAccompanyOutputs(job.outputs, `${uritAiUrl(env)}/`);
+  return { kind: 'succeeded', result, costUsd: readEstimatedUsd(job) };
+}
+
+/** Nombre de la salida de una variante en el resultado del sondeo: `variant_<index>_<stem>`. */
+export function accompanyOutputName(index: number, stem: AccompanyStem): string {
+  return `variant_${index}_${stem}`;
+}
+
+/** Lee `variant_<index>_<stem>`, o null. */
+export function parseAccompanyOutputName(name: string): { index: number; stem: AccompanyStem } | null {
+  const m = /^variant_([0-2])_(mix|drums|bass)$/.exec(name);
+  return m ? { index: Number(m[1]), stem: m[2] as AccompanyStem } : null;
+}
+
+/**
+ * Salidas de URiT a `{ variant_<i>_<stem>: url, seeds: { "<i>": seed | null } }`. Solo URLs de
+ * URiT (las baja el Worker con su token). Un URiT anterior que solo da `accompaniment` cuenta
+ * como la variante 0 sin semilla. Una variante sin mezcla se ignora (va en `variant_errors`).
+ */
+export function readAccompanyOutputs(outputs: unknown, base: string): Record<string, unknown> {
   const result: Record<string, unknown> = {};
-  if (job.outputs && typeof job.outputs === 'object' && !Array.isArray(job.outputs)) {
-    for (const [name, out] of Object.entries(job.outputs as Record<string, unknown>)) {
-      const url = (out as { url?: unknown } | null)?.url;
-      if (typeof url === 'string' && url.startsWith(base)) result[name.toLowerCase()] = url;
+  const seeds: Record<string, number | null> = {};
+  if (!outputs || typeof outputs !== 'object' || Array.isArray(outputs)) return result;
+  const out = outputs as { variants?: unknown; accompaniment?: unknown };
+  const urlOf = (v: unknown): string | null => {
+    const url = (v as { url?: unknown } | null)?.url;
+    return typeof url === 'string' && url.startsWith(base) ? url : null;
+  };
+  if (Array.isArray(out.variants)) {
+    for (const raw of out.variants) {
+      if (!raw || typeof raw !== 'object') continue;
+      const v = raw as Record<string, unknown>;
+      const index = v.index;
+      if (typeof index !== 'number' || !Number.isInteger(index) || index < 0 || index >= ACCOMPANY_VARIANTS_MAX) continue;
+      const mix = urlOf(v.mix);
+      if (!mix) continue;
+      for (const stem of ACCOMPANY_STEMS) {
+        const url = stem === 'mix' ? mix : urlOf(v[stem]);
+        if (url) result[accompanyOutputName(index, stem)] = url;
+      }
+      seeds[String(index)] = typeof v.seed === 'number' && Number.isSafeInteger(v.seed) ? v.seed : null;
     }
   }
-  return { kind: 'succeeded', result, costUsd: readEstimatedUsd(job) };
+  if (Object.keys(seeds).length === 0) {
+    const legacy = urlOf(out.accompaniment);
+    if (legacy) {
+      result[accompanyOutputName(0, 'mix')] = legacy;
+      seeds['0'] = null;
+    }
+  }
+  if (Object.keys(seeds).length) result.seeds = seeds;
+  return result;
 }

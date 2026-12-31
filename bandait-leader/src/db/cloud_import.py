@@ -38,6 +38,7 @@ from src.db.models import (
     migrate_db,
     setlist_song_association,
 )
+from src.domain.models import YoutubeRef
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +131,14 @@ def _song_values(song, band_id: str) -> dict:
         "beats_per_bar": song.beats_per_bar,
         "beat_unit": song.beat_unit,
         "camelot": song.camelot,
+        "youtube_ref": _youtube_ref_json(song.extra.get("youtubeRef")),
     }
+
+
+def _youtube_ref_json(raw: object) -> str:
+    """Hub ``youtubeRef`` (WORKSPACE_V2 2) as wire JSON for songs.youtube_ref; "" = none."""
+    ref = YoutubeRef.parse(raw)
+    return json.dumps(ref.to_wire(), ensure_ascii=False, sort_keys=True) if ref else ""
 
 
 def _apply(conn, content) -> ImportReport:

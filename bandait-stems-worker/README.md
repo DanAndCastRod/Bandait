@@ -411,7 +411,7 @@ Variables (en `wrangler.jsonc`, públicas): `SUPABASE_URL`, `SUPABASE_ANON_KEY`,
 `MUSICAI_MASTER_WORKFLOW`, `MUSICAI_MASTER_LUFS_PARAM`, `ASSIST_PROVIDER` (`urit`; también `gemini` o `anthropic`), `URIT_AI_URL` (`https://ai.urit.services`), `URIT_AI_CONSUMER` (`bandait`),
 `ASSIST_MODEL` (vacío: con `urit` manda la cadena de modelos de URiT; con `gemini`, `gemini-flash-latest`; con `anthropic`, `claude-sonnet-5-5`), `STUDIO_MONTHLY_BUDGET_USD`,
 `STUDIO_GLOBAL_MONTHLY_BUDGET_USD`, `STUDIO_SPENDER_UIDS` y, opcionales,
-`LYRIA_CLIP_MODEL`, `LYRIA_SONG_MODEL`, `STUDIO_DEMUCS_MODEL` (`htdemucs_ft` por defecto, o `htdemucs_6s`), `STUDIO_ACCOMPANY_MODEL` (`musicgen_melody` o `stable_audio`) y las tarifas `STUDIO_RATE_*` (entre ellas `STUDIO_RATE_DEMUCS_USD_PER_MIN`, 0.04, y `STUDIO_RATE_ACCOMPANY_USD_PER_MIN`, 0.06).
+`LYRIA_CLIP_MODEL`, `LYRIA_SONG_MODEL`, `STUDIO_DEMUCS_MODEL` (`htdemucs_ft` por defecto, o `htdemucs_6s`), `STUDIO_ACCOMPANY_MODEL` (solo `lyria_4`) y las tarifas `STUDIO_RATE_*` (entre ellas `STUDIO_RATE_DEMUCS_USD_PER_MIN`, 0.04, y `STUDIO_RATE_ACCOMPANY_USD_PER_VARIANT`, 0.13 por variante).
 
 Secretos (nunca en el repositorio; `npx wrangler secret put <NOMBRE>`). El navegador no recibe
 ninguno:

@@ -1,5 +1,6 @@
 """SQLAlchemy ORM models for Bandait Leader."""
 
+import json
 import logging
 import os
 import sqlite3
@@ -127,6 +128,8 @@ class Song(Base):
     beats_per_bar: Mapped[int] = mapped_column(Integer, default=4)
     beat_unit: Mapped[int] = mapped_column(Integer, default=4)
     camelot: Mapped[str] = mapped_column(String, default="")
+    # Hub youtubeRef as wire JSON ({"video_id", "title", "channel", "start_s"}); "" = none.
+    youtube_ref: Mapped[str] = mapped_column(Text, default="")
 
     setlists: Mapped[List["Setlist"]] = relationship(
         secondary=setlist_song_association,
@@ -549,7 +552,7 @@ def load_setlist_entries(session, setlist_id: str) -> List[dict]:
         text(
             "SELECT s.id, s.title, s.bpm, ss.transition_mode, ss.count_in_bars, "
             "ss.count_in_voice, ss.gap_sec, ss.show_key, ss.show_bpm, s.key, s.artist, "
-            "s.beats_per_bar, s.source, ss.item_cloud_id, ss.notes "
+            "s.beats_per_bar, s.source, ss.item_cloud_id, ss.notes, s.youtube_ref "
             "FROM setlist_songs ss "
             "JOIN songs s ON s.id = ss.song_id "
             "WHERE ss.setlist_id = :sid "
@@ -616,9 +619,23 @@ def load_setlist_entries(session, setlist_id: str) -> List[dict]:
                 "notes": row[14] or "",
                 "total_bars": (start_bar - 1) if song_sections else None,
                 "sections": song_sections,
+                "youtube_ref": _youtube_ref(row[15]),
             }
         )
     return entries
+
+
+def _youtube_ref(raw: object) -> Optional[dict]:
+    """songs.youtube_ref (wire JSON) -> dict, or None when empty or unreadable."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    from src.domain.models import YoutubeRef
+
+    try:
+        ref = YoutubeRef.parse(json.loads(raw))
+    except ValueError:
+        return None
+    return ref.to_wire() if ref else None
 
 
 def list_cloud_setlists(session, band_cloud_id: Optional[str] = None) -> List[dict]:

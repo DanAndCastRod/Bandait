@@ -176,6 +176,7 @@ const SPECS = [
   spec('master.auto', 'Auto-Master local instantáneo (LUFS / True Peak)', 'mezcla', 'global', [], 'auto_master_session'),
   spec('mix.unmask', 'Desenmascarar mezcla por bandas Bark', 'mezcla', 'global', [], 'unmask_mix_tracks'),
   spec('studio.click_guide', 'Generar pista de clic y guía por compases', 'pistas', 'global', [], 'generate_click_guide'),
+  spec('studio.accompany', 'Acompañar un clip con batería y bajo (Lyria 4, de pago)', 'pistas', 'global', [], 'launch_accompany'),
   spec('clip.normalize', 'Normalizar el clip seleccionado (-14 LUFS)', 'edicion', 'timeline', []),
   spec('clip.strip_silence', 'Recortar silencios del clip (Strip Silence)', 'edicion', 'timeline', []),
   spec('clip.reverse', 'Invertir audio en reversa', 'edicion', 'timeline', []),

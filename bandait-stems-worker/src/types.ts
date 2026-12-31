@@ -105,6 +105,11 @@ export interface Env {
   MAX_FILE_MB?: string;
   /** Secret (wrangler secret put): Music AI API key. Without it, analysis answers 503. */
   MUSICAI_API_KEY?: string;
+  /**
+   * Secreto (wrangler secret put): clave de la YouTube Data API v3 para GET /v1/youtube/search
+   * (src/youtube.ts). Sin ella la busqueda responde 503 youtube_not_configured.
+   */
+  YOUTUBE_API_KEY?: string;
   MUSICAI_WORKFLOW?: string;
   /** Workflow that also separates stems (POST .../analysis?separate=1). */
   MUSICAI_SPLIT_WORKFLOW?: string;
@@ -186,9 +191,9 @@ export interface Env {
   STUDIO_RATE_DEMUCS_USD_PER_MIN?: string;
   /** Modelo de Demucs en URiT IA: `htdemucs_ft` (por defecto) o `htdemucs_6s`. */
   STUDIO_DEMUCS_MODEL?: string;
-  /** `accompany` condicionado por audio en URiT IA / Replicate: por minuto (por defecto 0.06). */
-  STUDIO_RATE_ACCOMPANY_USD_PER_MIN?: string;
-  /** Modelo de acompañamiento condicionado por audio en URiT IA: `musicgen_melody` (por defecto) o `stable_audio`. */
+  /** `accompany` (Lyria 4 + Demucs en URiT IA): por variante pedida (por defecto 0.13). */
+  STUDIO_RATE_ACCOMPANY_USD_PER_VARIANT?: string;
+  /** Modelo de acompañamiento en URiT IA: solo `lyria_4` (por defecto). */
   STUDIO_ACCOMPANY_MODEL?: string;
   /** Secreto (wrangler secret put): clave de API de ElevenLabs para Music v1, SFX y Voice Cues In-Ear. */
   ELEVENLABS_API_KEY?: string;

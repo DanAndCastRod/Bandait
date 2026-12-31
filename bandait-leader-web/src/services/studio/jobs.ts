@@ -97,6 +97,7 @@ import type {
   ComposeRole,
   GenerateJobRequest,
   GenerateSectionSpec,
+  AccompanyJobRequest,
   IsolateJobRequest,
   MixMetrics,
   MixSuggestion,
@@ -131,6 +132,14 @@ export const JOB_GENERATE_SECONDS_MIN = 5
 export const JOB_GENERATE_SECONDS_MAX = 240
 export const JOB_SFX_SECONDS_MIN = 0.5
 export const JOB_SFX_SECONDS_MAX = 22
+/** `accompany` (STUDIO_V2.md 4.9): tramo de 4 a 30 s, 1 a 3 variantes. */
+export const JOB_ACCOMPANY_SECONDS_MIN = 4
+export const JOB_ACCOMPANY_SECONDS_MAX = 30
+export const JOB_ACCOMPANY_VARIANTS_MAX = 3
+export const JOB_ACCOMPANY_VARIANTS_DEFAULT = 2
+export const JOB_ACCOMPANY_MAX_KEY = 32
+/** Tarifa por omision del Worker por variante (STUDIO_RATE_ACCOMPANY_USD_PER_VARIANT), solo de referencia: la cotizacion manda. */
+export const JOB_ACCOMPANY_USD_PER_VARIANT = 0.13
 
 // ---------------------------------------------------------------------------
 // Textos
@@ -827,6 +836,7 @@ const KIND_LABELS_V2: Record<StudioJobKindV2, string> = {
   brief: 'Escuchar y escribir prompt',
   sfx: 'Transición o efecto SFX',
   isolate: 'Limpiar voz (De-bleed)',
+  accompany: 'Acompañar con Lyria 4',
 }
 
 const STARTED_TEXT_V2: Record<StudioJobKindV2, string> = {
@@ -837,6 +847,7 @@ const STARTED_TEXT_V2: Record<StudioJobKindV2, string> = {
   brief: 'GEMINI ESTÁ ESCUCHANDO LAS PISTAS...',
   sfx: 'GENERANDO EFECTO EN ELEVENLABS...',
   isolate: 'AISLANDO VOZ EN ELEVENLABS...',
+  accompany: 'LYRIA 4 ESTÁ TOCANDO BATERÍA Y BAJO...',
 }
 
 const FAILED_TEXT_V2: Record<StudioJobKindV2, string> = {
@@ -847,6 +858,7 @@ const FAILED_TEXT_V2: Record<StudioJobKindV2, string> = {
   brief: 'LA ESCUCHA FALLÓ',
   sfx: 'EL EFECTO SFX FALLÓ',
   isolate: 'LA LIMPIEZA VOCAL FALLÓ',
+  accompany: 'EL ACOMPAÑAMIENTO FALLÓ',
 }
 
 /**
@@ -884,6 +896,10 @@ export function jobStatusTextV2(state: StudioJobStateV2): string {
     case 'sfx':
     case 'isolate':
       return state.assets.length === 1 ? 'LISTO: 1 AUDIO NUEVO' : `LISTO: ${state.assets.length} AUDIOS NUEVOS`
+    case 'accompany': {
+      const n = state.assets.filter((a) => (a.variant?.stem ?? 'mix') === 'mix').length
+      return n === 1 ? 'LISTO: 1 VARIANTE' : `LISTO: ${n} VARIANTES`
+    }
     default:
       return jobStatusText(state)
   }
@@ -966,6 +982,24 @@ export function isolateRequestProblem(req: IsolateJobRequest): string | null {
   return null
 }
 
+/** STUDIO_V2.md 4.9. */
+export function accompanyRequestProblem(req: AccompanyJobRequest): string | null {
+  if (!isStudioId(req.assetId)) return 'Falta elegir el clip de audio que se va a acompañar.'
+  if (!between(req.offsetS, 0, STUDIO_MAX_SESSION_SECONDS)) return 'El inicio del tramo no es válido.'
+  if (!between(req.durationS, JOB_ACCOMPANY_SECONDS_MIN, JOB_ACCOMPANY_SECONDS_MAX)) {
+    return `El tramo debe durar entre ${JOB_ACCOMPANY_SECONDS_MIN} y ${JOB_ACCOMPANY_SECONDS_MAX} segundos.`
+  }
+  const prompt = typeof req.prompt === 'string' ? req.prompt.trim() : ''
+  if (prompt.length < 1) return 'Describe el estilo de batería y bajo que quieres.'
+  if (req.prompt.length > STUDIO_MAX_PROMPT) return `La descripción admite hasta ${STUDIO_MAX_PROMPT} caracteres.`
+  if (!between(req.bpm, STUDIO_BPM_MIN, STUDIO_BPM_MAX)) return `El tempo debe estar entre ${STUDIO_BPM_MIN} y ${STUDIO_BPM_MAX} BPM.`
+  const key = typeof req.key === 'string' ? req.key.trim() : ''
+  if (key.length < 1) return 'Indica la tonalidad con su modo (ej. "A mixolydian"): Lyria la necesita para no salirse de la armonía.'
+  if (req.key.length > JOB_ACCOMPANY_MAX_KEY) return `La tonalidad admite hasta ${JOB_ACCOMPANY_MAX_KEY} caracteres.`
+  if (!isInteger(req.variants, 1, JOB_ACCOMPANY_VARIANTS_MAX)) return `Las variantes van de 1 a ${JOB_ACCOMPANY_VARIANTS_MAX}.`
+  return null
+}
+
 /** STUDIO_V2.md 4.3.1 y 4.3.2: forma de la conversacion y tope del resumen. */
 export function chatRequestProblem(req: ChatJobRequest): string | null {
   const bad = (detail: string) => `La conversación con el asistente no es válida: ${detail}`
@@ -1031,6 +1065,8 @@ export function jobRequestProblemV2(req: StudioJobRequestV2): string | null {
       return sfxRequestProblem(req)
     case 'isolate':
       return isolateRequestProblem(req)
+    case 'accompany':
+      return accompanyRequestProblem(req)
     default:
       return jobRequestProblem(req)
   }

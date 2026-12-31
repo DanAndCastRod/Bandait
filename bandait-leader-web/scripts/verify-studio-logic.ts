@@ -3627,9 +3627,9 @@ async function verifyStudioV2() {
     }
   })
 
-  await check('herramientas del asistente: las 23 del fixture tienen su comando con el mismo command_id', () => {
+  await check('herramientas del asistente: las 24 del fixture tienen su comando con el mismo command_id', () => {
     const tools = chatToolsFixture.tools as Array<{ name: string; command_id: string }>
-    assert.equal(tools.length, 23)
+    assert.equal(tools.length, 24)
     for (const tool of tools) {
       const c = specs.find((s) => s.id === tool.command_id)
       assert.ok(c, `falta el comando ${tool.command_id}`)
