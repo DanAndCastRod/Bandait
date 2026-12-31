@@ -32,6 +32,7 @@ import { purgeEvents } from './events.ts';
 import { isInputPath, isUploadPath, serveInput, serveUpload } from './studioInput.ts';
 import { sweepOrphans } from './studioCleanup.ts';
 import { handleMcp } from './mcp.ts';
+import { linkAudio, youtubeSearch } from './youtube.ts';
 import type { Env, ExecutionContextLike, FetchLike, R2Bucket, ScheduledControllerLike, StudioDeps } from './types.ts';
 
 export const VERSION = '1.12.0';
@@ -87,7 +88,7 @@ function corsHeaders(req: Request, env: Env): Record<string, string> {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, PUT, POST, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type, If-Match, If-None-Match, Range',
-    'Access-Control-Expose-Headers': 'Content-Length, ETag, Content-Range, Accept-Ranges',
+    'Access-Control-Expose-Headers': 'Content-Length, ETag, Content-Range, Accept-Ranges, X-Bandait-Filename',
     'Access-Control-Max-Age': '600',
     Vary: 'Origin',
   };
@@ -195,6 +196,9 @@ async function route(req: Request, env: Env, fetchFn: FetchLike, deps: StudioDep
   // URL firmada de un audio del Estudio para URiT IA (STUDIO_V2.md 3.4) o subida firmada MCP Etapa 3: sin token de Supabase.
   if (isInputPath(url.pathname)) return serveInput(req, env, url, deps.now().getTime());
   if (isUploadPath(url.pathname)) return serveUpload(req, env, url, deps.now().getTime());
+  // Referencia de YouTube para covers y audio desde enlace de Drive o Dropbox (src/youtube.ts).
+  if (url.pathname === '/v1/youtube/search') return youtubeSearch(req, env, url, fetchFn);
+  if (url.pathname === '/v1/link-audio') return linkAudio(req, env, url, fetchFn);
   // Estudio (bandait-protocol/STUDIO_V1.md and STUDIO_V2.md): sessions, audio and AI jobs live in src/studio.ts.
   if (/^\/v1\/bands\/[^/]+\/studio(?:\/|$)/.test(url.pathname)) return studioRoute(req, env, url, fetchFn, deps);
   const m =/^\/v1\/bands\/([^/]+)\/songs\/([^/]+)(?:\/(manifest|analysis|files\/([^/]+)))?$/.exec(url.pathname);

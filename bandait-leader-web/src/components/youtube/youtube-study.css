@@ -1,0 +1,165 @@
+/*
+ * Reproductor de estudio de YouTube (YoutubeStudyPlayer.tsx). COPIA IDENTICA en el Hub y en el
+ * follower. Negro OLED; usa los tokens de cada app si existen y cae en valores propios.
+ */
+.yts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: var(--b-text, #f2f2f2);
+}
+
+.yts-frame {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  background: #000;
+  border: 1px solid var(--b-line, #262626);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.yts-host,
+.yts-host > *,
+.yts-host iframe {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
+
+.yts-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 16px;
+  text-align: center;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--b-muted, #a3a3a3);
+  background: rgba(0, 0, 0, 0.92);
+  animation: yts-fade 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@supports ((-webkit-backdrop-filter: blur(6px)) or (backdrop-filter: blur(6px))) {
+  .yts-overlay {
+    background: rgba(0, 0, 0, 0.72);
+    -webkit-backdrop-filter: blur(6px);
+    backdrop-filter: blur(6px);
+  }
+}
+
+.yts-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.yts-title {
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.yts-channel,
+.yts-label,
+.yts-time {
+  font-family: var(--b-mono, ui-monospace, 'JetBrains Mono', monospace);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--b-muted, #a3a3a3);
+}
+
+.yts-time {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+
+.yts-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.yts-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--b-line, #333);
+  border-radius: 999px;
+  background: #000;
+  color: var(--b-text, #f2f2f2);
+  font-family: var(--b-mono, ui-monospace, 'JetBrains Mono', monospace);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-decoration: none;
+  cursor: pointer;
+  transition: transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1), border-color 160ms ease-out, background-color 160ms ease-out;
+}
+
+.yts-btn:hover:not(:disabled) {
+  border-color: var(--b-accent, #e8ff47);
+  transform: scale(1.04);
+}
+
+.yts-btn:focus-visible {
+  outline: 2px solid var(--b-accent, #e8ff47);
+  outline-offset: 2px;
+  transform: scale(1.04);
+}
+
+.yts-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.yts-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.yts-btn[aria-pressed='true'] {
+  background: var(--b-accent, #e8ff47);
+  border-color: var(--b-accent, #e8ff47);
+  color: var(--b-on-accent, #000);
+}
+
+.yts-btn[data-tone='ghost'] {
+  border-color: transparent;
+}
+
+.yts-main {
+  min-width: 96px;
+}
+
+@keyframes yts-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .yts-overlay {
+    animation: none;
+  }
+  .yts-btn,
+  .yts-btn:hover:not(:disabled),
+  .yts-btn:focus-visible,
+  .yts-btn:active:not(:disabled) {
+    transition: none;
+    transform: none;
+  }
+}

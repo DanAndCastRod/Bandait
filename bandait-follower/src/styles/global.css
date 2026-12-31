@@ -1046,6 +1046,73 @@ html, body, #root {
   overflow-wrap: anywhere;
 }
 
+/* Estudio de la cancion (StudyView.tsx): el reproductor de YouTube usa los tokens del tema. */
+.study-view {
+  --b-text: var(--text-primary);
+  --b-muted: var(--text-secondary);
+  --b-line: var(--theme-border);
+  --b-accent: var(--accent-active);
+  --b-on-accent: #000;
+  --b-mono: var(--font-mono);
+}
+
+.study-note {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.study-songs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.study-song {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 1px solid var(--theme-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  cursor: pointer;
+  transition: transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1), border-color 160ms ease-out;
+}
+
+.study-song:hover,
+.study-song:focus-visible {
+  border-color: var(--accent-active);
+  transform: scale(1.04);
+}
+
+.study-song:focus-visible {
+  outline: 2px solid var(--accent-focus, var(--accent-active));
+  outline-offset: 2px;
+}
+
+.study-song[aria-pressed='true'] {
+  background: var(--accent-active);
+  border-color: var(--accent-active);
+  color: #000;
+}
+
+.study-body {
+  width: 100%;
+  max-width: 720px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .study-song,
+  .study-song:hover,
+  .study-song:focus-visible {
+    transition: none;
+    transform: none;
+  }
+}
+
 .setlist-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(min(280px, 100%), 1fr));

@@ -86,7 +86,17 @@ export interface SongContent {
   showKey: string
   totalBars: number | null
   sections: SongSection[]
+  /** Grabacion de referencia de YouTube para estudiar (CONTRACT_V3 9.1 `youtube_ref`); null = sin. */
+  youtubeRef: YoutubeRef | null
   contentEtag: string
+}
+
+/** Solo para la vista de estudio: nunca la usa la tarima ni el metronomo. */
+export interface YoutubeRef {
+  videoId: string
+  title: string
+  channel: string
+  startS: number
 }
 
 export interface LastCommand {

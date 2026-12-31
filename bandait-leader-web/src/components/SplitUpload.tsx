@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { AudioLines, CircleCheck, CloudDownload, FileAudio, RefreshCw, X } from 'lucide-react'
+import { AudioLines, CircleCheck, CloudDownload, FileAudio, Link2, RefreshCw, X } from 'lucide-react'
+import { fetchLinkAudio, youtubeErrorMessage } from '../services/youtubeRef'
 import type { CloudManifest, CloudTarget } from '../services/stemCloud'
 import type { StemSongRecord } from '../services/stemStore'
 import { formatBytes } from '../services/stemImport'
@@ -63,6 +64,8 @@ export const SplitUpload: React.FC<Props> = ({ song, target, cloudStemCount, has
   const jobs = useSplitJobs()
   const [pending, setPending] = useState<File | null>(null)
   const [pickError, setPickError] = useState<string | null>(null)
+  const [link, setLink] = useState('')
+  const [fetchingLink, setFetchingLink] = useState(false)
   /** Trabajo que el musico ya dio por visto (ENTENDIDO): el panel vuelve al inicio. */
   const [dismissedId, setDismissedId] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -131,6 +134,23 @@ export const SplitUpload: React.FC<Props> = ({ song, target, cloudStemCount, has
     else enqueue(file)
   }
 
+  /** Enlace compartido de Drive o Dropbox: el Worker baja el audio y sigue como un archivo local. */
+  const importLink = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!link.trim() || fetchingLink) return
+    setFetchingLink(true)
+    setPickError(null)
+    try {
+      const file = await fetchLinkAudio(target, link)
+      setLink('')
+      pick(file)
+    } catch (err) {
+      setPickError(youtubeErrorMessage(err))
+    } finally {
+      setFetchingLink(false)
+    }
+  }
+
   const reset = () => {
     setPickError(null)
     if (job && !isActive(job.status)) setDismissedId(job.id)
@@ -177,6 +197,26 @@ export const SplitUpload: React.FC<Props> = ({ song, target, cloudStemCount, has
           style={{ display: 'none' }}
         />
       </div>
+
+      {canPick && (
+        <form className="split-link" onSubmit={importLink} aria-label="Importar audio desde un enlace de Drive o Dropbox">
+          <input
+            className="split-link-input"
+            value={link}
+            onChange={(e) => {
+              setLink(e.target.value)
+              setPickError(null)
+            }}
+            placeholder="Enlace de Google Drive o Dropbox"
+            aria-label="Enlace de Google Drive o Dropbox del audio"
+            disabled={fetchingLink}
+            data-testid="split-link-input"
+          />
+          <button type="submit" className="ga-pill" disabled={fetchingLink || !link.trim()} data-testid="split-link-import">
+            <Link2 size={13} /> {fetchingLink ? 'BAJANDO EL AUDIO...' : 'IMPORTAR DESDE ENLACE'}
+          </button>
+        </form>
+      )}
 
       {pending && (
         <div role="alertdialog" aria-label="Reemplazar los stems de la nube" data-testid="split-confirm" className="stx-fade-in split-confirm" ref={confirmRef}>

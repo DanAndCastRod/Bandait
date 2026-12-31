@@ -82,7 +82,7 @@ define(['./workbox-611d2886'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "index.html",
-    "revision": "dc1bbfbb4ac7966cda0f6581b90ea957"
+    "revision": "633ca55f89ecdf6c9f46c4ec8a32db40"
   }, {
     "url": "icon-maskable-512.png",
     "revision": "961bbff372e7e46ebc0e022bb8205595"
@@ -97,21 +97,21 @@ define(['./workbox-611d2886'], (function (workbox) { 'use strict';
     "revision": "542dcfc9757b32ddfbd90a51c7a36982"
   }, {
     "url": "favicon.svg",
-    "revision": "8d754ccb4eec605831822d058f6e5616"
+    "revision": "35118357d2b79ae4c1232d3c9b5130d8"
   }, {
     "url": "apple-touch-icon.png",
     "revision": "b63474384d0290c2d7989f1870f430ab"
   }, {
-    "url": "assets/index-DzukRz7Q.js",
-    "revision": null
-  }, {
-    "url": "assets/index-Dkz1kz2O.js",
-    "revision": null
-  }, {
     "url": "assets/index-DeEg3qc2.js",
     "revision": null
   }, {
-    "url": "assets/index-B4Pocybt.css",
+    "url": "assets/index-CAOZXCrs.js",
+    "revision": null
+  }, {
+    "url": "assets/index-BQVUo-Gv.css",
+    "revision": null
+  }, {
+    "url": "assets/index-BnUG1T6i.js",
     "revision": null
   }, {
     "url": "./icon-192x192.png",
