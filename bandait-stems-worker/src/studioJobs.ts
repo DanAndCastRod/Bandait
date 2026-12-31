@@ -35,12 +35,16 @@ import type { MusicAiKind } from './providers/musicai.ts';
 import { assertDemucsAvailable, demucsModel, demucsOutputHeaders, launchDemucs, pollDemucs } from './providers/demucs.ts';
 import {
   ACCOMPANY_MODELS,
+  ACCOMPANY_VARIANTS_DEFAULT,
+  ACCOMPANY_VARIANTS_MAX,
   accompanyModel,
   accompanyOutputHeaders,
   assertAccompanyAvailable,
   launchAccompany,
+  parseAccompanyOutputName,
   pollAccompany,
   type AccompanyModel,
+  type AccompanyStem,
 } from './providers/accompany.ts';
 import { signedInputUrl } from './studioInput.ts';
 import { gemini, geminiText } from './providers/gemini.ts';
@@ -102,7 +106,7 @@ const PENDING_GRACE_MS = 10 * 60 * 1000;
 const HEADER_PROBE_BYTES = 64 * 1024;
 
 export const DEFAULT_RATES = {
-  masterPerMin: 0.2, separatePerMin: 0.5, demucsPerMin: 0.04, accompanyPerMin: 0.06,
+  masterPerMin: 0.2, separatePerMin: 0.5, demucsPerMin: 0.04, accompanyPerVariant: 0.13,
   lyriaClip: 0.04, lyriaSong: 0.08,
   elevenlabsMusicPerMin: 0.08, elevenlabsSfx: 0.02, elevenlabsCue: 0.005, elevenlabsIsolatePerMin: 0.05,
   assist: 0.05, compose: 0.05, analyzePerMin: 0.8,
@@ -125,6 +129,8 @@ export interface JobAsset {
   id: string; file: string; kind: 'master' | 'stem' | 'generated'; label: string; role: string | null; size: number;
   channels: number | null; sample_rate: number | null; duration_s: number | null;
   source: { provider: string; job_id: string; prompt?: string };
+  /** Solo `accompany` (STUDIO_V2.md 4.9): variante de URiT y su stem. No entra al documento. */
+  variant?: { index: number; seed: number | null; stem: AccompanyStem };
 }
 
 export interface Suggestion {
@@ -146,6 +152,8 @@ interface JobRecord {
   label?: string;
   /** Prompt de generacion para accompany. */
   prompt?: string;
+  /** accompany: semilla de cada variante ("<index>" -> seed), fijada al planear las copias. */
+  seeds?: Record<string, number | null>;
   /** Salida de Music AI -> id de audio reservado. Fijo desde el primer GET: reintentar pisa el mismo objeto. */
   planned?: Record<string, string>;
   /** Salidas ya copiadas a assets/. */
@@ -187,7 +195,10 @@ export interface AccompanyJobRequest {
   duration_s: number;
   prompt: string;
   bpm: number;
-  key: string | null;
+  /** Tonalidad con modo ("A mixolydian"). Obligatoria (URiT 4C). */
+  key: string;
+  /** 1..3, por omision 2. */
+  variants: number;
   model?: AccompanyModel;
 }
 
@@ -392,28 +403,34 @@ export function validateJobRequest(raw: unknown): JobRequest {
     return { kind, metrics: validateMetrics(o.metrics) };
   }
   if (kind === 'accompany') {
-    const withModel = (raw as Raw).model !== undefined;
-    const o = obj(
-      raw,
-      withModel
-        ? ['kind', 'asset_id', 'offset_s', 'duration_s', 'prompt', 'bpm', 'key', 'model']
-        : ['kind', 'asset_id', 'offset_s', 'duration_s', 'prompt', 'bpm', 'key'],
-    );
+    // STUDIO_V2.md 4.9 (Worker 1.12.0): Lyria 4 por URiT 4C. key y bpm obligatorios.
+    const keys = ['kind', 'asset_id', 'offset_s', 'duration_s', 'prompt', 'bpm', 'key'];
+    if ((raw as Raw).model !== undefined) keys.push('model');
+    if ((raw as Raw).variants !== undefined) keys.push('variants');
+    const o = obj(raw, keys);
     const prompt = str(o.prompt, 1, MAX_PROMPT);
     if (!prompt.trim()) bad();
     let model: AccompanyModel | undefined;
-    if (withModel) {
+    if (o.model !== undefined) {
       if (typeof o.model !== 'string' || !(ACCOMPANY_MODELS as readonly string[]).includes(o.model)) bad();
       model = o.model as AccompanyModel;
+    }
+    const key = str(o.key, 1, 32).trim();
+    if (!key) bad();
+    let variants = ACCOMPANY_VARIANTS_DEFAULT;
+    if (o.variants !== undefined) {
+      if (typeof o.variants !== 'number' || !Number.isInteger(o.variants)) bad();
+      variants = num(o.variants, 1, ACCOMPANY_VARIANTS_MAX);
     }
     return {
       kind,
       asset_id: ident(o.asset_id),
       offset_s: num(o.offset_s, 0, MAX_SESSION_SECONDS),
-      duration_s: num(o.duration_s, 1, 240),
+      duration_s: num(o.duration_s, 4, 30),
       prompt,
       bpm: num(o.bpm, 40, 260),
-      key: o.key === null ? null : str(o.key, 1, 12),
+      key,
+      variants,
       ...(model ? { model } : {}),
     };
   }
@@ -487,7 +504,8 @@ export function estimateCost(env: Env, request: JobRequest): { cost: number; sec
     return { cost: round4((request.duration_s / 60) * rate(env.STUDIO_RATE_MASTER_USD_PER_MIN, DEFAULT_RATES.masterPerMin)), seconds: request.duration_s };
   }
   if (request.kind === 'accompany') {
-    return { cost: round4((request.duration_s / 60) * rate(env.STUDIO_RATE_ACCOMPANY_USD_PER_MIN, DEFAULT_RATES.accompanyPerMin)), seconds: request.duration_s };
+    // Reserva por variante (Lyria 4 + Demucs en URiT); al terminar se ajusta al costo real.
+    return { cost: round4(request.variants * rate(env.STUDIO_RATE_ACCOMPANY_USD_PER_VARIANT, DEFAULT_RATES.accompanyPerVariant)), seconds: request.duration_s };
   }
   if (request.kind === 'separate') {
     const perMin = request.provider === 'demucs'
@@ -856,6 +874,7 @@ async function launchAccompanyJob(
     prompt: req.prompt,
     bpm: req.bpm,
     key: req.key,
+    variants: req.variants,
     model: req.model,
   });
 }
@@ -1458,17 +1477,23 @@ async function copyOutput(ctx: StudioContext, record: JobRecord, name: string, u
     if (!stored || stored.size !== length) throw new ApiError(502, 'asset_copy_failed');
   }
   if (record.kind === 'accompany') {
+    // STUDIO_V2.md 4.9: mezcla de la variante como asset generado; bateria y bajo como stems.
+    const parsed = parseAccompanyOutputName(name) ?? { index: 0, stem: 'mix' as const };
+    const n = parsed.index + 1;
+    const mix = parsed.stem === 'mix';
+    const seed = record.seeds?.[String(parsed.index)];
     return {
       id,
       file,
-      kind: 'generated',
-      label: record.label || 'Pista condicionada',
-      role: null,
+      kind: mix ? 'generated' : 'stem',
+      label: mix ? `Acompanamiento v${n}` : parsed.stem === 'drums' ? `Bateria v${n}` : `Bajo v${n}`,
+      role: mix ? null : parsed.stem,
       size: length,
       channels: null,
       sample_rate: null,
       duration_s: null,
       source: { provider: 'urit', job_id: record.job_id, ...(record.prompt ? { prompt: record.prompt } : {}) },
+      variant: { index: parsed.index, seed: typeof seed === 'number' ? seed : null, stem: parsed.stem },
     };
   }
   const stem = STEM_OUTPUTS[name.toLowerCase()];
@@ -1486,7 +1511,15 @@ async function copyOutput(ctx: StudioContext, record: JobRecord, name: string, u
 function audioOutputs(kind: JobKind, result: Record<string, unknown>): [string, string][] {
   const urls = Object.entries(result).filter((e): e is [string, string] => typeof e[1] === 'string' && e[1].startsWith('https://'));
   if (kind === 'separate') return urls.filter(([name]) => STEM_OUTPUTS[name.toLowerCase()]);
-  if (kind === 'accompany') return urls.filter(([, url]) => mayBeAudioUrl(url));
+  if (kind === 'accompany') {
+    // Orden estable: variante 0 primero, y dentro de cada variante mezcla, bateria, bajo.
+    const order = { mix: 0, drums: 1, bass: 2 } as const;
+    return urls
+      .map((e) => ({ e, p: parseAccompanyOutputName(e[0]) }))
+      .filter((x): x is { e: [string, string]; p: { index: number; stem: AccompanyStem } } => x.p !== null)
+      .sort((a, b) => a.p.index - b.p.index || order[a.p.stem] - order[b.p.stem])
+      .map((x) => x.e);
+  }
   // master: una sola salida de audio.
   const candidates = urls.filter(([, url]) => mayBeAudioUrl(url));
   const named = candidates.filter(([name]) => /master/i.test(name));
@@ -1628,6 +1661,9 @@ export async function jobStatus(ctx: StudioContext, jobId: string): Promise<Resp
   record.copied ??= {};
   if (!record.planned) {
     record.planned = Object.fromEntries(outputs.map(([name]) => [name, ctx.deps.newId('ast')]));
+    if (record.kind === 'accompany' && job.result.seeds && typeof job.result.seeds === 'object') {
+      record.seeds = job.result.seeds as Record<string, number | null>;
+    }
     if (!(await save())) return winner();
   }
   const next = outputs.find(([name]) => record.planned![name] && !record.copied![name]);

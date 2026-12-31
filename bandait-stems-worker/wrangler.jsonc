@@ -94,7 +94,7 @@
     //   tramo escuchado) y STUDIO_RATE_BRIEF_USD (0.03 por la sintesis)
     //   separate con demucs (STUDIO_V2.md 4.8): STUDIO_RATE_DEMUCS_USD_PER_MIN (0.04),
     //   STUDIO_DEMUCS_MODEL (htdemucs_ft; o htdemucs_6s, que agrega guitarra y piano)
-    //   accompany (STUDIO_V2.md 4.9): STUDIO_RATE_ACCOMPANY_USD_PER_MIN (0.06),
-    //   STUDIO_ACCOMPANY_MODEL (musicgen_melody; o stable_audio)
+    //   accompany (STUDIO_V2.md 4.9): STUDIO_RATE_ACCOMPANY_USD_PER_VARIANT (0.13),
+    //   STUDIO_ACCOMPANY_MODEL (lyria_4, unico)
   }
 }

@@ -405,6 +405,23 @@ export const STUDIO_ASSISTANT_TOOLS: readonly WireAssistantTool[] = [
       },
     },
   },
+  {
+    name: 'launch_accompany',
+    command_id: 'studio.accompany',
+    description:
+      'Prepara un acompañamiento de batería y bajo con Lyria 4 sobre un clip de audio WAV (4 a 30 s). No gasta: el Hub muestra el costo estimado y el usuario lo confirma. Tonalidad con modo (ej. "A mixolydian") y BPM salen de la sesión si se omiten.',
+    parameters: {
+      type: 'object',
+      properties: {
+        clip_id: ID,
+        prompt: { type: 'string', minLength: 1, maxLength: 1000 },
+        key: { type: 'string', minLength: 1, maxLength: 32 },
+        bpm: { type: 'number', minimum: 40, maximum: 260 },
+        variants: { type: 'integer', minimum: 1, maximum: 3 },
+      },
+      required: ['clip_id', 'prompt'],
+    },
+  },
 ]
 
 const TOOLS_BY_NAME: ReadonlyMap<string, WireAssistantTool> = new Map(STUDIO_ASSISTANT_TOOLS.map((t) => [t.name, t]))
@@ -723,6 +740,11 @@ export function describeToolCall(name: string, args: Readonly<Record<string, unk
       const barsTxt = typeof a.bars === 'number' ? ` de ${a.bars} compases` : ''
       return `Generar pista de clic y guía acentuada${barsTxt}`
     }
+    case 'launch_accompany': {
+      const n = typeof a.variants === 'number' ? a.variants : 2
+      const key = typeof a.key === 'string' && a.key.trim() ? a.key.trim() : (session.key ?? 'tonalidad de la sesión')
+      return `Preparar acompañamiento con Lyria 4 sobre ${clipText(session, a.clip_id)} (${key}, ${n} ${n === 1 ? 'variante' : 'variantes'}): pide confirmar el costo antes de gastar`
+    }
     default:
       return `Herramienta desconocida: ${name}`
   }
@@ -784,6 +806,15 @@ export function toolSessionProblem(name: string, args: Readonly<Record<string, u
       if (typeof a.clip_id === 'string' && findMidiClip(session, a.clip_id)) return null
       if (typeof a.clip_id === 'string' && findClip(session, a.clip_id)) return `"${a.clip_id}" es un clip de audio, no MIDI.`
       return noClip(a.clip_id)
+    }
+    case 'launch_accompany': {
+      const loc = typeof a.clip_id === 'string' ? findClip(session, a.clip_id) : null
+      if (!loc) return typeof a.clip_id === 'string' && findMidiClip(session, a.clip_id) ? `"${a.clip_id}" es un clip MIDI: el acompañamiento necesita un clip de audio.` : noClip(a.clip_id)
+      const asset = session.assets.find((x) => x.id === loc.clip.assetId)
+      if (!asset || !asset.file.toLowerCase().endsWith('.wav')) return 'El acompañamiento necesita un clip WAV: URiT recorta el tramo sin decodificar.'
+      const key = typeof a.key === 'string' ? a.key.trim() : (session.key ?? '')
+      if (!key) return 'Falta la tonalidad con su modo (ej. "A mixolydian"): pásala en key o guárdala en la sesión.'
+      return null
     }
     case 'set_clip_gain': {
       if (typeof a.clip_id === 'string' && findClip(session, a.clip_id)) return null

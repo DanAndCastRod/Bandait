@@ -74,6 +74,7 @@ import { isAutoMasterProfile, isAutoMasterTone } from '../../services/studio/mas
 import type { CommandRegistry, FxSuggestion, HumanizePresetId, KeyValueStorage, QuantizeGrid, SessionMetaPatch, TrackPatch } from '../../services/studio/types'
 import { isStemRole, type StemRole } from '../../services/stemNames'
 import { downloadBlob, type StudioController } from './studioState'
+import { requestAccompany } from '../../services/studio/accompanyRequest'
 
 /** De donde viene la orden: cambia el nombre del paso de deshacer y como se informa un error. */
 export interface StudioCommandCtx {
@@ -749,6 +750,26 @@ export function createStudioCommandRegistry(controller: StudioController, ui: St
         const subRaw = str(args, 'subdivision')
         const subdivision = subRaw === 'eighth' ? 'eighth' : 'quarter'
         await controller.generateClickGuideTrack(bars !== undefined ? Math.round(bars) : undefined, subdivision)
+      },
+    },
+    'studio.accompany': {
+      ...editing,
+      // No gasta: deja el borrador en ACOMPANAR (panel IA), que cotiza y pide confirmar el costo.
+      run: (_ctx, args) => {
+        const clipId = required(str(args, 'clip_id'), 'el clip')
+        const prompt = required(str(args, 'prompt'), 'el estilo')
+        const key = str(args, 'key')
+        const bpm = num(args, 'bpm')
+        const variants = num(args, 'variants')
+        ui.showPanel('jobs')
+        requestAccompany({
+          clipId,
+          prompt,
+          ...(key !== undefined ? { key } : {}),
+          ...(bpm !== undefined ? { bpm } : {}),
+          ...(variants !== undefined ? { variants: Math.round(variants) } : {}),
+        })
+        controller.notify('info', 'ACOMPAÑAR quedó listo en el panel de IA: revisa el costo estimado y confirma para lanzar.')
       },
     },
     'studio.detect_local': {
