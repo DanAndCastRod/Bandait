@@ -2388,3 +2388,24 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
   4. Confirmar con Daniel Castaneda si el bucle A-B se comparte con la banda o queda por músico (hoy por músico).
   5. Revisar con redisenar-lider-bandait, que trabaja en el mismo repo: este cambio toca `StageView.tsx` (un botón), `SongDetail.tsx`, `RehearsalHubView.tsx` y `SplitUpload.tsx`.
 
+
+### [2026-12-30] - accompany con Lyria 4: variantes, tomas, stems y tonalidad dudosa (Worker 1.12.0 + Hub)
+
+* **Sprint / Módulo:** `bandait-protocol/STUDIO_V2.md` 4.9, `bandait-stems-worker`, `bandait-leader-web`, `landing/hub`. Agente Claude Opus 5.5, rama `feat/accompany-lyria4`. Diseño aprobado por Daniel Castaneda: URiT `docs/plans/2026-12-30_plan-accompany-lyria4.md`.
+* **Estado encontrado:** el Worker 1.9.0 lanzaba `accompany` con `musicgen_melody`/`stable_audio` (URiT responde 422 `model_not_allowed`), aceptaba `key: null` y tramos de 1..240 s, cobraba por minuto (0,06) y solo leía `outputs.accompaniment` (una pista). El Hub no tenía ninguna sección de `accompany`.
+* **Acción técnica realizada:**
+  - Contrato primero: 4.9 con `lyria_4` único y por omisión, `variants` 1..3 (2), `key` con modo y `bpm` obligatorios, tramo 4..30 s, assets por variante con `variant {index, seed, stem}`, montaje y herramienta de chat `launch_accompany`. Tabla de variables: `STUDIO_RATE_ACCOMPANY_USD_PER_VARIANT` (0,13) reemplaza a `..._PER_MIN`. Fixture `fixtures/urit_accompany_v1.json` (respuesta 4C de URiT) y la herramienta nueva en `studio_chat_tools_v2.json`.
+  - Worker: `providers/accompany.ts` manda `variants`, lee `outputs.variants` (stems solo si son URLs de URiT; un URiT anterior con solo `accompaniment` cuenta como variante 0). `studioJobs.ts` copia a R2 cada mezcla (`Acompanamiento vN`, generated) y su batería/bajo (`Bateria vN`/`Bajo vN`, stem con rol), `source.provider: "urit"`, reserva por variante ajustada al `usage.estimated_usd`. MCP: `bandait_trabajo_lanzar` e `bandait_inspirar_pista` piden `key` y aceptan `variants`; `auto_mount` arma la pista Acompanamiento con `take_group` y las pistas de stems en silencio. `VERSION` 1.12.0.
+  - Hub: sección ACOMPAÑAR (clip WAV, desde/duración, tonalidad y BPM prellenados de la sesión y editables, variantes, costo aproximado, cotización y confirmación con el flujo de pago existente). `accompanyMount.ts` (tomas + stems silenciados), `keyCheck.ts` (croma + Krumhansl de `dspMath`, compara la escala completa del modo: A mixolidio = notas de D mayor; solo marca si la escala estimada explica claramente mejor el audio) y la etiqueta " · TONALIDAD DUDOSA" en el asset, que el timeline pinta sobre la toma. Copiloto: `launch_accompany` abre el panel de IA y deja un borrador que ACOMPAÑAR cotiza; nunca gasta solo.
+  - URiT 0.7.1 lanza la variante 1 en el POST y el resto después: el Worker solo lee las salidas cuando `status` es `succeeded`, así que un `outputs.variants` incompleto en `running` no se monta.
+* **Decisiones:** stems en silencio (la mezcla ya los trae; sonar ambos duplicaría); la marca va en la etiqueta del asset para no tocar el esquema del documento; reutilizar `detectKeyLocal`/`computeChromaVector` en lugar de un estimador nuevo; reserva 0,13 por variante (URiT reserva 0,15 y liquida con lo real).
+* **Verificación y Pruebas:**
+  - `bandait-stems-worker`: `npm run typecheck` sin errores; `npm test` 141 pass, 0 fail (incluye `tests/accompany.test.ts` y la prueba MCP con el fixture de URiT: 4 assets, costo ajustado 0,2158, pista Acompanamiento con 2 tomas y stems silenciados).
+  - `bandait-leader-web`: `npm run lint` sin errores, `npm run verify:logic` exit 0 (nuevo `verify-studio-accompany.ts`, 11 ok), `npm run build` ok.
+  - E2E `e2e/studio-accompany.leader-web.spec.ts`: 2 passed (lanzar, confirmar costo, montar 4 pistas y marcar solo la variante en Mi bemol; copiloto que solo cotiza). `e2e/studio-v2.leader-web.spec.ts` en serie: 14 passed, 1 failed (la de "chat: ESCUCHAR... vuelve tras recargar", que ya fallaba en main, pendiente de la entrada del 2026-12-21).
+  - No verificado: URiT real (sandbox o producción) con audio de [SIC]; la precisión del estimador sobre mezclas reales de Lyria (solo audio sintético); el Worker no se desplegó.
+* **Pendientes:**
+  1. Desplegar el Worker 1.12.0 (lo decide Daniel Castaneda; otra sesión escribe por MCP en producción). Antes: `STUDIO_ACCOMPANY_MODEL` a `lyria_4` o vacía, quitar `STUDIO_RATE_ACCOMPANY_USD_PER_MIN` y, si se quiere otra tarifa, `STUDIO_RATE_ACCOMPANY_USD_PER_VARIANT`. El consumidor de Bandait en URiT necesita la capacidad `audio.accompany`.
+  2. El Worker se despliega antes que el Hub: un Worker 1.11 rechaza `variants` y no conoce `launch_accompany`.
+  3. Prueba de punta a punta en producción con el tramo de AL REVÉS: 2 tomas, stems y marca de tonalidad.
+  4. Si URiT devuelve `provider_blocked`, ofrecer generar solo con texto (fuera de este cambio).
