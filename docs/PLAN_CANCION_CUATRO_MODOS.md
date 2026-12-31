@@ -47,6 +47,7 @@ Daniel y los otros dos integrantes de [SIC], con celular, portátil y una tablet
 - Hoja continua con las secciones como separadores. `sections[].chordpro` sigue siendo la única fuente de la letra.
 - **Versos sueltos:** un cajón para lo que aún no tiene lugar; se arrastra a una sección.
 - **Coescritora:** se elige un verso o una sección y propone **3 opciones**, con una línea sobre la intención de cada una. También puede "decirlo de otra forma", "seguir desde aquí" o "señalar clichés".
+- **Propositiva:** al activar "Acompáñame", la IA lee la letra al terminar un verso o tras una pausa de 3,5 s, con 8 s como mínimo entre lecturas y nunca dos veces sobre el mismo texto. Resume qué está pasando en la canción y propone hasta 3 movimientos distintos: seguir, cambiar un verso, cambiar la estructura (se abre en Componer) o hacer una pregunta (va a la nota de intención). Nada entra sin aceptarlo; lo descartado no se vuelve a proponer. La persona elige entre "solo si pido", "una idea" y "varias ideas". En la fase 1 usa el mismo permiso de letras y necesita un tope de gasto propio, porque se dispara sola.
 - **Medida cantable:** sílabas por verso, comparadas con la sección hermana. Se calcula en el equipo, sin IA.
 - **Contexto de la IA:** la canción completa, la nota de intención y las canciones de referencia que elija la banda.
 - **Permiso:** interruptor por banda, apagado por defecto, que solo cambia quien la administra. El Worker lo comprueba; no basta con ocultar el botón. Las letras no quedan en registros ni en git.
@@ -213,3 +214,5 @@ Con movimiento reducido no hay viajes ni escalas.
 | Interfaz sin saturar, en todos los modos | Daniel Castañeda |
 | El puntaje aparece después del voto, y el voto manda | Propuesta de Claude, aprobada con el plan |
 | Interruptor de letras apagado por defecto | Propuesta de Claude, aprobada con el plan |
+| La IA lee mientras se escribe y propone sin que se lo pidan, según lo escrito | Daniel Castañeda |
+| En el celular, vista mínima: una idea a la vez, plegada, y el resto detrás de un botón | Daniel Castañeda pidió menos saturación; la solución es de Claude |
