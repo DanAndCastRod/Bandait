@@ -2327,3 +2327,33 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
   - `landing/hub`: regenerado con `npm run build:landing -- hub` y verificado en producción (`https://bandait.releven.cc/hub`).
   - Nota: no se modificó la prueba E2E antigua del chat en `e2e/studio-v2.leader-web.spec.ts` por indicación explícita de Daniel Castañeda.
 
+
+### [2026-12-27] - Worker bandait-stems: nuevo secreto MCP_SPENDER_TOKENS (entrada sin gasto) y comparativa de acompañamiento montada por MCP
+
+* **Agente:** Claude Code (Opus 5.5), sesión plan_urit_releven. Cambio autorizado por Daniel Castaneda.
+* **Estado encontrado:**
+  - El token de escritura MCP guardado en ClipVault (`bandait-mcp-write-token`, campo `token`) era rechazado por `/mcp` con `invalid_token` (`src/mcp.ts:3182`): su SHA-256 no está en `MCP_WRITE_TOKENS`.
+  - El campo `hash` de esa misma entrada de ClipVault no es el SHA-256 del campo `token` (comprobado sin imprimir valores). Probablemente el token se cambió y el hash quedó viejo.
+  - `MCP_WRITE_TOKENS` es un secreto cifrado de Cloudflare: no se puede leer ni ampliar, solo reescribir entero. Reescribirlo dejaría sin acceso a los otros agentes que escriben por MCP (`agy_tuner`, `antigravity`). `MCP_SPENDER_TOKENS` no existía (`wrangler secret list`).
+* **Cambio:**
+  - `wrangler secret put MCP_SPENDER_TOKENS` en el Worker `bandait-stems` con una sola entrada: `nospend:band:3ea75dd4-7c43-4fd6-968c-1e1b8bf99bc1:sha256:<hash del token>`. Con `nospend:`, `parseWriteCredentialEntry` (`src/mcp.ts:3106`) la deja en modo escritura, limitada a esa banda y sin permiso de gasto, aunque el secreto se llame "spender". Solo se guardó el hash, no el token. `secret put` publica una versión nueva del Worker con el mismo código.
+  - No se tocó `MCP_WRITE_TOKENS`.
+* **Uso inmediato:** se montaron por `bandait_asset_importar` (URL firmada + finalize con `auto_mount`) seis audios de la prueba de acompañamiento (AL REVES 1:00-1:30: original, guitarras y teclas de Demucs, batería y bajo de ACE-Step 1.5 `lego`, y un grupo de tomas `tk_acompab` con ACE-Step `complete` como toma A y Lyria 4 como toma B) en la sesión `ses_c5ab53e7` "Comparativa acompañamiento", actor `claude-comparativa`.
+* **Verificaciones:** `bandait_sesion_resumen` de `ses_c5ab53e7`: 5 pistas (la de acompañamiento con 2 clips y 1 activo), 6 audios en R2, 0 huérfanos, 0 faltantes, `updated_by: mcp:claude-comparativa`.
+* **Pendientes:**
+  1. Actualizar el campo `hash` de `bandait-mcp-write-token` en ClipVault con el hash correcto (Daniel Castaneda).
+  2. Si se quiere ordenar, pasar esta entrada a `MCP_WRITE_TOKENS` la próxima vez que se rote ese secreto con la lista completa, y borrar `MCP_SPENDER_TOKENS`.
+
+### [2026-12-30] - accompany: decision de proveedor (Lyria 4) tras pruebas comparativas
+
+* **Agente:** Claude Code (Opus 5.5), sesion plan_urit_releven. Decision de Daniel Castaneda; recoge tambien la nota pendiente de la sesion stems-bandait.
+* **Estado encontrado:**
+  - El Worker 1.9.0 llama a `POST {URIT_AI_URL}/v1/audio/accompany` (entro con el PR 86, https://github.com/DanAndCastRod/Bandait/pull/86, sin entrada en este DEVLOG). En URiT esa ruta no existe: hoy responde 404.
+  - El candidato inicial, `musicgen_melody`, tiene pesos con licencia no comercial (CC BY-NC): descartado.
+* **Pruebas (2026-12-24 a 2026-12-30), tramo AL REVES 1:00-1:30, referencia = stem "other" de Demucs:**
+  - ACE-Step 1.5 (MIT) `lego` y `complete`, en una L4 de Colab: Daniel Castaneda las juzgo de baja calidad. Descartado.
+  - Lyria 4 por Replicate (`google/lyria-4`, USD 0,10 por salida) con audio de referencia: buena calidad, pero sin tonalidad en el prompt salio en Mi menor (el tramo es La mixolidio: A, Em, G; 84 BPM medidos). Con tonalidad y "exactamente 84 BPM" en el prompt, la semilla 11 salio en La y a 84 BPM y gusto; la semilla 23 salio en La menor.
+  - Lyria 4 por la Gemini API (Interactions, modelo `lyria-4`, listado con la clave de URiT) con el mismo audio: HTTP 400 `recitation` (filtro de derechos de autor). La API acepta audio como entrada, pero bloqueo la referencia.
+* **Decision:** accompany usa Lyria 4. Flujo validado a mano: medir tonalidad/modo y BPM del tramo -> Lyria 4 con esos datos explicitos -> comprobar la tonalidad de la salida -> Demucs sobre la salida -> mezcla como toma de un grupo y bateria/bajo como pistas del Studio. Proveedor propuesto: Replicate cuando hay audio de referencia; Gemini solo con texto como alternativa. El contrato de la ruta queda pendiente de alinear con Daniel Castaneda.
+* **Pendientes:**
+  1. Alinear y construir `/v1/audio/accompany` en URiT y el montaje automatico de tomas y stems en el Studio, lanzable desde el copiloto.
