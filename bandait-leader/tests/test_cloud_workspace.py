@@ -80,7 +80,8 @@ def test_unknown_fields_are_preserved():
     raw["voiceMap"]["band_01"]["pitch"] = "+2st"
     ws = parse_workspace(raw)
     band = ws.band("band_01")
-    assert band.songs[0].extra == {"tempoMap": [1, 2]}
+    # youtubeRef (WORKSPACE_V2 2) also travels in extra: cloud_import reads it from there.
+    assert band.songs[0].extra == {"tempoMap": [1, 2], "youtubeRef": raw["songsMap"]["band_01"][0]["youtubeRef"]}
     assert band.songs[0].sections[0].extra == {"lighting": "azul"}
     assert band.playlists[0].items[0].extra == {"dmx": 7}
     assert band.voice.extra == {"pitch": "+2st"}
