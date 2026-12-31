@@ -1,0 +1,50 @@
+{
+  "request": {
+    "kind": "write",
+    "mode": "read",
+    "song": {
+      "title": "Canción de prueba",
+      "key": "F#m",
+      "bpm": 130,
+      "purpose": "hit_live",
+      "intent": "Mostrar qué se ve, sin explicar qué pasó.",
+      "sections": [
+        { "label": "Estrofa 1", "kind": "verse", "bars": 16, "lines": ["primer verso de ejemplo", "segundo verso de ejemplo"] },
+        { "label": "Coro", "kind": "chorus", "bars": 8, "lines": [""] },
+        { "label": "Final", "kind": "outro", "bars": 8, "lines": [] }
+      ],
+      "loose": ["un verso suelto de ejemplo"]
+    },
+    "target": { "section": 0, "line": 1 },
+    "syllables": null,
+    "essence": {
+      "style": "Verbos en presente y objetos concretos.",
+      "avoid": "Frases hechas.",
+      "references": [{ "title": "Referencia", "lyrics": "letra de referencia de ejemplo" }]
+    },
+    "accepted": [],
+    "rejected": ["verso descartado de ejemplo"]
+  },
+  "response_read": {
+    "job_id": "job_ejemplo",
+    "kind": "write",
+    "status": "SUCCEEDED",
+    "reading": "La estrofa mira hacia afuera y el coro todavía no responde.",
+    "ideas": [
+      { "type": "continue", "section": 1, "line": 0, "text": "verso propuesto de ejemplo", "why": "Responde a la estrofa." },
+      { "type": "question", "section": 2, "line": null, "text": "¿El final necesita voz?", "why": "Hoy no tiene letra." }
+    ],
+    "options": [],
+    "cost_usd": 0.004
+  },
+  "response_options": {
+    "job_id": "job_ejemplo2",
+    "kind": "write",
+    "status": "SUCCEEDED",
+    "reading": "",
+    "ideas": [],
+    "options": [{ "text": "otra forma del verso", "why": "Cambia la imagen." }],
+    "cost_usd": 0.003
+  },
+  "permission": { "lyrics_allowed": true, "updated_at": "2026-12-31T15:00:00.000Z", "updated_by": "Integrante de Prueba" }
+}

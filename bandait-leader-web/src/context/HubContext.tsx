@@ -3,6 +3,7 @@ import type { AuthChangeEvent, Session } from '@supabase/supabase-js'
 import type {
   AuthProvider,
   Band,
+  BandWriting,
   BandMember,
   EquipmentItem,
   MemberRole,
@@ -1429,6 +1430,12 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (activeSongIdState === songId) setActiveSongIdState(null)
   }
 
+  const updateBandWriting = (writing: BandWriting) => {
+    if (!activeBand || blockIfReadOnly()) return
+    const bandId = activeBand.id
+    setWorkspace((prev) => ({ ...prev, bands: prev.bands.map((b) => (b.id === bandId ? { ...b, writing } : b)) }))
+  }
+
   const updateVoiceConfig = (updates: Partial<VoiceConfig>) => {
     if (!activeBand || blockIfReadOnly()) return
     const bandId = activeBand.id
@@ -1750,6 +1757,7 @@ export const HubProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     duplicateSong,
     deleteSong,
     updateVoiceConfig,
+    updateBandWriting,
     commitSongVersion,
     switchSongBranch,
     restoreSongCommit,

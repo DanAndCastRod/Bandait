@@ -82,7 +82,7 @@ const ACTOR_RE = /^[A-Za-z0-9_-]{1,24}$/;
 const DATE = '^\\d{4}-\\d{2}-\\d{2}$';
 const MONTH = '^\\d{4}-\\d{2}$';
 /** `cleanup` / `r2`: limpieza de audios huerfanos (src/studioCleanup.ts). */
-const KINDS = ['master', 'separate', 'generate', 'sfx', 'isolate', 'voice_cue', 'assist', 'compose', 'analyze', 'chat', 'brief', 'accompany', 'cleanup', 'mcp_edit'];
+const KINDS = ['master', 'separate', 'generate', 'sfx', 'isolate', 'voice_cue', 'assist', 'compose', 'analyze', 'chat', 'brief', 'accompany', 'write', 'cleanup', 'mcp_edit'];
 const PROVIDERS = ['musicai', 'lyria', 'elevenlabs', 'suno', 'demucs', 'urit', 'gemini', 'anthropic', 'r2', 'mcp'];
 const STATUSES = ['SUCCEEDED', 'FAILED', 'REJECTED', 'TRANSIENT'];
 const TRUNCATED_NOTICE = 'Respuesta incompleta: se alcanzo el tope de operaciones de R2 de una invocacion (plan gratuito). Acota el pedido (banda, fechas, limite) y vuelve a preguntar.';

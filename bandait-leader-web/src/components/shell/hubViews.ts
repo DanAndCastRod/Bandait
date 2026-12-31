@@ -1,5 +1,5 @@
 import type React from 'react'
-import { ListMusic, Mic, Music, Settings, SlidersVertical, Users } from 'lucide-react'
+import { ListMusic, Mic, Music, Pencil, Settings, SlidersVertical, Users } from 'lucide-react'
 import { studioEnabled } from '../../services/studio/flag'
 
 /**
@@ -7,7 +7,7 @@ import { studioEnabled } from '../../services/studio/flag'
  * antigua PISTAS vive dentro de Canciones y Stems (segmento STEMS Y PISTAS). El Hub no tiene
  * Escenario: una pagina HTTPS no puede abrir ws:// hacia el lider en la LAN (contenido mixto).
  */
-export type HubView = 'studio' | 'rehearsal' | 'songs' | 'setlists' | 'band' | 'settings'
+export type HubView = 'write' | 'record' | 'studio' | 'rehearsal' | 'songs' | 'setlists' | 'band' | 'settings'
 
 /** Segmento de Canciones y Stems: LIBRERIA (SongsHubView) o STEMS Y PISTAS (StemsHubView). */
 export type SongsSegment = 'library' | 'stems'
@@ -31,7 +31,9 @@ export interface HubViewDef {
   icon: React.ComponentType<{ size?: number; strokeWidth?: number; style?: React.CSSProperties; 'aria-hidden'?: boolean }>
 }
 
+/** `record` no esta en el rail: se llega desde los modos de la cancion o desde Escribir. */
 const ALL_VIEWS: readonly HubViewDef[] = [
+  { id: 'write', label: 'Escribir', short: 'Escribir', icon: Pencil },
   { id: 'studio', label: 'Estudio DAW', short: 'Estudio DAW', icon: SlidersVertical },
   { id: 'rehearsal', label: 'Ensayo y Prompter', short: 'Ensayo', icon: Mic },
   { id: 'songs', label: 'Canciones y Stems', short: 'Canciones', icon: Music },

@@ -16,7 +16,7 @@ en la nube. Las ediciones se hacen en el hub.
 
 ```
 schemaVersion   2                       (ausente = v1)
-bands           Band[]                  (sin cambios)
+bands           Band[]                  (`writing` opcional desde 2026-12-31, ver 11)
 activeBandId    string
 membersMap      { [bandId]: BandMember[] }    (sin cambios)
 playlistsMap    { [bandId]: Playlist[] }      (PlaylistSong amplía campos, ver 3)
@@ -48,6 +48,9 @@ sections      Section[] en orden de interpretación (puede estar vacío)
 notes         string opcional
 youtubeRef    objeto opcional (2026-12-30): grabación de referencia para estudiar un cover
               { videoId: string, title: string, channel: string, startS?: number }
+intent        string opcional (2026-12-31), hasta 1000: qué quiere lograr la canción
+purpose       opcional (2026-12-31): "tell" | "hit_live" | "dance" | "hypnotize" | "sing_along"
+looseLines    string[] opcional (2026-12-31): versos que aún no tienen sección
 updatedAt     string ISO 8601
 ```
 
@@ -356,3 +359,25 @@ output          string    OPCIONAL: salida del líder por la que recibe la seña
   Nunca es un error de `validateWorkspace`.
 - Es solo del hub: el líder de escritorio no lee `equipmentMap` (su ruteo ASIO, Out 1-2 PA y
   Out 3 baterista, se configura en el propio líder).
+
+## 11. Escritura de letras (campos opcionales desde 2026-12-31)
+
+Diseño: `docs/PLAN_CANCION_CUATRO_MODOS.md`. La letra sigue viviendo solo en
+`sections[].chordpro`; el modo Escribir la edita línea por línea y no guarda otra copia.
+
+- `Song.intent`, `Song.purpose` y `Song.looseLines` (ver 2): ausentes = sin definir. Un
+  `purpose` desconocido se trata como ausente. El líder no los usa y los conserva.
+- `Band.writing` (esencia de escritura de la banda):
+
+```
+style       string, hasta 1000: cómo escribe la banda
+avoid       string, hasta 1000: qué evitar
+references  string[]: hasta 3 Song.id de la misma banda que sirven de referencia
+```
+
+Va dentro de `Band`, no en un mapa aparte, porque `Band` viaja completa en el documento
+de una banda compartida (7): un hub anterior la conserva sin conocerla. Un id de
+`references` que ya no existe se ignora.
+
+El **permiso para que la IA lea las letras no vive aquí**: lo guarda y lo comprueba el
+Worker (STUDIO_V2.md 8.1).

@@ -33,9 +33,10 @@ import { isInputPath, isUploadPath, serveInput, serveUpload } from './studioInpu
 import { sweepOrphans } from './studioCleanup.ts';
 import { handleMcp } from './mcp.ts';
 import { linkAudio, youtubeSearch } from './youtube.ts';
+import { writingRoute } from './writing.ts';
 import type { Env, ExecutionContextLike, FetchLike, R2Bucket, ScheduledControllerLike, StudioDeps } from './types.ts';
 
-export const VERSION = '1.12.0';
+export const VERSION = '1.13.0';
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const SONG = /^[A-Za-z0-9_-]{1,80}$/;
 const FILE = /^[A-Za-z0-9 ._()-]{1,120}$/;
@@ -201,6 +202,8 @@ async function route(req: Request, env: Env, fetchFn: FetchLike, deps: StudioDep
   if (url.pathname === '/v1/link-audio') return linkAudio(req, env, url, fetchFn);
   // Estudio (bandait-protocol/STUDIO_V1.md and STUDIO_V2.md): sessions, audio and AI jobs live in src/studio.ts.
   if (/^\/v1\/bands\/[^/]+\/studio(?:\/|$)/.test(url.pathname)) return studioRoute(req, env, url, fetchFn, deps);
+  // Coescritora de letras (STUDIO_V2.md 8): permiso por banda y trabajo `write`.
+  if (/^\/v1\/bands\/[^/]+\/writing(?:\/|$)/.test(url.pathname)) return writingRoute(req, env, url, fetchFn, deps);
   const m =/^\/v1\/bands\/([^/]+)\/songs\/([^/]+)(?:\/(manifest|analysis|files\/([^/]+)))?$/.exec(url.pathname);
   if (!m) throw new ApiError(404, 'not_found');
   const band = m[1];

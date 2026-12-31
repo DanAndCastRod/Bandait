@@ -1,6 +1,7 @@
 import { createContext, useContext } from 'react'
 import type {
   Band,
+  BandWriting,
   BandMember,
   EquipmentItem,
   MemberRole,
@@ -164,6 +165,8 @@ export interface HubContextType {
   /** Borra la cancion y los items de setlist que la usan. */
   deleteSong: (songId: string) => void
   updateVoiceConfig: (updates: Partial<VoiceConfig>) => void
+  /** Esencia de escritura de la banda activa (WORKSPACE_V2 11). */
+  updateBandWriting: (writing: BandWriting) => void
   /** Control de versiones musical en Canciones y Setlists. */
   commitSongVersion: (songId: string, message: string, branch?: string) => void
   switchSongBranch: (songId: string, branch: string) => void

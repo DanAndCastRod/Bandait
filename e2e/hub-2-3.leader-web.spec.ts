@@ -11,7 +11,7 @@ import { openView } from './support/hubNav';
 
 const STEMS = 'https://stems.e2e.invalid';
 /** Rail de escritorio de Web 3.0 (docs/REQUERIMIENTOS_WEB_3.0.md, seccion 2). */
-const RAIL_VIEWS = ['Estudio DAW', 'Ensayo y Prompter', 'Canciones y Stems', 'Setlists', 'Banda', 'Ajustes'];
+const RAIL_VIEWS = ['Escribir', 'Estudio DAW', 'Ensayo y Prompter', 'Canciones y Stems', 'Setlists', 'Banda', 'Ajustes'];
 
 function wav(seconds: number, freq: number, rate = 8000): Buffer {
   const samples = Math.round(seconds * rate);
@@ -46,7 +46,7 @@ async function horizontalOverflow(page: Page): Promise<number> {
 }
 
 test.describe('Web Admin Hub 2.3 - navegacion', () => {
-  test('escritorio: rail con las 6 vistas de Web 3.0 en orden, CTA de audio, plegable; BANDA agrupa integrantes, equipo y voz; AJUSTES, estudio y apariencia', async ({ page }) => {
+  test('escritorio: rail con sus 7 vistas en orden, CTA de audio, plegable; BANDA agrupa integrantes, equipo y voz; AJUSTES, estudio y apariencia', async ({ page }) => {
     await enterDemo(page);
     const nav = page.getByRole('navigation', { name: 'Vistas del hub' });
     await expect(nav.getByRole('button')).toHaveText(RAIL_VIEWS);
@@ -104,7 +104,7 @@ test.describe('Web Admin Hub 2.3 - navegacion', () => {
 
     await page.getByTestId('tab-more').click();
     const sheet = page.getByTestId('more-sheet');
-    await expect(sheet.getByTestId(/^tab-/)).toHaveText(['Estudio DAW', 'Banda', 'Ajustes']);
+    await expect(sheet.getByTestId(/^tab-/)).toHaveText(['Escribir', 'Estudio DAW', 'Banda', 'Ajustes']);
     await expect(sheet.getByTestId('upload-audio-cta')).toBeVisible();
     await expect(sheet.getByTestId('open-manual')).toBeVisible();
     await expect(sheet.getByTestId('export-json')).toBeVisible();

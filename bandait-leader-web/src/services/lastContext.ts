@@ -9,7 +9,7 @@ import type { HubView, SongsSegment } from '../components/shell/hubViews.ts'
 
 export const HUB_LAST_CONTEXT_KEY = 'bandait.hub.lastContext.v1'
 
-const VALID_VIEWS: readonly HubView[] = ['studio', 'rehearsal', 'songs', 'setlists', 'band', 'settings']
+const VALID_VIEWS: readonly HubView[] = ['write', 'studio', 'rehearsal', 'songs', 'setlists', 'band', 'settings']
 const VALID_SEGMENTS: readonly SongsSegment[] = ['library', 'stems']
 
 export interface HubLastContext {
