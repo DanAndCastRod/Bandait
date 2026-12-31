@@ -10,8 +10,8 @@
  * - Una version nueva se instala en segundo plano y toma el control al cerrar las pestanas del Hub
  *   (sin skipWaiting): una pestana abierta nunca pierde los trozos de su version a mitad de uso.
  */
-const VERSION = "f4e370884b8a"
-const PRECACHE = ["apple-touch-icon.png","assets/StudioHubView-BDk0RTpD.css","assets/StudioHubView-C7bf9kRj.js","assets/browser-Ceh2sXlM.js","assets/dist-HDu6A0GR.js","assets/dspAnalysis.worker-B__tR_Os.js","assets/esm-Blvudzo-.js","assets/group1-shard1of1-3NSb0UoC.js","assets/group1-shard1of1-CnbItfYs.bin","assets/index-Br8Uthkf.js","assets/index-eYneajOl.css","assets/limiter.worklet-D_RF6SPC.js","assets/limiterModule-DqXCLj9y.js","assets/model-1Le92sfx.json","assets/model-BX-yrPKn.js","assets/opfsWriter.worker-DbmadeWX.js","assets/pitchShifter.worklet-CMy0KPl5.js","assets/pitchShifterModule-SYaiwA2y.js","assets/recorder.worklet-Da3gC8Ga.js","favicon.svg","icon-192.png","icon-512.png","icon-maskable-192.png","icon-maskable-512.png","icons.svg","manifest.webmanifest"]
+const VERSION = "3d32094ce42d"
+const PRECACHE = ["apple-touch-icon.png","assets/RecordHubView-qRMxOR7U.js","assets/StudioHubView-BDk0RTpD.css","assets/StudioHubView-CAWkWPr2.js","assets/browser-Di4HagdL.js","assets/dist-6Yf98BzP.js","assets/dspAnalysis.worker-B__tR_Os.js","assets/esm-BZvL8UIV.js","assets/group1-shard1of1-3NSb0UoC.js","assets/group1-shard1of1-CnbItfYs.bin","assets/index-B58MmF8c.css","assets/index-Crt24qaA.js","assets/limiter.worklet-D_RF6SPC.js","assets/limiterModule-DqXCLj9y.js","assets/model-1Le92sfx.json","assets/model-BX-yrPKn.js","assets/opfsWriter.worker-DbmadeWX.js","assets/pitchShifter.worklet-CMy0KPl5.js","assets/pitchShifterModule-SYaiwA2y.js","assets/recorder.worklet-Da3gC8Ga.js","favicon.svg","icon-192.png","icon-512.png","icon-maskable-192.png","icon-maskable-512.png","icons.svg","manifest.webmanifest"]
 const CACHE = `bandait-hub-${VERSION}`
 const SCOPE = new URL(self.registration.scope)
 // La raiz del alcance, no index.html: Cloudflare Pages redirige /hub/index.html a /hub/, y una
