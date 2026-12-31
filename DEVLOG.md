@@ -2327,3 +2327,36 @@ Reglas operativas: `AGENTS.md` y `.gemini/rules.md`
   - `landing/hub`: regenerado con `npm run build:landing -- hub` y verificado en producción (`https://bandait.releven.cc/hub`).
   - Nota: no se modificó la prueba E2E antigua del chat en `e2e/studio-v2.leader-web.spec.ts` por indicación explícita de Daniel Castañeda.
 
+### [2026-12-30] - Referencia de YouTube para estudiar covers (ficha, Ensayo y teléfono) e importar audio desde enlace de Drive o Dropbox
+
+* **Agente:** Claude Code (Opus 5.5), rama `feat/covers-youtube-ref` desde `origin/main` (`3b2e23b`). Implementa el diseño aprobado por Daniel Castaneda el 2026-12-30, `docs/PLAN_REFERENCIA_COVERS_YOUTUBE.md` (rama local `docs/devlog-accompany-secreto`; no se copió a esta rama).
+* **Estado encontrado:**
+  - La canción del Hub tenía `spotifyUrl` (`bandait-leader-web/src/types/hub.ts`) pero no había forma de estudiar una grabación ajena dentro de Bandait.
+  - El follower recibe el contenido de cada canción solo por `GET /songs/<id>.json` del líder (CONTRACT_V3 9.1), que el líder arma desde SQLite (`load_setlist_entries`). Para llegar al teléfono, la referencia tenía que pasar por la importación del workspace, la tabla `songs` y `SetlistEntry.content()`.
+  - `source_url` de `bandait-stems-worker/src/mcp.ts` solo existe en la herramienta MCP `bandait_asset_importar` (sesiones del Estudio), no en una ruta REST que pueda usar el Hub.
+* **Cambio:**
+  - **Contrato primero:** `WORKSPACE_V2.md` §2 agrega `youtubeRef {videoId, title, channel, startS?}` (fixture `workspace_v2.json`, en la primera canción). `CONTRACT_V3.md` §9.1 agrega `youtube_ref {video_id, title, channel, start_s}` opcional, que solo se incluye si la canción lo tiene, para no cambiar el `content_etag` de las demás. Esquema `message_types.json#/definitions/song_content` y fixture nueva `song_content_youtube_ref` en `v3_messages.json`.
+  - **Líder:** `YoutubeRef` (parser único y tolerante) en `src/domain/models.py`; columna `songs.youtube_ref` (JSON, migración aditiva automática de `plan_migrations`); `cloud_import` la llena desde el workspace; `load_setlist_entries` y `normalize_setlist` la pasan a `SetlistEntry`.
+  - **Worker:** `src/youtube.ts` con `GET /v1/youtube/search` (YouTube Data API `search.list`, `type=video`, `videoEmbeddable=true`, 10 resultados) y `GET /v1/link-audio` (baja un enlace compartido de Drive o Dropbox, solo esos hosts, hasta 95 MB, y lo devuelve al Hub). Las dos piden sesión de Supabase. Sin el secreto `YOUTUBE_API_KEY` la búsqueda responde `503 youtube_not_configured`. Cupo agotado: `429 youtube_quota_exceeded`. CORS expone `X-Bandait-Filename`.
+  - **Hub:** sección "Referencia para estudiar" en la ficha (`SongReferenceSection.tsx`): busca con título y artista ya escritos, o pega un enlace (`watch?v=`, `youtu.be/`, `/shorts/`, `/embed/`, `music.`, con `t=`). Además, CAMBIAR y QUITAR. En Ensayo, `RehearsalReference.tsx` va cerrado por defecto y el iframe se monta solo al abrirlo; sirve también para un cover sin stems, pedido con ENSAYAR desde la ficha. En SUBIR Y SEPARAR (`SplitUpload.tsx`) se agregó IMPORTAR DESDE ENLACE: el Worker baja el audio y entra a la misma cola que un archivo local.
+  - **Reproductor compartido:** `services/youtubePlayer.ts` (cargador de la IFrame API, bucle A-B, velocidades 0,5/0,75/0,9/1 filtradas por lo que admite el video), `components/youtube/YoutubeStudyPlayer.tsx` y `youtube-study.css`. Son copias idénticas en el Hub y en el follower, porque no comparten paquete. Usa `youtube-nocookie.com`. El bucle se guarda en `localStorage` por videoId, o sea por músico. Muestra aviso de errores 101/150 (inserción desactivada) con enlace a YouTube y "Sin conexión" con REINTENTAR (vuelve solo con `online`).
+  - **Follower:** `decodeSongContent` lee `youtube_ref` (una referencia mal formada se ignora sin perder la letra). Vista nueva `StudyView` (botón ESTUDIAR en la barra de la tarima, `data-testid="stage-study"`). La tarima nunca monta el reproductor y el reloj del click no se toca.
+* **Decisiones:**
+  - Todas las del documento de diseño son de Daniel Castaneda.
+  - Mías, a revisar: (1) el bucle A-B queda por músico y en su equipo, porque la pregunta abierta del diseño no estaba resuelta y esta opción no toca el contrato; (2) el enlace de Drive o Dropbox lo baja un proxy del Worker y no el navegador, porque esos hosts no mandan CORS, y se reusa la cola de SUBIR Y SEPARAR en vez de `bandait_asset_importar`, que monta en sesiones del Estudio; (3) `youtube_ref` viaja dentro del `content_etag`: cambiar la referencia hace que el follower vuelva a pedir la canción.
+* **Verificaciones (resultados literales):**
+  - Líder: `ruff check src tests` -> `All checks passed!`. Pruebas afectadas más `tests/test_youtube_ref.py` nueva -> `83 passed`. La suite completa (`QT_QPA_PLATFORM=offscreen python -m pytest -q`) no terminó en unos 35 minutos (corrió a la vez que las E2E y los builds). **Queda sin verificar entera.**
+  - Worker: `npm run typecheck` exit 0; `npm test` -> `# tests 134 / # pass 134 / # fail 0` (8 nuevas en `tests/youtube.test.ts`).
+  - Hub: `npm run lint` sin salida de errores; `npm run verify:logic` exit 0, con `scripts/verify-youtube-ref.ts` nueva -> `11 ok, 0 fallas`; `npm run build` -> `built in 6.86s`.
+  - Follower: `npm run lint` sin errores; `npx tsc --noEmit` sin salida; `npx vitest run` -> `15 passed (15)`, `156 passed (156)`; `npm run build` exit 0.
+  - E2E nuevas: `e2e/covers-youtube.leader-web.spec.ts` (ficha con búsqueda, guardado en la nube simulada, bucle A-B, 0,75x, Ensayo, pegar enlace con la búsqueda sin configurar, quitar, importar desde Drive) -> `3 passed`. `e2e/covers-youtube.follower.spec.ts` (la tarima sin reproductor, ESTUDIAR con A-B y 0,75x, volver sin reabrir la sesión, sin internet) -> `2 passed`. El reproductor de YouTube es falso (`e2e/support/fakeYoutube.ts`) y se cortan los pedidos a YouTube.
+  - E2E existentes afectadas (`follower`, `stems-cloud`, `rehearsal-practice`, `global-audio`, `stems`) -> `43 passed`. No se corrió la suite E2E completa.
+  - Bundles: `npm run build:landing` regenerado y commiteado (`landing/app`, `landing/hub`).
+  - **No verificado:** YouTube real (la clave no existe), el reproductor real en un teléfono, un enlace real de Drive o Dropbox (archivos grandes con página de confirmación) y la separación de punta a punta desde un enlace.
+* **Pendientes:**
+  1. Crear la clave de la YouTube Data API v3 (decidir en qué proyecto de Google Cloud, pregunta abierta del diseño) y cargarla con `wrangler secret put YOUTUBE_API_KEY` en `bandait-stems`. Hasta entonces la ficha ofrece solo "pegar enlace".
+  2. Desplegar el Worker (`npm run deploy` en `bandait-stems-worker`) para que existan `/v1/youtube/search` y `/v1/link-audio`. Sin desplegar, la búsqueda y la importación desde enlace fallan con error de red y el Hub lo dice.
+  3. Probar en un teléfono real el follower servido por el líder en la LAN con internet (y sin internet).
+  4. Confirmar con Daniel Castaneda si el bucle A-B se comparte con la banda o queda por músico (hoy por músico).
+  5. Revisar con redisenar-lider-bandait, que trabaja en el mismo repo: este cambio toca `StageView.tsx` (un botón), `SongDetail.tsx`, `RehearsalHubView.tsx` y `SplitUpload.tsx`.
+
