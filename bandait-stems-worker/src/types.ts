@@ -105,6 +105,11 @@ export interface Env {
   MAX_FILE_MB?: string;
   /** Secret (wrangler secret put): Music AI API key. Without it, analysis answers 503. */
   MUSICAI_API_KEY?: string;
+  /**
+   * Secreto (wrangler secret put): clave de la YouTube Data API v3 para GET /v1/youtube/search
+   * (src/youtube.ts). Sin ella la busqueda responde 503 youtube_not_configured.
+   */
+  YOUTUBE_API_KEY?: string;
   MUSICAI_WORKFLOW?: string;
   /** Workflow that also separates stems (POST .../analysis?separate=1). */
   MUSICAI_SPLIT_WORKFLOW?: string;

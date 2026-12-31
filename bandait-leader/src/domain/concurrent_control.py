@@ -39,6 +39,7 @@ from src.domain.models import (
     SetlistJumpAlert,
     Song,
     TransitionMode,
+    YoutubeRef,
 )
 from src.sync.transport_math import (
     EMPTY_SCHEDULE,
@@ -204,6 +205,7 @@ def normalize_setlist(items: Iterable[object]) -> Tuple[SetlistEntry, ...]:
                 "gap_sec": item.gap_sec, "beats_per_bar": item.beats_per_bar,
                 "total_bars": item.total_bars, "sections": item.sections,
                 "artist": item.artist, "key": item.key, "show_key": item.show_key,
+                "youtube_ref": item.youtube_ref,
             }
         elif isinstance(item, Song):
             song_id, title, bpm, mode = item.id, item.title, item.bpm, TransitionMode.MANUAL_CUE.value
@@ -221,6 +223,7 @@ def normalize_setlist(items: Iterable[object]) -> Tuple[SetlistEntry, ...]:
                 "artist": _text(item.get("artist")),
                 "key": _text(item.get("key"), 16),
                 "show_key": _text(item.get("show_key"), 16),
+                "youtube_ref": YoutubeRef.parse(item.get("youtube_ref")),
             }
         else:
             continue

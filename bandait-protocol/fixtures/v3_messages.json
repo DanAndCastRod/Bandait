@@ -69,6 +69,21 @@
     ],
     "content_etag": "3f9a2c71d04e8b65"
   },
+  "song_content_youtube_ref": {
+    "song_id": "song_01",
+    "title": "Intro",
+    "artist": "Banda de Prueba",
+    "bpm": 120,
+    "beats_per_bar": 4,
+    "key": "Am",
+    "show_key": "Am",
+    "total_bars": 4,
+    "sections": [
+      { "id": "s-01", "kind": "intro", "label": "Intro", "bars": 4, "start_bar": 1, "chordpro": "[Am]  [F]  [C]  [G]", "cue_text": "Intro" }
+    ],
+    "youtube_ref": { "video_id": "dQw4w9WgXcQ", "title": "Intro (version de referencia)", "channel": "Canal de Prueba", "start_s": 12 },
+    "content_etag": "37383356a7dd467b"
+  },
   "link_report": {
     "session_id": "default",
     "client_id": "6f1c2a9e-3b7d-4c11-9a52-0d8e4f7b1c23",

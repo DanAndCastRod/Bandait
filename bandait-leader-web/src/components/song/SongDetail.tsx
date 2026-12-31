@@ -15,6 +15,7 @@ import { SongAnalysisPanel, type AcceptedDraft } from '../SongAnalysisPanel'
 import { HubModal } from '../HubModal'
 import { GuitarDiagram, KeyboardDiagram } from '../studio/ChordDiagram'
 import { SongStemsSection } from './SongStemsSection'
+import { SongReferenceSection } from './SongReferenceSection'
 import { useSongStudioSessions } from './useSongStudioSessions'
 import '../../styles/audio.css'
 import '../../styles/song-detail.css'
@@ -215,6 +216,15 @@ export const SongDetail: React.FC<Props> = ({ song, backLabel, onBack, onNavigat
         </div>
 
         <aside className="sd-col sd-side">
+          <SongReferenceSection
+            song={song}
+            onSave={(ref) => {
+              const { youtubeRef: _old, ...rest } = song
+              void _old
+              saveSong(ref ? { ...rest, youtubeRef: ref } : rest)
+            }}
+          />
+
           <section className="sd-card" aria-labelledby="sd-chords-title" data-testid="song-detail-chords">
             <div className="sd-card-head">
               <h3 id="sd-chords-title" className="sd-card-title">
