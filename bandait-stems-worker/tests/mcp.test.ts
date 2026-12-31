@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { handle, scheduled } from '../src/index.ts';
@@ -331,7 +332,7 @@ test('cliente oficial: initialize, tools/list con anotaciones de solo lectura', 
   const { connect } = setup();
   const client = await connect();
   assert.equal(client.getServerVersion()?.name, 'bandait');
-  assert.equal(client.getServerVersion()?.version, '1.11.0');
+  assert.equal(client.getServerVersion()?.version, '1.12.0');
   assert.match(client.getInstructions() || '', /solo lectura/);
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name), [
@@ -403,7 +404,7 @@ test('herramientas con R2 simulado; ninguna respuesta trae tokens, prompts ni au
   };
 
   const salud = await call('bandait_salud');
-  assert.equal(salud.version, '1.11.0');
+  assert.equal(salud.version, '1.12.0');
   assert.equal(salud.proveedores.urit_ai.configurado, true);
   assert.equal(salud.proveedores.musicai.configurado, false);
   assert.deepEqual(salud.topes_usd, { por_banda_mensual: 20, global_mensual: 30 });
@@ -904,16 +905,30 @@ test('MCP Etapa 3: control de gasto (spender), Demucs/Accompany con auto_mount y
       status: 200,
       headers: { 'Content-Type': 'audio/wav', 'Content-Length': String(outWav.byteLength) },
     });
-  world.outputs.set('https://ai.urit.services/v1/audio/accompany/acc_1/output.wav', outResp);
-  world.accompanyPoll = () =>
-    Response.json({
-      id: 'acc_1',
-      status: 'succeeded',
-      outputs: { accompaniment: { url: 'https://ai.urit.services/v1/audio/accompany/acc_1/output.wav' } },
-      usage: { estimated_usd: 0.015 },
-    });
+  // Respuesta canonica de URiT 4C (bandait-protocol/fixtures/urit_accompany_v1.json): variante 0
+  // completa, variante 1 solo mezcla (Demucs fallo), variante 2 bloqueada.
+  const uritFixture = JSON.parse(readFileSync(new URL('../../bandait-protocol/fixtures/urit_accompany_v1.json', import.meta.url), 'utf8'));
+  for (const v of uritFixture.succeeded.outputs.variants) {
+    for (const stem of ['mix', 'drums', 'bass']) if (v[stem]) world.outputs.set(v[stem].url, outResp);
+  }
+  let launchedBody: any = null;
+  world.accompanyLaunch = (b: unknown) => {
+    launchedBody = b;
+    return Response.json({ id: 'acc_fixture', status: 'queued' }, { status: 202 });
+  };
+  world.accompanyPoll = () => Response.json(uritFixture.succeeded);
 
   const opClient = await connect(MCP_WRITE_TOKEN);
+  const accQuote = (await opClient.callTool({
+    name: 'bandait_inspirar_pista',
+    arguments: {
+      band: BAND, session: 'ses_live', source_asset_id: 'ast_ref', prompt: 'Funk rock', mode: 'accompany_replicate',
+      key: 'A mixolydian', variants: 3, start_bar: 1, bars: 2,
+    },
+  })).structuredContent as Record<string, any>;
+  assert.equal(accQuote.quote_only, true);
+  assert.equal(accQuote.estimated_cost_usd, 0.39, 'reserva de 3 variantes a USD 0,13');
+
   const accLaunch = (await opClient.callTool({
     name: 'bandait_inspirar_pista',
     arguments: {
@@ -922,7 +937,8 @@ test('MCP Etapa 3: control de gasto (spender), Demucs/Accompany con auto_mount y
       source_asset_id: 'ast_ref',
       prompt: 'Arpegio synth rock ochentero',
       mode: 'accompany_replicate',
-      accompany_model: 'musicgen_melody',
+      accompany_model: 'lyria_4',
+      key: 'A mixolydian',
       start_bar: 1,
       bars: 2,
       confirm: true,
@@ -930,6 +946,9 @@ test('MCP Etapa 3: control de gasto (spender), Demucs/Accompany con auto_mount y
   })).structuredContent as Record<string, any>;
   assert.equal(accLaunch.quote_only, false);
   assert.ok(accLaunch.job_id);
+  assert.equal(launchedBody.model, 'lyria_4');
+  assert.equal(launchedBody.key, 'A mixolydian');
+  assert.equal(launchedBody.variants, 2, 'por omision 2 variantes');
 
   const accPolled = (await opClient.callTool({
     name: 'bandait_trabajo_estado',
@@ -938,12 +957,30 @@ test('MCP Etapa 3: control de gasto (spender), Demucs/Accompany con auto_mount y
       session: 'ses_live',
       job: accLaunch.job_id,
       auto_mount: true,
-      track_name: 'Synth Condicionado Replicate',
       take_group: 'tk_variaciones',
     },
   })).structuredContent as Record<string, any>;
   assert.equal(accPolled.status, 'SUCCEEDED');
   assert.equal(accPolled.mounted.ok, true);
+  assert.deepEqual(
+    accPolled.assets.map((a: any) => [a.label, a.kind, a.role, a.variant.index, a.variant.seed, a.variant.stem, a.source.provider]),
+    [
+      ['Acompanamiento v1', 'generated', null, 0, 412345, 'mix', 'urit'],
+      ['Bateria v1', 'stem', 'drums', 0, 412345, 'drums', 'urit'],
+      ['Bajo v1', 'stem', 'bass', 0, 412345, 'bass', 'urit'],
+      ['Acompanamiento v2', 'generated', null, 1, 420264, 'mix', 'urit'],
+    ],
+  );
+  assert.equal(accPolled.cost_usd, 0.2158, 'ajustado al costo real de URiT');
+  const mountedDoc = bucket.json(`bands/${BAND}/studio/ses_live/session.json`) as any;
+  const accTrack = mountedDoc.tracks.find((t: any) => t.name === 'Acompanamiento');
+  assert.ok(accTrack, 'pista Acompanamiento');
+  assert.deepEqual(accTrack.clips.map((c: any) => [c.take_group, c.active]), [['tk_variaciones', true], ['tk_variaciones', false]]);
+  const drums = mountedDoc.tracks.find((t: any) => t.name === 'Bateria v1');
+  const bass = mountedDoc.tracks.find((t: any) => t.name === 'Bajo v1');
+  assert.equal(drums.role, 'drums');
+  assert.equal(drums.mute, true);
+  assert.equal(bass.role, 'bass');
 
   // 3. bandait_inspirar_pista en modo brief_lyria: escucha WAV 16k en memoria -> sintetiza prompt -> genera en Lyria -> monta en el mismo take_group
   world.text = (body: any) => {
@@ -1004,11 +1041,11 @@ test('MCP Etapa 3: control de gasto (spender), Demucs/Accompany con auto_mount y
   await flush();
 
   const updatedDoc = bucket.json(`bands/${BAND}/studio/ses_live/session.json`) as Record<string, any>;
-  const compTrack = updatedDoc.tracks.find((t: any) => t.name === 'Synth Condicionado Replicate');
-  assert.equal(compTrack.clips.length, 2);
+  const compTrack = updatedDoc.tracks.find((t: any) => t.name === 'Acompanamiento');
+  assert.equal(compTrack.clips.length, 3);
   // Al montar la segunda toma activa en tk_variaciones, la primera pasa a active=false (comping limpio)
   assert.equal(compTrack.clips.filter((c: any) => c.active).length, 1);
-  assert.equal(compTrack.clips.filter((c: any) => c.take_group === 'tk_variaciones').length, 2);
+  assert.equal(compTrack.clips.filter((c: any) => c.take_group === 'tk_variaciones').length, 3);
 
   await opClient.close();
 });
